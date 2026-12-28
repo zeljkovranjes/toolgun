@@ -519,12 +519,13 @@ weapon_open :: proc(s: Services, request: Weapon_Open_Request, allocator := cont
 	earlier := ""
 	if request.project != "" {
 		name := weapon.engine_sequence(request.name != "" ? request.name : weapon.safe_name(request.path, context.temp_allocator))
-		folder := request.folder != "" ? strings.trim(request.folder, "/") : strings.concatenate({"weapons/", name}, context.temp_allocator)
 		project := s.files.absolute_path(request.project, context.temp_allocator)
 		if strings.has_suffix(strings.to_lower(project, context.temp_allocator), ".sbproj") {
 			project = filepath.dir(project)
 		}
-		earlier = join({project, "Assets", folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
+		assets := join({project, "Assets"}, context.temp_allocator)
+		folder := asset_output_folder(s, assets, request.folder != "" ? request.folder : strings.concatenate({"weapons/", name}, context.temp_allocator), context.temp_allocator)
+		earlier = join({assets, folder, strings.concatenate({name, ".weapon.json"}, context.temp_allocator)}, context.temp_allocator)
 		if s.files.kind(earlier) != .File {
 			earlier = ""
 		}
@@ -1585,7 +1586,7 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 	setup := &session.setup
 	a := session.analysis
 	name := weapon.engine_sequence(setup.name)
-	folder := request.folder != "" ? strings.trim(request.folder, "/") : strings.concatenate({"weapons/", name})
+	folder := asset_output_folder(s, assets, request.folder != "" ? request.folder : strings.concatenate({"weapons/", name}, context.temp_allocator))
 	setup.output_folder = folder
 	b := Bake{s = s, session = session, assets = assets, folder = folder, name = name, result = &result}
 	result.folder = folder
@@ -1606,13 +1607,25 @@ weapon_bake :: proc(s: Services, session: ^Weapon_Session, request: Weapon_Bake_
 			append(&result.notes, fmt.aprintf("%s Matched by name instead.", m))
 		}
 		generated := make([dynamic]string, context.temp_allocator)
-		for _, v in materials.vmats {
-			append(&generated, v)
-		}
 		for o in materials.outputs {
-			// A source's own .vmat files copied with its textures name paths
-			// that are not this project's: only the generated ones are kept.
-			if strings.has_suffix(strings.to_lower(o.path, context.temp_allocator), ".vmat") && !slice.contains(generated[:], strings.to_lower(relative_to_assets(assets, o.path), context.temp_allocator)) {
+			for _, v in materials.vmats {
+				if strings.equal_fold(relative_to_assets(assets, o.path), v) {
+					append(&generated, strings.to_lower(string(o.data), context.temp_allocator))
+					arm_put(&b.files, o.path, o.data)
+					break
+				}
+			}
+		}
+		// A source's own .vmat files come copied with their textures, and name
+		// paths that are not this project's: only what the generated ones use
+		// is kept.
+		for o in materials.outputs {
+			file := strings.to_lower(relative_to_assets(assets, o.path), context.temp_allocator)
+			used := false
+			for text in generated {
+				used ||= strings.contains(text, file)
+			}
+			if !used {
 				continue
 			}
 			arm_put(&b.files, o.path, o.data)

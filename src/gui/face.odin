@@ -901,8 +901,9 @@ face_result_banner :: proc() {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote %s with its shapes and visemes", filepath.base(written.vmdl)))
-			for f in written.files {
-				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(elide(written.vmdl, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			if beside := len(written.files) - 1; beside > 0 {
+				muted(fmt.tprintf("and %s beside it: its mesh, materials and textures", presenters.plural(beside, "file", "files")), SIZE_SMALL)
 			}
 			if job.face.markers != "" {
 				label(elide(job.face.markers, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)

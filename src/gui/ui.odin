@@ -24,7 +24,7 @@ Ui :: struct {
 	height:           f32,
 	// A tool's layout, controls and preview buffers share its lifetime.
 	arena:            virtual.Arena,
-	slider_drag:      clay.ElementId,
+	slider_drag:      u32,
 	clay:             ^clay.Context,
 	// The glyph atlas as this window's renderer holds it: a texture belongs to
 	// one renderer, so each window uploads the shared atlas when it changed.

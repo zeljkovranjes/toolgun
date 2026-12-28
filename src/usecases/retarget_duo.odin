@@ -41,6 +41,8 @@ Duo_Request :: struct {
 	duo:     domain.Duo_Options,
 	dry_run: bool,
 	no_motion_extraction: bool,
+	// Reads the models' textures too, for a preview.
+	images:  bool,
 }
 
 // A slot opened: its source, the track cut from it, both rigs mapped.
@@ -104,7 +106,7 @@ retarget_duo_setup :: proc(s: Services, request: Duo_Request, engine_path := "",
 		if side == .B && s.files.absolute_path(want.source, context.temp_allocator) == s.files.absolute_path(request.slots[.A].source, context.temp_allocator) {
 			opened[side] = opened[.A]
 		} else {
-			source, open_error := retarget_open(s, want.source, allocator, engine_path, images = false)
+			source, open_error := retarget_open(s, want.source, allocator, engine_path, images = request.images)
 			if open_error != "" {
 				return setup, open_error
 			}
@@ -173,7 +175,7 @@ retarget_duo_setup :: proc(s: Services, request: Duo_Request, engine_path := "",
 			// The source itself: its own track is the target.
 			slot.identity = true
 		} else {
-			target, target_error := retarget_open(s, want.target, allocator, engine_path, images = false)
+			target, target_error := retarget_open(s, want.target, allocator, engine_path, images = request.images)
 			if target_error != "" {
 				return setup, target_error
 			}
@@ -250,6 +252,10 @@ retarget_duo :: proc(s: Services, request: Duo_Request, engine_path := "", alloc
 	if (request.to == "") == !request.append {
 		return {}, "retarget duo writes a new VMDL of each target into a folder (--to DIR), or adds to each target (--append)"
 	}
+	// Before the work of solving them.
+	if _, _, refused := duo_models(s, request, engine_path); refused != "" {
+		return {}, refused
+	}
 	setup: Duo_Setup
 	job: domain.Duo_Job
 	if setup, job, result, error = retarget_duo_solve(s, request, engine_path, allocator); error != "" {
@@ -290,6 +296,42 @@ retarget_duo_solve :: proc(s: Services, request: Duo_Request, engine_path := "",
 	return
 }
 
+// The models a duo is written to, which of them are new, and why it cannot be.
+@(private = "file")
+duo_models :: proc(s: Services, request: Duo_Request, engine_path: string) -> (models: [domain.Duo_Side]string, made: [domain.Duo_Side]bool, error: string) {
+	if (request.to == "") == !request.append {
+		return models, made, "writing two characters needs a folder for new VMDLs, or adding to each target"
+	}
+	to := request.to
+	if assets, inside, ok := smartport_asset_path(s.files.absolute_path(strings.concatenate({to, "/model.vmdl"}, context.temp_allocator), context.temp_allocator), context.temp_allocator); ok && to != "" {
+		to = join({assets, asset_output_folder(s, assets, filepath.dir(inside), context.temp_allocator)}, context.temp_allocator)
+	}
+	for side in domain.Duo_Side {
+		target := request.slots[side].target
+		if request.append {
+			if !strings.has_suffix(strings.to_lower(target, context.temp_allocator), ".vmdl") {
+				return models, made, fmt.aprintf("%s: --append adds to a target .vmdl", filepath.base(target))
+			}
+			models[side] = strings.clone(s.files.absolute_path(target, context.temp_allocator))
+			continue
+		}
+		stem := filepath.stem(target)
+		if side == .B && strings.equal_fold(filepath.stem(request.slots[.A].target), stem) {
+			stem = strings.concatenate({stem, "_b"})
+		}
+		joined, _ := filepath.join({to, strings.concatenate({stem, ".vmdl"}, context.temp_allocator)}, context.temp_allocator)
+		models[side] = strings.clone(s.files.absolute_path(joined, context.temp_allocator))
+		made[side] = true
+		if reason := retarget_write_problem(s, models[side], engine_path); reason != "" {
+			return models, made, reason
+		}
+		if s.files.kind(models[side]) != .Missing {
+			return models, made, fmt.aprintf("%s is there already, and no file is overwritten: choose another folder, or add to the targets (--append)", models[side])
+		}
+	}
+	return
+}
+
 // Writes a solved duo's clips: into a new VMDL of each target in request.to,
 // or added to each target VMDL (request.append), under one name free in both.
 retarget_duo_write :: proc(s: Services, request: Duo_Request, setup: ^Duo_Setup, job: ^domain.Duo_Job, solved: Duo_Result, engine_path := "", allocator := context.allocator) -> (result: Duo_Result, error: string) {
@@ -299,35 +341,9 @@ retarget_duo_write :: proc(s: Services, request: Duo_Request, setup: ^Duo_Setup,
 	for side in domain.Duo_Side {
 		clips[side] = solved.slots[side].clip
 	}
-	if (request.to == "") == !request.append {
-		return result, "writing two characters needs a folder for new VMDLs, or adding to each target"
-	}
-
-	// The models written to.
-	models: [domain.Duo_Side]string
-	made: [domain.Duo_Side]bool
-	for side in domain.Duo_Side {
-		target := request.slots[side].target
-		if request.append {
-			if !strings.has_suffix(strings.to_lower(target, context.temp_allocator), ".vmdl") {
-				return result, fmt.aprintf("%s: --append adds to a target .vmdl", filepath.base(target))
-			}
-			models[side] = strings.clone(s.files.absolute_path(target, context.temp_allocator))
-			continue
-		}
-		stem := filepath.stem(target)
-		if side == .B && strings.equal_fold(filepath.stem(request.slots[.A].target), stem) {
-			stem = strings.concatenate({stem, "_b"})
-		}
-		joined, _ := filepath.join({request.to, strings.concatenate({stem, ".vmdl"}, context.temp_allocator)}, context.temp_allocator)
-		models[side] = strings.clone(s.files.absolute_path(joined, context.temp_allocator))
-		made[side] = true
-		if reason := retarget_write_problem(s, models[side], engine_path); reason != "" {
-			return result, reason
-		}
-		if s.files.kind(models[side]) != .Missing {
-			return result, fmt.aprintf("%s exists; retarget duo never overwrites a file: choose another folder, or add to the targets with --append", models[side])
-		}
+	models, made, refused := duo_models(s, request, engine_path)
+	if refused != "" {
+		return result, refused
 	}
 
 	// One name free in both models.

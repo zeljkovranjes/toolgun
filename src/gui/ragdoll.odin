@@ -860,8 +860,17 @@ ragdoll_result :: proc() {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote the ragdoll into %s", filepath.base(result.model_file)))
+			// A new model's meshes, clips and textures lie in a folder of its own.
+			inside := 0
 			for f in result.files {
+				if filepath.dir(f.path) != filepath.dir(result.model_file) {
+					inside += 1
+					continue
+				}
 				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("ragdoll-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			}
+			if inside > 0 {
+				muted(fmt.tprintf("and %s beside it: its mesh, clips, materials and textures", presenters.plural(inside, "file", "files")), SIZE_SMALL)
 			}
 			for n in result.notes {
 				label(n, t.text_muted, SIZE_SMALL)
@@ -1182,17 +1191,18 @@ ragdoll_output_panel :: proc() {
 // while it has the focus. Reports a changed value.
 slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	t := ui.theme
-	eid := clay.ID(id)
+	eid, knob := clay.ID(id), clay.ID(id, 1)
 	focused := focusable(eid)
-	if ui.pressed && hovered(eid) {
-		ui.slider_drag = eid
+	// At an end half of the knob is outside the slider.
+	if ui.pressed && (hovered(eid) || hovered(knob)) {
+		ui.slider_drag = eid.id
 		focus_on(eid)
 	}
 	if !ui.down {
-		ui.slider_drag = {}
+		ui.slider_drag = 0
 	}
 	value = clamp(fraction, 0, 1)
-	if ui.slider_drag == eid {
+	if ui.slider_drag == eid.id {
 		if data := clay.GetElementData(eid); data.found && data.boundingBox.width > 0 {
 			value = clamp((ui.pointer.x - data.boundingBox.x) / data.boundingBox.width, 0, 1)
 			changed = true
@@ -1213,7 +1223,7 @@ slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	}) {
 		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.border, cornerRadius = clay.CornerRadiusAll(px(2))}) {
 			if clay.UI()({layout = {sizing = {clay.SizingPercent(value), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-				if clay.UI()({
+				if clay.UI(knob)({
 					layout = {sizing = {fixed(12), fixed(12)}},
 					floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .RightCenter}, clipTo = .AttachedParent},
 					backgroundColor = t.accent,

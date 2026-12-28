@@ -275,7 +275,7 @@ role_row :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, role: do
 			backgroundColor = hovered(cell) ? t.raised : clay.Color{},
 			border = action_focus(focused || s.picker_role == int(role)),
 		}) {
-			if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				if bone >= 0 {
 					name := source.skeleton.bones[bone].name
 					label(elide(name, .Regular, pxu(SIZE_SMALL), px(100), from_start = true), t.text, SIZE_SMALL, wrap = .None)
@@ -442,11 +442,18 @@ bone_picker :: proc(rig: ^Retarget_Rig, skeleton: domain.Skeleton, role: domain.
 						label("Not mapped", t.text_muted, SIZE_SMALL, wrap = .None)
 						continue
 					}
-					if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-						label(skeleton.bones[bone].name, t.text, SIZE_SMALL, .Regular, .None)
-					}
+					// Shortened, not clipped: Clay clips 100 elements at most.
+					room := px(320 - 4 * SPACE_2)
+					taken := ""
 					if other := rig.role_of[bone]; other >= 0 && other != int(role) {
-						label(presenters.role_label(domain.Role(other)), t.text_muted, SIZE_SMALL, wrap = .None)
+						taken = presenters.role_label(domain.Role(other))
+						room -= text_width(taken, .Regular, pxu(SIZE_SMALL)) + px(GAP)
+					}
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						label(elide(skeleton.bones[bone].name, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, .Regular, .None)
+					}
+					if taken != "" {
+						label(taken, t.text_muted, SIZE_SMALL, wrap = .None)
 					}
 				}
 			}

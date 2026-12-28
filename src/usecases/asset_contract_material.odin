@@ -124,9 +124,15 @@ contract_material :: proc(scan: ^Contract_Scan, owner, ref: string) {
 		}
 		return
 	}
-	path := resolve(scan.s, scan.roots, shader)
+	path, compiled := resolve(scan.s, scan.roots, shader), false
+	for name in ac.shader_files(shader) {
+		if path == "" {
+			path = resolve(scan.s, scan.roots, name)
+			compiled ||= path == "" && resolve(scan.s, scan.roots, strings.concatenate({name, "_c"}, context.temp_allocator)) != ""
+		}
+	}
 	if path == "" {
-		if c.rules.materials && resolve(scan.s, scan.roots, strings.concatenate({shader, "_c"}, context.temp_allocator)) == "" {
+		if c.rules.materials && !compiled {
 			ac.contract_issue(c, .Missing_Shader, file, shader, "Cannot find shader '%s' in the model's content roots or engine", shader)
 		}
 		return

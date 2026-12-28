@@ -568,12 +568,12 @@ read_material :: proc(text: string, allocator := context.allocator) -> (result: 
 	result.shader = values["shader"]
 	result.tint = {1, 1, 1, 1}
 	if tint, found := values["g_vColorTint"]; found {
-		result.tint = parse_vector(tint)
+		result.tint = parse_color(tint)
 	}
 	result.color_texture = values["TextureColor"]
 	// A texture written as a constant colour, "[r g b a]", is a tint too.
 	if strings.has_prefix(result.color_texture, "[") {
-		result.tint *= parse_vector(result.color_texture)
+		result.tint *= parse_color(result.color_texture)
 		result.color_texture = ""
 	}
 	result.tint.a = 1
@@ -608,6 +608,13 @@ read_material :: proc(text: string, allocator := context.allocator) -> (result: 
 }
 
 // "[0.8 0.6 0.5 1.0]" as RGBA; missing components stay 1.
+// A colour of a .vmat, which is gamma encoded, as linear.
+@(private = "file")
+parse_color :: proc(text: string) -> [4]f32 {
+	c := parse_vector(text)
+	return {srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b), c.a}
+}
+
 @(private)
 parse_vector :: proc(text: string) -> (v: [4]f32) {
 	v = {1, 1, 1, 1}

@@ -57,14 +57,14 @@ Attach_State :: struct {
 	fields:   [Attach_Field]Field,
 	stats:    [weapon.Attach_Stat]Field,
 	// What the fields were filled from.
-	fields_of: ^Job,
+	fields_of: int,
 	fields_at: int,
 	// Models read for parts the shown read did not have.
 	reading:  ^Job,
 	read:     ^Job,
 	// As drawn, made again for another read.
 	arena:    virtual.Arena,
-	built:    [2]^Job,
+	built:    int,
 	views:    []Attach_View,
 }
 
@@ -144,7 +144,7 @@ weapon_attach_drop :: proc() {
 // Back to a file's own list, for another weapon.
 weapon_attach_clear :: proc() {
 	s := &app.weapon.attach
-	s.edited, s.selected, s.aiming, s.fields_of = false, 0, false, nil
+	s.edited, s.selected, s.aiming, s.fields_of = false, 0, false, 0
 	s.list = nil
 	job_drop(&s.read)
 }
@@ -153,7 +153,7 @@ weapon_attach_poll :: proc() {
 	s := &app.weapon.attach
 	if s.reading != nil && job_done(s.reading) {
 		job_drop(&s.read)
-		s.read, s.reading = s.reading, nil
+		s.read, s.reading, s.views = s.reading, nil, nil
 	}
 	session := weapon_session()
 	if session == nil {
@@ -224,7 +224,7 @@ weapon_attach_add :: proc(part: weapon.Attachment) {
 	on := weapon.attach_fitted(list[:])
 	part.fitted = on[part.slot] < 0
 	append(list, part)
-	s.selected, s.fields_of = len(list) - 1, nil
+	s.selected, s.fields_of = len(list) - 1, 0
 	_ = attach_edit()
 }
 
@@ -248,7 +248,7 @@ weapon_attach_shot :: proc(list, settings: string, aim: bool) {
 		_ = weapon.attachments_set(attach_edit()[:], settings, ui.ctx.allocator)
 	}
 	app.weapon.attach.aiming = aim
-	app.weapon.attach.fields_of = nil
+	app.weapon.attach.fields_of = 0
 }
 
 // ---- the page ---------------------------------------------------------------------------------
@@ -286,7 +286,7 @@ weapon_page_attach :: proc() {
 			id := clay.ID("weapon-attach-row", u32(i))
 			focused := focusable(id)
 			if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-				s.selected, s.fields_of = i, nil
+				s.selected, s.fields_of = i, 0
 				focus_on(id)
 			}
 			chosen := i == s.selected
@@ -315,7 +315,7 @@ weapon_page_attach :: proc() {
 	}
 	if remove >= 0 {
 		ordered_remove(attach_edit(), remove)
-		s.selected, s.fields_of = max(0, s.selected - (remove <= s.selected ? 1 : 0)), nil
+		s.selected, s.fields_of = max(0, s.selected - (remove <= s.selected ? 1 : 0)), 0
 		_ = attach_edit()
 		list = weapon_attachments()
 	}
@@ -372,8 +372,8 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 	s := &app.weapon.attach
 	t := ui.theme
 	part := weapon_attachments()[index]
-	if s.fields_of != app.weapon.shown || s.fields_at != index {
-		s.fields_of, s.fields_at = app.weapon.shown, index
+	if s.fields_of != app.weapon.read_count || s.fields_at != index {
+		s.fields_of, s.fields_at = app.weapon.read_count, index
 		field_set(&s.fields[.Name], part.name)
 		values := [?]f32{part.offset.x, part.offset.y, part.offset.z, part.angles.x, part.angles.y, part.angles.z, part.scale, part.aim, part.lens_move.x, part.lens_move.y, part.lens_move.z, part.lens_size, part.look.size, part.look.line, part.look.rim, part.look.tint.x, part.look.tint.y, part.look.tint.z, part.night.color.x, part.night.color.y, part.night.color.z, part.night.brightness, part.night.contrast, part.night.grain}
 		for v, i in values {
@@ -605,7 +605,7 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 				}
 				p.night.style, p.night.image = style, before.image
 				part = p^
-				s.fields_of = nil
+				s.fields_of = 0
 			}
 			if part.night.style == .Image {
 				attach_file_row("weapon-attach-ramp", "Ramp", part.night.image, "None yet", "Choose an image…", .Weapon_Attach_Ramp, index)
@@ -789,15 +789,14 @@ attach_sound_row :: proc(part: weapon.Attachment, index: int) {
 @(private = "file")
 attach_views_build :: proc() {
 	s := &app.weapon.attach
-	key := [2]^Job{app.weapon.shown, s.read}
-	if s.built == key && s.views != nil {
+	if s.built == app.weapon.read_count && s.views != nil {
 		return
 	}
-	s.built = key
+	s.built = app.weapon.read_count
 	virtual.arena_free_all(&s.arena)
 	allocator := virtual.arena_allocator(&s.arena)
 	views := make([dynamic]Attach_View, allocator)
-	for job in key {
+	for job in ([2]^Job{app.weapon.shown, s.read}) {
 		if job == nil || !job.ok {
 			continue
 		}

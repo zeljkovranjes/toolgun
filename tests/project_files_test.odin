@@ -195,3 +195,25 @@ two_paths_can_name_one_file :: proc(t: ^testing.T) {
 		testing.expectf(t, domain.same_path(c.a, c.b, c.any_case) == c.same, "%q and %q (any case %v): not %v", c.a, c.b, c.any_case, c.same)
 	}
 }
+
+// s&box asks for a model's materials in lower case, and Linux keeps the two
+// apart.
+@(test)
+an_output_folder_is_the_one_on_disk_or_a_new_one_in_lower_case :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux {
+		context.allocator = context.temp_allocator
+		s := adapters.os_services()
+		assets := temp_folder(t)
+		defer os.remove_all(assets)
+		put_file(t, join(assets, "models/Heroes/knight.vmdl"), "")
+		for c in ([][2]string {
+			{"models/heroes", "models/Heroes"},
+			{"Models/Heroes", "models/Heroes"},
+			{"models/Heroes/Knight", "models/Heroes/knight"},
+			{"/Weapons/Scar/", "weapons/scar"},
+			{"", ""},
+		}) {
+			testing.expect_value(t, usecases.asset_output_folder(s, assets, c[0]), c[1])
+		}
+	}
+}

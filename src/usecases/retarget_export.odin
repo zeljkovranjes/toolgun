@@ -1085,6 +1085,11 @@ Planned_Materials :: struct {
 	files:      []Output_File,
 }
 
+// s&box takes red for blue in a JPEG of 16 pixels (one of 32 is right): a
+// smaller one is written as another format.
+@(private)
+JPEG_SMALLEST :: 32
+
 @(private)
 plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: string, keep_colors := false, overrides: []string = nil) -> (p: Planned_Materials) {
 	n := len(source.materials)
@@ -1102,7 +1107,7 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 			continue
 		}
 		textured := m.texture >= 0 && m.texture < len(source.images) && len(source.images[m.texture].pixels) > 0
-		if !textured && !keep_colors && m.alpha != .Blend {
+		if !textured && !keep_colors && m.alpha != .Blend && domain.material_blank(m.base_color.rgb) {
 			continue
 		}
 		safe, _ := domain.unique_name(strings.to_lower(domain.sanitize_clip_name(m.name != "" ? m.name : "material", context.temp_allocator)), taken[:])
@@ -1157,7 +1162,9 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 						extension = ".jpg"
 					}
 				}
-				t.copy = !alpha && (extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga")
+				image := source.images[m.texture]
+				jpeg := extension == ".jpg" || extension == ".jpeg"
+				t.copy = !alpha && (extension == ".png" || extension == ".tga" || jpeg && min(image.width, image.height) >= JPEG_SMALLEST)
 				if extension == ".jpeg" {
 					extension = ".jpg"
 				}

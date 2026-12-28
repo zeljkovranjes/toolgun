@@ -1262,7 +1262,7 @@ vmdl_material :: proc(s: Services, roots: []string, doc: vmdl.Model, mesh_folder
 		if material_error != "" {
 			continue
 		}
-		report.file, report.shader = file, strings.clone(vmat.shader)
+		report.file, report.asset, report.shader = file, strings.clone(candidate), strings.clone(vmat.shader)
 		result.base_color = vmat.tint
 		result.double_sided = vmat.double_sided
 		result.alpha, result.alpha_cutoff = .Opaque, 0.5

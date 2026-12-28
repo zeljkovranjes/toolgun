@@ -112,6 +112,9 @@ Weapon_State :: struct {
 	analysis_closed, type_closed, hold_closed, size_closed: bool,
 	opening:    ^Job,
 	shown:      ^Job,
+	// Counts the reads shown. What is made or filled from one keeps its
+	// number: a job's address is used again.
+	read_count: int,
 	shown_key:  Weapon_Key,
 	opening_key: Weapon_Key,
 	baking:     ^Job,
@@ -134,17 +137,17 @@ Weapon_State :: struct {
 	chosen:     u64,
 	fov_manual: bool,
 	// The session the automatic eye was last filled from.
-	eye_for:    ^Job,
+	eye_for:    int,
 	// The weapon's offset fields, and the read they were filled from.
 	offset:     [6]Field,
-	offset_for: ^Job,
+	offset_for: int,
 	// The Size row's length field (inches), and the read it was filled from.
 	length:     Field,
-	size_for:   ^Job,
+	size_for:   int,
 	// The stat sheet's fields, and the read they were filled from; once
 	// one is edited, the stats set by hand go with every later read.
 	stat_fields: [weapon.Weapon_Stat]Field,
-	stats_for:   ^Job,
+	stats_for:   int,
 	stats_edited: bool,
 	stats:       weapon.Weapon_Stats,
 	stats_set:   bit_set[weapon.Weapon_Stat],
@@ -212,18 +215,25 @@ weapon_choose_file :: proc(path: string) {
 	}
 	s.path = strings.clone(path, ui.ctx.allocator)
 	s.chosen += 1
+	if s.reopened != "" {
+		// The folder was that weapon's own.
+		field_set(&s.folder, "")
+	}
 	s.reopened = ""
 	s.eye_read, s.fov_read = "", ""
+	// The last one shown would give this one its name, and so its files.
+	job_drop(&s.opening)
+	job_drop(&s.shown)
 	s.setup_text, s.setup_edits = "", 0
 	s.eye_manual, s.fov_manual = false, false
-	s.eye_for = nil
+	s.eye_for = 0
 	s.stats_edited, s.stats_set = false, {}
 	s.listing_edited, s.thumbnail, s.category = false, {}, ""
 	s.character_edits, s.character_files_use = 0, .Auto
 	clear(&s.character_files)
 	weapon_attach_clear()
-	s.sounds.eject_for, s.sounds.fields_for = nil, nil
-	s.skins.shown, s.skins.fields_for = 0, nil
+	s.sounds.eject_for, s.sounds.fields_for = 0, 0
+	s.skins.shown, s.skins.fields_for = 0, 0
 	field_set(&s.name, "")
 	field_set(&s.clip_filter, "")
 	s.clip_selected = 0
@@ -417,6 +427,7 @@ weapon_poll :: proc() {
 	if s.opening != nil && job_done(s.opening) {
 		job_drop(&s.shown)
 		s.shown, s.opening = s.opening, nil
+		s.read_count += 1
 		s.shown_key = s.opening_key
 		// Stats edited while it was read.
 		if session := weapon_session(); session != nil {
@@ -426,7 +437,8 @@ weapon_poll :: proc() {
 			if s.listing_edited {
 				session.setup.thumbnail, session.setup.category = s.thumbnail, s.category
 			}
-			project_model_opened(s.path, bones = len(session.asset.skeleton.bones) > 0)
+			// A gun is no rig to start another tool with, whatever bones it has.
+			project_model_opened(s.path, bones = false)
 		}
 	}
 	if s.path != "" && s.opening == nil && (s.shown == nil || weapon_key() != s.shown_key) {
@@ -440,8 +452,8 @@ weapon_poll :: proc() {
 	weapon_attach_poll()
 	// The automatic eye fills the fields until one is set by hand. While the
 	// weapon just chosen is read, the one shown is still the one before.
-	if session := weapon_session(); session != nil && s.eye_for != s.shown && s.shown_key.path == s.path {
-		s.eye_for = s.shown
+	if session := weapon_session(); session != nil && s.eye_for != s.read_count && s.shown_key.path == s.path {
+		s.eye_for = s.read_count
 		switch {
 		case s.eye_manual:
 		case session.setup.eye_manual:
@@ -467,7 +479,7 @@ weapon_poll :: proc() {
 			if strings.equal_fold(filepath.ext(project), ".sbproj") {
 				project = filepath.dir(project)
 			}
-			project_model_wrote(fmt.tprintf("%s/Assets/%s", project, w.baked.model), bones = true)
+			project_model_wrote(fmt.tprintf("%s/Assets/%s", project, w.baked.model), bones = false)
 		}
 	}
 	if s.stocking != nil && job_done(s.stocking) {
@@ -861,12 +873,16 @@ weapon_source_panel :: proc(session: ^usecases.Weapon_Session) {
 }
 
 @(private = "file")
+weapon_pages_width :: proc() -> f32 {
+	return workspace_width() >= 1280 ? 320 : 280
+}
+
+@(private = "file")
 weapon_pages :: proc() {
 	s := &app.weapon
 	t := ui.theme
-	width: f32 = workspace_width() >= 1280 ? 320 : 280
 	if clay.UI(clay.ID("weapon-pages"))({
-		layout = {sizing = {fixed(width), grow()}, layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(weapon_pages_width()), grow()}, layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.divider, width = {left = 1}},
 	}) {
@@ -1047,8 +1063,8 @@ weapon_size_row :: proc(session: ^usecases.Weapon_Session) {
 	// The length at the setup's scale: a change shows before its read lands.
 	per_scale := weapon.analysis_length(a) / max(a.scale, 1e-6)
 	length := per_scale * setup.scale
-	if s.size_for != s.shown {
-		s.size_for = s.shown
+	if s.size_for != s.read_count {
+		s.size_for = s.read_count
 		if v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.length))); !ok || abs(v - length) > 0.05 {
 			field_set(&s.length, fmt.tprintf("%.1f", length))
 		}
@@ -1273,8 +1289,8 @@ weapon_page_stats :: proc() {
 	}
 	values := weapon.setup_stats(setup)
 	stock := weapon.stats_stock(setup.type, setup.throw_kind)
-	if s.stats_for != s.shown {
-		s.stats_for = s.shown
+	if s.stats_for != s.read_count {
+		s.stats_for = s.read_count
 		for v, stat in values {
 			field_set(&s.stat_fields[stat], presenters.stat_text(stat, v))
 		}
@@ -1314,7 +1330,7 @@ weapon_page_stats :: proc() {
 	if button("weapon-stats-reset", "Reset stats", enabled = setup.stats_set != {}) {
 		setup.stats_set = {}
 		weapon_stats_edited(setup)
-		s.stats_for = nil
+		s.stats_for = 0
 	}
 	divider()
 	rate, kill := presenters.weapon_stats_summary(setup)
@@ -1423,9 +1439,10 @@ weapon_clip_browser :: proc(session: ^usecases.Weapon_Session, docked: bool) {
 			decl.layout.childGap = pxu(SPACE_1)
 			if clay.UI(id)(decl) {
 				cell := clay.ID("weapon-clip-name", u32(i))
-				if clay.UI(cell)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, clip = {horizontal = true}}) {
+				if clay.UI(cell)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+					// Shortened, not clipped: Clay clips 100 elements at most.
 					name := weapon.clip_label(c.name)
-					shown := elide(name, .Mono, pxu(SIZE_SMALL), element_width(cell))
+					shown := elide(name, .Mono, pxu(SIZE_SMALL), px((docked ? 240 : weapon_pages_width()) - 2 * SPACE_3 - 3 * SPACE_1) - text_width("Play", .Regular, pxu(SIZE_SMALL)))
 					label(shown, t.text, SIZE_SMALL, .Mono, .None)
 					label(fmt.tprintf("%df · %.1f fps", weapon.frame_count(c), c.fps), t.text_muted, SIZE_SMALL, .Mono, .None)
 					if name != shown && hovered(cell) {
@@ -1712,8 +1729,8 @@ weapon_page_export :: proc() {
 weapon_offset_fields :: proc(setup: ^weapon.Weapon_Setup) {
 	s := &app.weapon
 	t := ui.theme
-	if s.offset_for != s.shown {
-		s.offset_for = s.shown
+	if s.offset_for != s.read_count {
+		s.offset_for = s.read_count
 		angles := weapon.eye_angles(setup.ik.weapon_offset.rot)
 		values := [6]f32{setup.ik.weapon_offset.pos.x, setup.ik.weapon_offset.pos.y, setup.ik.weapon_offset.pos.z, angles.x, angles.y, angles.z}
 		for v, i in values {
@@ -1755,7 +1772,7 @@ weapon_offset_fields :: proc(setup: ^weapon.Weapon_Setup) {
 			usecases.weapon_reseat(session, weapon.XFORM_IDENTITY)
 		}
 		setup.ik.weapon_offset = weapon.XFORM_IDENTITY
-		s.offset_for = nil
+		s.offset_for = 0
 		weapon_setup_changed()
 	}
 }

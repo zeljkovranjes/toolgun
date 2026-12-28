@@ -511,8 +511,12 @@ arm_poll :: proc() {
 	}
 	// Another project was opened in Toolgun.
 	if !arm_busy() {
-		if _, changed := project_follow(&s.seen); changed {
+		if directory, changed := project_follow(&s.seen); changed {
 			project_fill(&s.project, &s.filled, project_for_tool(ARM_PROJECT_SETTING))
+			// The model added to is another project's.
+			if directory != "" && !usecases.project_holds(app.services, directory, s.existing) {
+				s.existing = ""
+			}
 		}
 	}
 }
@@ -619,8 +623,24 @@ arm_blocked :: proc(only := -1) -> string {
 	case arm_target_mapping().needs_review:
 		return "Review the target's mapping (Mapping…)."
 	}
+	if s.options.weapon_compatible {
+		for &f, i in s.files {
+			if f.removed || (only >= 0 ? s.rows[only].file != i : !arm_file_ticked(i)) {
+				continue
+			}
+			if refused := usecases.arm_weapon_problem(arm_source_of(i)^, arm_target_of().rig, arm_target_mapping(), context.temp_allocator); refused != "" {
+				return refused
+			}
+		}
+	}
 	if arm_project() == "" {
-		return s.output_mode == .Existing ? fmt.tprintf("%s is not in a project's Assets folder.", filepath.base(s.existing)) : "Choose the project the arms go in."
+		switch {
+		case s.output_mode == .New:
+			return "Choose the project the arms go in."
+		case s.existing == "":
+			return "Choose the model the clips are added to."
+		}
+		return fmt.tprintf("%s is not in a project's Assets folder.", filepath.base(s.existing))
 	}
 	return usecases.arm_check_request(request)
 }
@@ -892,12 +912,16 @@ arm_reveal :: proc(list, item: clay.ElementId) {
 }
 
 @(private = "file")
+arm_side_width :: proc() -> f32 {
+	return workspace_width() >= 1040 ? 320 : 280
+}
+
+@(private = "file")
 arm_side :: proc(api: bool) {
 	s := &app.arm
 	t := ui.theme
-	width: f32 = workspace_width() >= 1040 ? 320 : 280
 	if clay.UI(clay.ID("arm-side"))({
-		layout = {sizing = {fixed(width), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(arm_side_width()), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		border = {color = t.divider, width = {left = 1}},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -1118,14 +1142,20 @@ arm_row :: proc(item: ^Arm_Row, r, visible: int) -> (remove: bool) {
 				arm_preview_open(r)
 			}
 		}
-		if clay.UI(cell)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}, clip = {horizontal = true}}) {
-			shown := elide(clip.name, .Mono, pxu(SIZE_SMALL), element_width(cell))
+		length := clip.fps > 0 ? fmt.tprintf("%df · %g fps", clip.frames, clip.fps) : fmt.tprintf("%df", clip.frames)
+		if clay.UI(cell)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}}) {
+			// Shortened, not clipped: Clay clips 100 elements at most, and a
+			// file can have more clips.
+			room := px(workspace_width() - arm_side_width() - 32 - 16 - SPACE_3 - 4 * SPACE_2) - text_width(length, .Mono, pxu(SIZE_SMALL))
+			for word in ([?]string{"Preview", "Remove"}) {
+				room -= text_width(word, .Regular, pxu(SIZE_SMALL))
+			}
+			shown := elide(clip.name, .Mono, pxu(SIZE_SMALL), room)
 			label(shown, item.on ? t.text : t.text_muted, SIZE_SMALL, .Mono, .None)
 			if shown != clip.name && hovered(cell) {
 				tooltip(clip.name)
 			}
 		}
-		length := clip.fps > 0 ? fmt.tprintf("%df · %g fps", clip.frames, clip.fps) : fmt.tprintf("%df", clip.frames)
 		label(length, t.text_muted, SIZE_SMALL, .Mono, .None)
 		if link("arm-row-preview", "Preview", u32(r), size = SIZE_SMALL) {
 			arm_preview_open(r)

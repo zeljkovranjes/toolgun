@@ -284,6 +284,10 @@ model_index_poll :: proc() {
 		s.project = strings.clone(project, windows[.Main].ctx.allocator)
 		s.again, changed = project != "", true
 		s.early = false
+		// What was searched for is not in this one.
+		for &l in model_lists {
+			model_search_clear(&l)
+		}
 	}
 	if project != "" && s.looking == nil && project_model_ready() && (s.again || engine.path != s.engine) {
 		s.again, s.early = false, false
@@ -415,10 +419,15 @@ model_list_show :: proc(id: Model_List_Id, mark: Maybe(domain.Model_Mark), tool:
 	}
 	l := &model_lists[id]
 	l.open, l.needs, l.gap, l.version = true, mark != nil, mark, -1
-	l.search.cursor, l.search.anchor = 0, 0
-	clear(&l.search.text)
+	model_search_clear(l)
 	w.hide_tree = false
 	w.again = true
+}
+
+@(private = "file")
+model_search_clear :: proc(l: ^Model_List) {
+	l.search.cursor, l.search.anchor = 0, 0
+	clear(&l.search.text)
 }
 
 // ---- pictures ---------------------------------------------------------------------------------

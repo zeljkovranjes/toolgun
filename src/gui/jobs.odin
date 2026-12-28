@@ -199,7 +199,6 @@ Job :: struct {
 	use_saved: bool,
 	search:    bool,
 	offline:   bool,
-	remember:  bool,
 	looked:        []domain.Engine_Candidate,
 	release:       domain.Toolgun_Release,
 	targets:       []usecases.Update_Target,
@@ -516,7 +515,7 @@ job_run :: proc(job: ^Job) {
 		project, load_error, _ := usecases.load_project(s, sbproj)
 		job.project = project_row(s, sbproj, project, load_error)
 		job.ok = true
-		if job.remember && load_error == "" {
+		if load_error == "" {
 			usecases.remember_project(s, sbproj)
 		}
 	case .Project_Models, .Model_Thumbs:

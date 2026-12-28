@@ -158,6 +158,21 @@ face_open_target :: proc(s: Services, path: string, engine_path: string, images 
 	if head, error = face_open(s, mesh_file, engine_path, images); error != "" {
 		return
 	}
+	// The model's materials, not the mesh file's.
+	source := &head.source
+	materials := make([]model.Material, len(source.materials))
+	reports := make([]Material_Report, len(source.materials))
+	textures := make([dynamic]model.Texture_Source)
+	for m, i in source.materials {
+		materials[i], reports[i] = vmdl_material(s, roots, doc, filepath.dir(renders[0].filename), m, source.textures, &textures)
+	}
+	source.materials, source.textures, source.material_reports = materials, textures[:], reports
+	if images {
+		notes := make([dynamic]string)
+		append(&notes, ..source.notes)
+		source.images, source.material_reports = load_textures(s, source.textures, materials, reports, {filepath.dir(mesh_file)}, &notes, roots)
+		source.notes = notes[:]
+	}
 	// As large as the model makes it, whatever unit the file states.
 	if scale := doc.scale * renders[0].scale; scale > 0 {
 		head.unit_meters = domain.INCH_METERS * scale
@@ -349,7 +364,15 @@ face_write :: proc(s: Services, target: ^Face_File, result: ^Face_Result, to: st
 	folder := join({filepath.dir(out), stem})
 	prefix := sbox_path({layout.prefix, stem})
 	files := make([dynamic]Output_File)
-	materials := plan_materials(s, source, folder, prefix)
+	// Materials an s&box model has are used again where the new one finds them.
+	roots := content_roots(s, out, engine_path)
+	kept := make([]string, len(source.materials), context.temp_allocator)
+	for r, i in source.material_reports {
+		if resolve(s, roots, r.asset) != "" {
+			kept[i] = strings.to_lower(r.asset, context.temp_allocator)
+		}
+	}
+	materials := plan_materials(s, source, folder, prefix, overrides = kept)
 	for m in materials.files {
 		append(&files, m)
 	}

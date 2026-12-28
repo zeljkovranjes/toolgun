@@ -587,7 +587,7 @@ actionmesh_controls :: proc(room: f32) {
 			}
 		}
 	} else {
-		muted("Drop a skinned or morph target GLB. FBX export runs locally without Blender, Python or CUDA.", SIZE_SMALL)
+		muted("Drop a GLB ActionMeshV2 made, skinned or with morph targets. FBX export runs locally without Blender, Python or CUDA.", SIZE_SMALL)
 	}
 
 	divider()

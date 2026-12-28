@@ -33,6 +33,8 @@ Shader_Value :: struct {
 	id:     string,
 	kind:   sq.Part_Kind,
 	fields: [sq.Tier]Field,
+	// The fields as last read, or as they were when the write under way began.
+	before: [sq.Tier]string,
 }
 
 Shader_State :: struct {
@@ -229,6 +231,11 @@ shader_read :: proc() {
 	if path == "" {
 		return
 	}
+	// A name, mode, setting and output chosen for the shader before are not
+	// this one's: writing it would replace that one's files.
+	if s.read != nil && s.read.shader.request.path != path {
+		s.chosen = false
+	}
 	shader_project_fill()
 	job := job_new(.Shader_Read)
 	r := shader_request()
@@ -250,6 +257,12 @@ shader_write :: proc(tune := false) {
 	shader_copy_request(job, &r)
 	job.shader.request = r
 	job_drop(&s.wrote)
+	for &v in s.values {
+		for &f, t in v.fields {
+			delete(v.before[t])
+			v.before[t] = strings.clone(field_text(&f))
+		}
+	}
 	s.writing = job_go(job)
 	windows[.Shader].again = true
 }
@@ -342,12 +355,16 @@ shader_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.wrote)
 		s.wrote, s.writing = s.writing, nil
-		// What was written is what is shown now.
-		if s.wrote.ok {
-			job_drop(&s.read)
+		// What was written is what is shown now, but for what was changed
+		// since the write began and for another shader opened meanwhile.
+		if s.wrote.ok && s.wrote.shader.request.path != strings.trim_space(field_text(&s.path)) {
+			job_drop(&s.wrote)
+		} else if s.wrote.ok {
+			before := s.read
 			s.read = s.wrote
 			s.wrote = nil
-			shader_take(&s.read.shader.result)
+			shader_take(&s.read.shader.result, keep_edits = true)
+			job_drop(&before)
 			s.wrote_ok = true
 		}
 	}
@@ -360,22 +377,39 @@ shader_poll :: proc() {
 }
 
 // The window's fields from a result: the plan's values and settings.
+// keep_edits leaves the values that differ from Shader_Value.before.
 @(private = "file")
-shader_take :: proc(q: ^usecases.Shader_Quality) {
+shader_take :: proc(q: ^usecases.Shader_Quality, keep_edits := false) {
 	s := &app.shader
-	for &old in s.values {
-		for &f in old.fields {
-			delete(f.text)
-		}
-	}
-	clear(&s.values)
+	old := s.values
+	s.values = make([dynamic]Shader_Value, 0, len(q.plan.parts))
 	for p in q.plan.parts {
 		v := Shader_Value{id = p.id, kind = p.kind}
 		for value, t in p.values {
 			field_set(&v.fields[t], fmt.tprintf("%d", value))
+			v.before[t] = strings.clone(field_text(&v.fields[t]))
+		}
+		if keep_edits {
+			for &o in old {
+				if o.id != v.id {
+					continue
+				}
+				for &f, t in o.fields {
+					if field_text(&f) != o.before[t] {
+						f, v.fields[t] = v.fields[t], f
+					}
+				}
+			}
 		}
 		append(&s.values, v)
 	}
+	for &o in old {
+		for &f, t in o.fields {
+			delete(f.text)
+			delete(o.before[t])
+		}
+	}
+	delete(old)
 	if !s.chosen {
 		field_set(&s.name, q.plan.name)
 		field_set(&s.output, q.plan.output)

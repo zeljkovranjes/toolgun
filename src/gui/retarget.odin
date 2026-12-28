@@ -89,8 +89,9 @@ Retarget_State :: struct {
 	target_index: int,
 	// The target is the one Toolgun starts with, not the user's choice.
 	target_default: bool,
-	// The last project taken in (project_follow).
+	// The last project taken in (project_follow), and its folder.
 	seen:         int,
+	project:      string,
 	output_mode:  Retarget_Output,
 	clip_pages:   [Clip_List]int,
 	output_folder: Field,
@@ -586,9 +587,20 @@ retarget_follow :: proc() {
 	if retarget_busy() || !project_model_ready() || s.pending_character != "" {
 		return
 	}
-	if _, changed := project_follow(&s.seen); !changed {
+	directory, changed := project_follow(&s.seen)
+	if !changed {
 		return
 	}
+	if s.project != "" && directory != "" {
+		smartport_follow(s.project)
+		duo_follow(s.project)
+		if s.output_path != "" && usecases.project_holds(app.services, s.project, s.output_path) {
+			// A clip is not added to a model of the project that was left.
+			s.output_path = ""
+			job_drop(&s.output)
+		}
+	}
+	s.project = strings.clone(directory, ui.ctx.allocator)
 	output_default_name()
 	mocap_follow()
 	actionmesh_follow()

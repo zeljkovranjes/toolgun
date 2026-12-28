@@ -207,6 +207,7 @@ duo_run_start :: proc() {
 	job_drop(&d.run)
 	job := job_new(.Retarget_Duo)
 	job.duo_request = duo_request(job)
+	job.duo_request.images = true
 	job.engine = app.engine
 	d.run = job_go(job)
 	windows[.Retarget].again = true
@@ -239,6 +240,18 @@ duo_job_run :: proc(job: ^Job, s: usecases.Services) {
 		job.duo_setup, _, job.duo_result, job.error = usecases.retarget_duo_solve(s, job.duo_request, engine.path)
 	}
 	job.ok = job.error == ""
+}
+
+// Another project was opened: the characters of the one left stay there. The
+// pair shown stays, as the clips it was made from do.
+duo_follow :: proc(left: string) {
+	d := &app.retarget.duo
+	job_drop(&d.writing)
+	for &slot in d.slots {
+		if usecases.project_holds(app.services, left, strings.trim_space(field_text(&slot.target))) {
+			field_set(&slot.target, "")
+		}
+	}
 }
 
 // A file chosen in the dialog goes into the field that asked.
@@ -442,7 +455,7 @@ duo_output_panel :: proc() {
 		}
 		if w := d.writing; w != nil && job_done(w) {
 			if !w.ok {
-				label(w.error, t.error, SIZE_SMALL)
+				label(break_long_words(w.error, .Regular, pxu(SIZE_SMALL), px(224)), t.error, SIZE_SMALL)
 			} else {
 				for side in domain.Duo_Side {
 					r := w.duo_result.slots[side]
@@ -535,6 +548,9 @@ duo_report :: proc() {
 	}
 	job := d.shown
 	if job == nil {
+		if d.run != nil {
+			return
+		}
 		muted("Choose both slots and press Retarget both.", SIZE_SMALL)
 		return
 	}

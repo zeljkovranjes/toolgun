@@ -230,7 +230,8 @@ face_draw :: proc(box: clay.BoundingBox, d: Face_Draw) {
 	face_draw_mesh(side, view, rows, origin, scale, box)
 	face_draw_markers(side, rows, origin, scale, center)
 	studio_axes(box, rows)
-	studio_mesh_stats(box, preview.canvases[side].tris)
+	// Under the caption with the file's name.
+	studio_mesh_stats(box, preview.canvases[side].tris, px(40))
 	preview.drawn[side] = true
 }
 

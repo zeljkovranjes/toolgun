@@ -1,6 +1,8 @@
 package tests
 
+import "core:encoding/base64"
 import "core:math"
+import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -1458,6 +1460,80 @@ rig_opacity_map_and_scalar_survive_export :: proc(t: ^testing.T) {
 	}
 }
 
+// A material that is only a colour keeps it, in the gamma encoding s&box
+// reads: without a file of its own it was white in the game.
+@(test)
+flat_colours_survive_rig_and_retarget_export :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	put_file(t, join(folder, "example.sbproj"), `{"Title":"Test","Type":"game","Ident":"test","Org":"local"}`)
+	assets := join(folder, "Assets")
+	character, rig := tube()
+	green := [3]f32{.0375, .214, .0065}
+	character.materials[0].color_factor = green
+	character.materials[1].color_factor = [3]f32{.8, .8, .8}
+	_, rig_error := usecases.rig_export(s, character, rig, {directory = assets, file_name = "rigged", formats = {.Vmdl, .Glb}})
+	if !testing.expect_value(t, rig_error, "") {
+		return
+	}
+	_, export_error := usecases.retarget_export(s, join(assets, "rigged.glb"), join(assets, "converted.vmdl"), {})
+	if !testing.expect_value(t, export_error, "") {
+		return
+	}
+	for file in ([2]string{"rigged.vmdl", "converted.vmdl"}) {
+		doc, doc_error := vmdl.read(read_text(join(assets, file)), {})
+		testing.expect_value(t, doc_error, "")
+		if !testing.expect_value(t, len(doc.material_remaps), 2) {
+			continue
+		}
+		written := read_text(join(assets, doc.material_remaps[0].to))
+		testing.expectf(t, strings.contains(written, "TextureColor \"[0.2135") && strings.contains(written, " 0.4999"), "%s: %s", file, written)
+		testing.expect_value(t, doc.material_remaps[1].to, "materials/default/white.vmat")
+		back, back_error := usecases.retarget_open(s, join(assets, file))
+		testing.expect_value(t, back_error, "")
+		if testing.expect_value(t, len(back.materials), 2) {
+			testing.expect(t, linalg.length(back.materials[0].base_color.rgb - green) < .001)
+		}
+	}
+}
+
+// s&box draws a JPEG of a few pixels with red and blue changed over: no
+// material written names one.
+@(test)
+tiny_jpegs_are_not_given_to_sbox :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	put_file(t, join(folder, "example.sbproj"), `{"Title":"Test","Type":"game","Ident":"test","Org":"local"}`)
+	assets := join(folder, "Assets")
+	// 2 by 2, brown.
+	brown, _ := base64.decode("/9j/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAA//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AIAAjv/Z")
+	character, rig := tube()
+	character.materials[0].color_texture = "beard.jpg"
+	character.embedded_textures = {{name = "beard.jpg", data = brown}}
+	_, rig_error := usecases.rig_export(s, character, rig, {directory = assets, file_name = "rigged", formats = {.Vmdl, .Glb}})
+	testing.expect_value(t, rig_error, "")
+	_, export_error := usecases.retarget_export(s, join(assets, "rigged.glb"), join(assets, "converted.vmdl"), {})
+	testing.expect_value(t, export_error, "")
+	for file in ([2]string{"rigged.vmdl", "converted.vmdl"}) {
+		doc, _ := vmdl.read(read_text(join(assets, file)), {})
+		if !testing.expect(t, len(doc.material_remaps) > 0) {
+			continue
+		}
+		written := read_text(join(assets, doc.material_remaps[0].to))
+		testing.expectf(t, strings.contains(written, "TextureColor") && !strings.contains(written, ".jpg\"") && !strings.contains(written, "TextureColor \"["), "%s: %s", file, written)
+	}
+}
+
 // An FBX with an embedded image next to a bare material. Replace only the
 // bare slot in the exported VMDL, as in ModelDoc, then reload the real files.
 @(test)
@@ -1473,6 +1549,7 @@ fbx_material_remaps_survive_rig_and_retarget_export :: proc(t: ^testing.T) {
 	assets := join(folder, "Assets")
 	character, rig := tube()
 	character.materials[0].name = "Bare Skin"
+	character.materials[0].color_factor = nil
 	character.materials[1].color_texture = "cloth.png"
 	blue := texture.encode_png({width = 1, height = 1, pixels = {0, 0, 255, 255}})
 	character.embedded_textures = {{name = "cloth.png", data = blue}}
