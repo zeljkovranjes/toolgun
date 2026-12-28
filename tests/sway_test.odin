@@ -1,6 +1,8 @@
 package tests
 
+import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -1318,7 +1320,7 @@ sway_legged_chains :: proc(bone: int, preset: domain.Sway_Preset) -> [dynamic]do
 @(test)
 sway_flaps_lie_on_legs :: proc(t: ^testing.T) {
 	skeleton, meshes := sway_legged()
-	legs := domain.sway_legs(skeleton, domain.mapping_empty(), context.temp_allocator)
+	legs := domain.sway_parts(skeleton, nil, domain.mapping_empty(), context.temp_allocator)
 	testing.expect_value(t, len(legs), 4)
 	on_legs :: proc(sway: vmdl.Sway) -> (count: int) {
 		for s in sway.anchors {
@@ -1328,7 +1330,7 @@ sway_flaps_lie_on_legs :: proc(t: ^testing.T) {
 	}
 	write :: proc(chains: []domain.Sway_Chain, bodies: []string) -> vmdl.Sway {
 		skeleton, _ := sway_legged()
-		return domain.sway_modeldoc(chains, skeleton, 72, 1, bodies, context.temp_allocator, domain.sway_legs(skeleton, domain.mapping_empty(), context.temp_allocator))
+		return domain.sway_modeldoc(chains, skeleton, 72, 1, bodies, context.temp_allocator, domain.sway_parts(skeleton, nil, domain.mapping_empty(), context.temp_allocator))
 	}
 	chains := sway_legged_chains(7, .Flap)
 	for preset in ([?]domain.Sway_Preset{.Skirt, .Flap}) {
@@ -1386,6 +1388,145 @@ sway_flaps_lie_on_legs :: proc(t: ^testing.T) {
 	cover := write(sway_legged_chains(10, .Flap)[:], nil)
 	testing.expect_value(t, on_legs(cover), 0)
 	testing.expect_value(t, len(cover.anchors), 1)
+}
+
+@(private = "file")
+SWAY_BACK_TORSO := [?]string{"pelvis", "spine_0", "spine_1", "spine_2"}
+
+// The s&box Human's spine, with a chain down its back; skin is how thick a torso
+// of the model's own is (0 for none), as a tube around the spine.
+@(private = "file")
+sway_backed :: proc(chain_x: f32, skin: f32 = 0) -> (skeleton: domain.Skeleton, meshes: []domain.Mesh, chains: [dynamic]domain.Sway_Chain) {
+	context.allocator = context.temp_allocator
+	names := [?]string{"pelvis", "spine_0", "spine_1", "spine_2", "neck_0", "head", "strand_0", "strand_1", "strand_2", "strand_3", "thigh_L", "calf_L", "foot_L", "thigh_R", "calf_R", "foot_R"}
+	parents := [?]int{-1, 0, 1, 2, 3, 4, 3, 6, 7, 8, 0, 10, 11, 0, 13, 14}
+	at := [?][3]f32{{0, 0, 36.6}, {0, 0, 3.2}, {0, 0, 4.4}, {0, 0, 4.4}, {0, 0, 8.6}, {0, 0, 3.2}, {chain_x, 0, 4}, {0, 0, -4}, {0, 0, -4}, {0, 0, -4}, {0, 4, -2}, {0, 0, -17}, {0, 0, -17}, {0, -4, -2}, {0, 0, -17}, {0, 0, -17}}
+	bones := make([]domain.Bone, len(names))
+	for name, i in names {
+		bones[i] = {name = name, parent = parents[i], rest = {translation = at[i], rotation = 1, scale = {1, 1, 1}}}
+	}
+	skeleton = {bones = bones, up_axis = .Z}
+	list := make([dynamic]domain.Mesh)
+	append(&list, sway_strip(skeleton, {6, 7, 8, 9}, {0, 0, -1}, {0, 1, 0}, 4, 1))
+	if skin > 0 {
+		body: domain.Mesh
+		body.positions = make([][3]f32, 4 * 9 * 24)
+		body.joints = make([][4]u16, len(body.positions))
+		body.weights = make([][4]f32, len(body.positions))
+		z := f32(36.6)
+		for bone in 0 ..< 4 {
+			z += bone > 0 ? at[bone].z : 0
+			for v in 0 ..< 9 * 24 {
+				turn := f32(v % 24) * math.TAU / 24
+				i := bone * 9 * 24 + v
+				body.positions[i] = {skin * math.cos(turn), skin * math.sin(turn), z + at[bone + 1].z * f32(v / 24) / 9}
+				body.joints[i][0], body.weights[i][0] = u16(bone), 1
+			}
+		}
+		append(&list, body)
+	}
+	meshes = list[:]
+	chain, _ := domain.sway_chain_from(skeleton, meshes, nil, 6, 72)
+	chains = make([dynamic]domain.Sway_Chain)
+	append(&chains, chain)
+	return
+}
+
+// What hangs on the back lies on it: the torso gets small bodies inside its skin
+// for a wire, hair, a ribbon, a charm or a flap there, and for nothing else.
+@(test)
+sway_wires_lie_on_the_back :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	write :: proc(chains: []domain.Sway_Chain, skeleton: domain.Skeleton, meshes: []domain.Mesh, bodies: []string = nil) -> vmdl.Sway {
+		return domain.sway_modeldoc(chains, skeleton, 72, 1, bodies, parts = domain.sway_parts(skeleton, meshes, domain.mapping_empty()))
+	}
+	on_torso :: proc(sway: vmdl.Sway) -> (count: int) {
+		for s in sway.anchors {
+			count += int(s.class == .Capsule && slice.contains(SWAY_BACK_TORSO[:], s.bone))
+		}
+		return
+	}
+	// How far behind the spine a body reaches: the bones are not turned.
+	behind :: proc(s: vmdl.Physics_Shape) -> f32 {
+		return s.radius - min(s.point0.x, s.point1.x)
+	}
+	skeleton, meshes, chains := sway_backed(-6.5)
+	for preset in ([?]domain.Sway_Preset{.Wire, .Hair, .Ribbon, .Charm, .Flap}) {
+		domain.sway_set_preset(&chains[0], preset, 72)
+		sway := write(chains[:], skeleton, meshes)
+		testing.expectf(t, on_torso(sway) == 8, "%v: %d", preset, on_torso(sway))
+		for s in sway.anchors {
+			if s.class == .Capsule {
+				testing.expectf(t, s.radius > 2.5 && behind(s) < 5.4, "%v %s: %v", preset, s.bone, behind(s))
+			}
+		}
+		// Overlapping bodies push each other away unless a joint links them:
+		// the chest's and the first spine bone's do, without being neighbours.
+		linked := false
+		for j in sway.anchor_joints {
+			linked ||= j.parent == "spine_2" && j.child == "spine_0" || j.parent == "spine_0" && j.child == "spine_2"
+			testing.expect(t, !j.soft && j.parent != j.child)
+		}
+		testing.expectf(t, linked || preset == .Flap || preset == .Ribbon, "%v", preset)
+		for m, i in sway.anchor_markups {
+			testing.expect(t, m.mass > 0 && m.mass <= 0.1)
+			testing.expect(t, i == 0 || sway.anchor_markups[i - 1].body != m.body)
+		}
+	}
+	for preset in ([?]domain.Sway_Preset{.Tail, .Skirt, .Tentacle, .Antenna}) {
+		domain.sway_set_preset(&chains[0], preset, 72)
+		testing.expectf(t, on_torso(write(chains[:], skeleton, meshes)) == 0, "%v", preset)
+	}
+	domain.sway_set_preset(&chains[0], .Wire, 72)
+	testing.expect_value(t, on_torso(write(chains[:], skeleton, meshes, {"pelvis", "spine_1"})), 0)
+
+	// Read back and written again it is the same; cleared, it is gone.
+	text, _ := vmdl.splice_sway(SWAY_MODEL, write(chains[:], skeleton, meshes))
+	read, _ := vmdl.read_sway(text)
+	fresh := make([dynamic]domain.Sway_Chain)
+	domain.sway_apply_existing(&fresh, read, skeleton, meshes, 72, 1)
+	again, _ := vmdl.splice_sway(text, write(fresh[:], skeleton, meshes))
+	testing.expect_value(t, again, text)
+	cleared, _ := vmdl.splice_sway(text, {})
+	testing.expect(t, !strings.contains(cleared, `"spine_1"`) && strings.contains(cleared, RAGDOLL_SHAPE))
+
+	// A chain that starts out closer is not pushed off.
+	near_skeleton, near_meshes, near := sway_backed(-4)
+	domain.sway_set_preset(&near[0], .Wire, 72)
+	for s in write(near[:], near_skeleton, near_meshes).anchors {
+		if s.class == .Capsule && s.bone != "spine_2" {
+			off := linalg.length([2]f32{-4 - s.point0.x, s.point0.y})
+			testing.expectf(t, s.radius + near[0].radii[1] <= off, "%s: %v and %v at %v", s.bone, s.radius, near[0].radii[1], off)
+		}
+	}
+
+	// A model with a torso of its own has bodies as thick as that.
+	for skin in ([?]f32{3.5, 6.5}) {
+		skinned, body, wire := sway_backed(-skin - 1.5, skin)
+		domain.sway_set_preset(&wire[0], .Wire, 72)
+		sway := write(wire[:], skinned, body)
+		testing.expect(t, on_torso(sway) >= 4)
+		for s in sway.anchors {
+			if s.class == .Capsule {
+				testing.expectf(t, behind(s) < skin + 0.05 && behind(s) > skin * 0.8, "%v: %s reaches %v", skin, s.bone, behind(s))
+			}
+		}
+	}
+}
+
+// One that hangs from the hips or a leg, or on the head, needs no torso.
+@(test)
+sway_other_flaps_need_no_torso :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	skeleton, meshes, chains := sway_backed(-6.5)
+	domain.sway_set_preset(&chains[0], .Flap, 72)
+	for attach, i in ([?]int{0, 5, 10}) {
+		chains[0].attach = attach
+		sway := domain.sway_modeldoc(chains[:], skeleton, 72, 1, nil, parts = domain.sway_parts(skeleton, meshes, domain.mapping_empty()))
+		for s in sway.anchors {
+			testing.expectf(t, s.class != .Capsule || !slice.contains(SWAY_BACK_TORSO[:], s.bone), "%d: %s", i, s.bone)
+		}
+	}
 }
 
 // A chain's far end fastened to a second bone: written, read back, cut, joined

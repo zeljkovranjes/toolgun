@@ -448,7 +448,8 @@ weld, a spring that returns it to its pose, softer towards the chain's end and
 slower for a longer chain: what s&box's own hair is made of. The chain's first bone
 is held to the nearest bone above it that has a body (a ragdoll's), or to a small
 body of its own on the bone it hangs from. A flap or a skirt beside legs without
-bodies gets small, weightless ones to lie on. --set changes a chain by its first
+bodies gets small, weightless ones to lie on, and so does a wire, hair, a ribbon, a
+charm or a flap on a back or chest without. --set changes a chain by its first
 bone's name: a preset (off, tail, hair, ears, bounce, skirt, fluff, ribbon, charm,
 whisker, antenna, wingtip, tentacle, flap, wire), stiffness (swings a second)
 and damping (1 settles without swinging past). flap brings a hinge that opens away

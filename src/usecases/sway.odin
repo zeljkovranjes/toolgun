@@ -319,7 +319,7 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	start := time.tick_now()
 	source := session.source
 	result.swayed, result.bones = domain.sway_counts(chains)
-	nodes := domain.sway_modeldoc(chains, source.skeleton, height, session.node_scale, session.bodies, legs = domain.sway_legs(source.skeleton, session.mapping, context.temp_allocator))
+	nodes := domain.sway_modeldoc(chains, source.skeleton, height, session.node_scale, session.bodies, parts = domain.sway_parts(source.skeleton, source.meshes, session.mapping, context.temp_allocator))
 	files := make([dynamic]Output_File)
 	notes := make([dynamic]string)
 	if result.bones > 0 {
@@ -328,6 +328,11 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	for most, i in domain.sway_most_swings(chains, source.skeleton, height, context.temp_allocator) {
 		if most > 0 {
 			append(&notes, fmt.aprintf("%s swings %.1f times a second at most in s&box, not %g: more would shake it.", domain.sway_title(chains[i]), most, chains[i].settings.stiffness))
+		}
+	}
+	for c in chains {
+		if c.settings.on && c.end.name != "" && !c.hold.loose {
+			append(&notes, fmt.aprintf("%s is fastened at both ends and springs back to its pose as well, which can fold it over at its end. Wire hangs between the two.", domain.sway_title(c)))
 		}
 	}
 
