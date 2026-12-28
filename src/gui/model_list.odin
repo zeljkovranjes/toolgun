@@ -732,6 +732,11 @@ model_list_menu :: proc(id: Model_List_Id, element, face: string, width: f32) ->
 	if MODEL_LISTS[id].compiled && l.groups == {} {
 		l.groups, l.version = {.Compiled_Only}, -1
 	}
+	// It has no search or filter of its own; the shaders' list has.
+	if field_text(&l.search) != "" || l.needs {
+		field_set(&l.search, "")
+		l.needs, l.version = false, -1
+	}
 	model_list_refresh(id)
 	rows, known := model_index_rows()
 	if !known || len(l.shown) == 0 {

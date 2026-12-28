@@ -54,10 +54,12 @@ marks_count_what_a_model_has :: proc(t: ^testing.T) {
 		{"Sway's folder as it was called", model_text(node("PhysicsShapeList", "", node("Folder", `name = "Loose bones"`, capsule))), {loose_bones = 1}},
 		{"hitboxes in their set", model_text(node("HitboxSetList", "", node("HitboxSet", `name = "a"`, node("HitboxCapsule"), node("HitboxCapsule")))), {hitboxes = 2}},
 		{"break pieces", model_text(node("BreakPieceList", "", node("BreakPieceExternal", `model = "gibs/a.vmdl"`))), {breaks = true, pieces = {"gibs/a.vmdl"}}},
+		{"a break piece's own shape", model_text(node("BreakPieceList", "", node("BreakPiece", "", node("RenderMeshFile", `filename = "gib.fbx"`), node("PhysicsShapeList", "", capsule)))), {breaks = true}},
 		{"no break pieces", model_text(node("BreakPieceList")), {}},
 		{"prop data alone", model_text(node("GameDataList", "", node("GenericGameData", `game_class = "prop_data"`))), {}},
 		{"animations", model_text(node("AnimationList", "", node("AnimFile", `name = "walk"`), node("AnimBindPose"))), {animations = 1}},
 		{"jiggle bones", model_text(node("JiggleBoneList", "", node("JiggleBone"))), {jiggle = 1}},
+		{"a base model", strings.concatenate({VMDL_HEAD, `{ rootNode = { _class = "RootNode" children = [ ] base_model_name = "models/base.vmdl" } }`}), {prefabs = {"models/base.vmdl"}}},
 		{"meshes and prefabs", model_text(node("RenderMeshList", "", node("RenderMeshFile", `filename = "models/a.fbx"`), node("RenderMeshFile", `filename = "models/b.fbx"`)), node("Prefab", `target_file = "models/p.vmdl_prefab"`)), {mesh = "models/a.fbx", prefabs = {"models/p.vmdl_prefab"}}},
 	}) {
 		facts: ac.File_Facts

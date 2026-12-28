@@ -15,8 +15,33 @@ read_model_source :: proc(root: kv3.Value, allocator: runtime.Allocator) -> (sou
 		pieces    = make([dynamic]string, allocator),
 		allocator = allocator,
 	}
-	read_source_node(&r, kv3.get(root, "rootNode"), false)
+	node := kv3.get(root, "rootNode")
+	r.loose = make([dynamic]kv3.Value, context.temp_allocator)
+	read_source_node(&r, node)
+	if base := kv3.get_string(node, "base_model_name"); base != "" {
+		append(&r.prefabs, strings.clone(base, allocator))
+	}
+	bodies := vmdl.physics_of(node, context.temp_allocator)
+	source.shapes, source.joints, source.hitboxes = vmdl.physics_shape_count(bodies), bending(bodies), len(bodies.hitboxes)
+	for folder in r.loose {
+		loose := vmdl.physics_of(folder, context.temp_allocator)
+		source.loose_bones += vmdl.physics_shape_count(loose)
+		source.shapes -= vmdl.physics_shape_count(loose)
+		source.joints -= bending(loose)
+	}
 	source.prefabs, source.pieces = r.prefabs[:], r.pieces[:]
+	return
+}
+
+// The joints a ragdoll bends at: a weld holds two bodies as one.
+@(private = "file")
+bending :: proc(bodies: vmdl.Physics) -> (count: int) {
+	for joint in bodies.joints {
+		#partial switch joint.class {
+		case .Conical, .Revolute, .Spherical:
+			count += 1
+		}
+	}
 	return
 }
 
@@ -25,35 +50,29 @@ Source_Reader :: struct {
 	source:    ^Model_Source,
 	prefabs:   [dynamic]string,
 	pieces:    [dynamic]string,
+	// Sway's folders of loose bones.
+	loose:     [dynamic]kv3.Value,
+	// In a break piece: its mesh is the piece's.
+	piece:     bool,
 	allocator: runtime.Allocator,
 }
 
 @(private = "file")
-read_source_node :: proc(r: ^Source_Reader, node: kv3.Value, loose: bool) {
-	// ModelDoc compiles nothing of a disabled node.
-	if node == nil || kv3.get_bool(node, "disabled") {
+read_source_node :: proc(r: ^Source_Reader, node: kv3.Value) {
+	if node == nil || vmdl.is_disabled(node) {
 		return
 	}
 	s := r.source
-	loose := loose
 	class := kv3.get_string(node, "_class")
 	switch class {
 	case "Folder":
-		loose ||= vmdl.sway_is_folder(node)
+		if vmdl.sway_is_folder(node) {
+			append(&r.loose, node)
+		}
 	case "Prefab":
 		if path := kv3.get_string(node, "target_file"); path != "" {
 			append(&r.prefabs, strings.clone(path, r.allocator))
 		}
-	case "PhysicsShapeCapsule", "PhysicsShapeCylinder", "PhysicsShapeSphere", "PhysicsShapeBox", "PhysicsShapeHull", "PhysicsHullFile", "PhysicsMeshFile", "PhysicsHullFromRender", "PhysicsMeshFromRender":
-		if loose {
-			s.loose_bones += 1
-		} else {
-			s.shapes += 1
-		}
-	case "PhysicsJointConical", "PhysicsJointRevolute", "PhysicsJointSpherical":
-		s.joints += loose ? 0 : 1
-	case "HitboxCapsule":
-		s.hitboxes += 1
 	case "LODGroup":
 		s.lods += 1
 	case "JiggleBone", "Softbody":
@@ -63,19 +82,22 @@ read_source_node :: proc(r: ^Source_Reader, node: kv3.Value, loose: bool) {
 	case "AnimFile":
 		s.animations += 1
 	case "RenderMeshFile":
-		if s.mesh == "" {
+		if s.mesh == "" && !r.piece {
 			s.mesh = strings.clone(kv3.get_string(node, "filename"), r.allocator)
 		}
 	case "BreakPieceList":
 		for piece in kv3.get_array(node, "children") {
-			s.breaks ||= !kv3.get_bool(piece, "disabled")
+			s.breaks ||= !vmdl.is_disabled(piece)
 		}
 	case "BreakPieceExternal":
 		if path := kv3.get_string(node, "model"); path != "" {
 			append(&r.pieces, strings.clone(path, r.allocator))
 		}
 	}
+	saved := r.piece
+	r.piece ||= class == "BreakPieceList"
 	for child in kv3.get_array(node, "children") {
-		read_source_node(r, child, loose)
+		read_source_node(r, child)
 	}
+	r.piece = saved
 }

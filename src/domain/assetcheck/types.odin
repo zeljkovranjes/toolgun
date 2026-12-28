@@ -242,8 +242,8 @@ Model_Source :: struct {
 	jiggle:      int,
 	morphs:      int,
 	animations:  int,
-	// The first mesh it draws, the prefabs it pulls in and the models it
-	// breaks into, by their s&box paths.
+	// The first mesh it draws, the prefabs and the base model it pulls in and
+	// the models it breaks into, by their s&box paths.
 	mesh:        string,
 	prefabs:     []string,
 	pieces:      []string,
