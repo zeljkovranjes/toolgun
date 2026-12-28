@@ -559,6 +559,12 @@ lod_frame :: proc() {
 		lod_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			docked := lod_result() != nil && workspace_width() >= 944
+			if row, shown := model_list_dock(.Lod, app.lod.path, app.lod.opened == nil && app.lod.opening == nil); shown {
+				docked = false
+				if row != nil {
+					lod_open_file(row.path)
+				}
+			}
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
@@ -601,6 +607,7 @@ lod_header :: proc() {
 		if button("lod-open", "Open…") {
 			dialog_open_file(.Lod_Model)
 		}
+		model_list_button(.Lod)
 		if button("lod-write", busy ? "Writing…" : "Write model", .Primary, enabled = blocked == "" && !busy) {
 			lod_write_start()
 		}
@@ -625,7 +632,17 @@ lod_main :: proc() {
 			}
 		}
 		if s.opened == nil && s.opening == nil {
-			lod_empty()
+			if row, shown := model_list_main(.Lod, s.path, true); !shown {
+				lod_empty()
+			} else if row != nil {
+				lod_open_file(row.path)
+			}
+			return
+		}
+		if row, shown := model_list_main(.Lod, s.path, false); shown {
+			if row != nil {
+				lod_open_file(row.path)
+			}
 			return
 		}
 		result := lod_result()

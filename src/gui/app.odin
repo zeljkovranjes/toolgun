@@ -130,6 +130,11 @@ app_busy :: proc() -> bool {
 	windows[.Shader].busy = shader_busy()
 	windows[.Face].busy = face_busy()
 	windows[.Publish].busy = publish_busy()
+	if shot.path != "" {
+		// A picture waits for the list and its pictures.
+		windows[.Main].busy ||= jobs_busy(app.project.index.looking)
+		windows[shot.window].busy ||= model_thumbs_busy(shot.window)
+	}
 	for &w in windows {
 		if w.busy && (w.kind == .Main || w.window != nil) {
 			return true

@@ -1468,6 +1468,9 @@ rigger_frame :: proc() {
 		work_viewport()
 		rigger_header(narrow)
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			if row, _ := model_list_dock(.Rigger, rigger_shown_path(), rigger_none()); row != nil {
+				rigger_open_file(row.path)
+			}
 			if !narrow || !d.properties {
 				rigger_center(drag_release)
 			} else {
@@ -1496,6 +1499,29 @@ rigger_frame :: proc() {
 	}
 }
 
+// No character is open or being read.
+rigger_none :: proc() -> bool {
+	s := &app.rigger
+	return s.wizard == nil && s.loading == nil && s.gmod_source == ""
+}
+
+rigger_shown_path :: proc() -> string {
+	s := &app.rigger
+	return s.loading == nil && s.wizard != nil ? s.kept[0].path : s.path
+}
+
+// What another character would lose, for the project's list: every point,
+// bone and binding changed by hand.
+rigger_list_changes :: proc() -> string {
+	s := &app.rigger
+	return fmt.tprintf("%d %d %d", len(s.undo), len(s.bone_edits), len(s.fixes.undo))
+}
+
+rigger_list_jobs :: proc() -> [2]rawptr {
+	s := &app.rigger
+	return {len(s.kept) > 0 ? s.kept[0] : nil, s.saved}
+}
+
 @(private = "file")
 rigger_header :: proc(narrow: bool) {
 	s := &app.rigger
@@ -1507,6 +1533,7 @@ rigger_header :: proc(narrow: bool) {
 	}
 	if s.open == .File && s.gmod_source != "" {path = s.gmod_source}
 	if workbar(path) {
+		model_list_button(.Rigger)
 		if !narrow {
 			rigger_actions(action, primary, blocked, busy)
 		}

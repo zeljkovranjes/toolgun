@@ -411,6 +411,12 @@ breakable_frame :: proc() {
 		breakable_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			docked := breakable_result() != nil && workspace_width() >= 944
+			if row, shown := model_list_dock(.Breakable, s.path, s.opened == nil && s.opening == nil); shown {
+				docked = false
+				if row != nil {
+					breakable_open_file(row.path)
+				}
+			}
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
@@ -447,6 +453,7 @@ breakable_header :: proc() {
 		if button("breakable-open", "Open…") {
 			dialog_open_file(.Breakable_Model)
 		}
+		model_list_button(.Breakable)
 		if button("breakable-write", busy ? "Exporting…" : "Export", .Primary, enabled = blocked == "" && !busy) {
 			breakable_write_start()
 		}
@@ -477,7 +484,17 @@ breakable_main :: proc() {
 			}
 		}
 		if s.opened == nil && s.opening == nil {
-			breakable_empty()
+			if row, shown := model_list_main(.Breakable, s.path, true); !shown {
+				breakable_empty()
+			} else if row != nil {
+				breakable_open_file(row.path)
+			}
+			return
+		}
+		if row, shown := model_list_main(.Breakable, s.path, false); shown {
+			if row != nil {
+				breakable_open_file(row.path)
+			}
 			return
 		}
 		result := breakable_result()
@@ -656,8 +673,50 @@ breakable_banner :: proc() {
 				}
 				if button("breakable-result-dismiss", "Dismiss") {
 					job_drop(&s.written)
+				} else if job.ok {
+					breakable_next(written.model_file)
 				}
 			}
+		}
+	}
+}
+
+// After an export: the next prop that does not break yet.
+@(private = "file")
+breakable_next :: proc(written: string) {
+	next := model_list_next(.Breakable, app.breakable.path, written)
+	if next == nil {
+		return
+	}
+	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+	if link("breakable-next", fmt.tprintf("Next prop: %s", next.name)) {
+		breakable_open_file(next.path)
+	}
+}
+
+// What another model would lose, for the project's list: a click on the model
+// and every setting that was not exported.
+breakable_list_changes :: proc() -> string {
+	s := &app.breakable
+	return presenters.breakable_command("", "", s.settings, usecases.breakable_defaults(), false)
+}
+
+breakable_list_jobs :: proc() -> [2]rawptr {
+	return {app.breakable.opened, app.breakable.written}
+}
+
+// Only a Prop breaks: a model drawn by a ModelRenderer does not.
+@(private = "file")
+breakable_placed_note :: proc() {
+	model := model_row_of(app.breakable.path)
+	if model == nil || model.uses_without_prop == 0 {
+		return
+	}
+	if banner(.Info) {
+		glyph(.Info)
+		times := model.uses_without_prop == 1 ? "once" : fmt.tprintf("%d times", model.uses_without_prop)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			body(fmt.tprintf("Placed %s without a Prop component. It only breaks where it has one.", times))
 		}
 	}
 }
@@ -675,6 +734,7 @@ breakable_side :: proc(docked: bool) {
 				breakable_use(s.start)
 			}
 		}
+		breakable_placed_note()
 		if disclosure("breakable-preset-section", "Presets", &s.closed.preset) {
 			breakable_presets_panel()
 		}

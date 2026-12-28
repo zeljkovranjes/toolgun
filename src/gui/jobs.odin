@@ -25,6 +25,9 @@ Job_Kind :: enum {
 	Doctor,
 	List_Projects,
 	Load_Project,
+	// The open project's models for every tool's list; pictures of some.
+	Project_Models,
+	Model_Thumbs,
 	Recent_Projects,
 	Create_Project,
 	Open_In_Editor,
@@ -273,6 +276,7 @@ Job :: struct {
 	shader:            Shader_Job,
 	face:              Face_Job,
 	publish:           Publish_Job,
+	models:            Model_Job,
 	move:      usecases.Move_Options,
 	move_plan: usecases.Move_Plan,
 
@@ -330,6 +334,15 @@ Project_Row :: struct {
 	findings: []domain.Finding,
 	errors:   int,
 	warnings: int,
+}
+
+// Jobs that can change the open project's models or what names them: it is read
+// again for the tools' lists.
+@(private = "file")
+JOBS_THAT_WRITE :: bit_set[Job_Kind] {
+	.Retarget_Export, .Retarget_Append, .Retarget_Convert, .Retarget_Duo, .Rig_Save, .Rig_Gmod, .Smart_Port, .Mocap, .Actionmesh, .Arm_Convert, .Weapon_Bake, .Weapon_Stock,
+	.Hold_Save, .Ragdoll_Write, .Sway_Write, .Lod_Write, .Breakable_Write, .Converter_Write, .Material_Convert, .Unity_Import, .Unreal_Import, .Godot_Import,
+	.Asset_Check_Fix, .Asset_Check_Undo, .Shader_Write, .Face_Write, .Publish_Send,
 }
 
 @(private = "file")
@@ -454,6 +467,9 @@ job_run :: proc(job: ^Job) {
 				sync.atomic_sub(&r.readers, 1)
 			}
 		}
+		if job.kind in JOBS_THAT_WRITE {
+			sync.atomic_store(&app.project.index.wrote, true)
+		}
 		sync.atomic_store(&job.done, true)
 		wake()
 	}
@@ -497,6 +513,8 @@ job_run :: proc(job: ^Job) {
 		if job.remember && load_error == "" {
 			usecases.remember_project(s, sbproj)
 		}
+	case .Project_Models, .Model_Thumbs:
+		model_job_run(job, s)
 	case .Recent_Projects:
 		recent := usecases.recent_projects(s)
 		rows := make([dynamic]Project_Row, 0, len(recent))

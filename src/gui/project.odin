@@ -33,6 +33,8 @@ Project_State :: struct {
 	unmoved: string,
 	// The model each window failed to read last: not offered there again.
 	refused:   [Window]string,
+	// Its models, for every tool's list.
+	index:     Model_Index,
 }
 
 // Shows a project and checks it at once (rule PC1). A project opened from a
@@ -96,6 +98,7 @@ project_poll :: proc() {
 		projects_recent()
 		ui.again = true
 	}
+	model_index_poll()
 }
 
 // The folder of the project open in Toolgun; "" when none is.
@@ -426,6 +429,8 @@ project_screen :: proc() {
 	if r.error != "" {
 		return
 	}
+
+	model_gaps_panel()
 
 	// Errors before warnings (rule PC3).
 	if len(r.findings) > 0 {

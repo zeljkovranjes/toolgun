@@ -1364,6 +1364,15 @@ edited_clip_text :: proc(i: int, info: usecases.Clip_Info) -> string {
 	return fmt.tprintf("%d of %d frames kept · %.1f s", kept, info.frames, f32(kept) / info.fps)
 }
 
+// What another target would lose, for the project's list: its mapping.
+retarget_list_changes :: proc() -> string {
+	return app.retarget.rigs[.Target].edited ? "edited" : ""
+}
+
+retarget_list_jobs :: proc() -> [2]rawptr {
+	return {app.retarget.rigs[.Target].shown, nil}
+}
+
 target_panel :: proc() {
 	s := &app.retarget
 	rig := &s.rigs[.Target]
@@ -1396,6 +1405,9 @@ target_panel :: proc() {
 					}
 				}
 			}
+		}
+		if row := model_list_box(.Retarget_Target, s.target_index < 0 ? rig.path : ""); row != nil {
+			retarget_dialog_answer(.Retarget_Target, row.path)
 		}
 		if s.target_index >= 0 {
 			muted("Use New VMDL under Output. Convert copies the stock model and adds your selected clips.", SIZE_SMALL)
@@ -1656,6 +1668,9 @@ output_panel :: proc() {
 			if row() {
 				if button("retarget-output-pick", "Choose VMDL…") {
 					dialog_open_file(.Retarget_Output)
+				}
+				if row := model_list_menu(.Retarget_Model, "retarget-output-models", "In this project", 128); row != nil {
+					retarget_dialog_answer(.Retarget_Output, row.path)
 				}
 			}
 			existing: []usecases.Clip_Info

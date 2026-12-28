@@ -69,6 +69,8 @@ Face_State :: struct {
 	// (project_follow).
 	filled:     string,
 	seen:       int,
+	// Which head the list of the project's models is for.
+	listed:     int,
 	writing:    ^Job,
 	written:    ^Job,
 	camera:     Camera,
@@ -150,7 +152,10 @@ face_result :: proc() -> ^usecases.Face_Result {
 face_open_file :: proc(side: int, path: string) {
 	s := &app.face
 	lower := strings.to_lower(path, context.temp_allocator)
-	known := strings.equal_fold(path, "citizen")
+	known := false
+	for stock in usecases.FACE_STOCK_HEADS {
+		known ||= strings.equal_fold(path, stock[0])
+	}
 	for e in ([?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".obj", ".dmx"}) {
 		known ||= strings.has_suffix(lower, e)
 	}
@@ -467,6 +472,10 @@ face_frame :: proc() {
 		face_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			docked := face_result() != nil && workspace_width() >= 1040
+			if row, shown := model_list_dock(face_list(s.listed), s.paths[s.listed], face_none()); shown {
+				docked = false
+				face_pick(s.listed, row)
+			}
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
@@ -519,6 +528,9 @@ face_header :: proc() {
 		if button("face-open-target", compact ? "Target" : "Open target…") {
 			dialog_open_file(.Face_Target)
 		}
+		if !face_none() {
+			model_list_button(face_list(s.listed))
+		}
 		if button("face-write", busy ? "Writing…" : compact ? "Write" : "Write model", .Primary, enabled = blocked == "" && !busy) {
 			face_write_start()
 		}
@@ -554,8 +566,14 @@ face_main :: proc() {
 				}
 			}
 		}
-		if s.opened[0] == nil && s.opened[1] == nil && s.opening[0] == nil && s.opening[1] == nil {
-			face_empty()
+		if face_none() {
+			if !face_lists() {
+				face_empty()
+			}
+			return
+		}
+		if row, shown := model_list_main(face_list(s.listed), s.paths[s.listed], false); shown {
+			face_pick(s.listed, row)
 			return
 		}
 		if clay.UI()(mesh_strip()) {
@@ -602,6 +620,13 @@ face_main :: proc() {
 face_view :: proc(side: int) {
 	s := &app.face
 	t := ui.theme
+	if s.opened[side] == nil && s.opening[side] == nil {
+		// The other head is chosen from the project where it will be.
+		if row, shown := model_list_main(face_list(side), "", true); shown {
+			face_pick(side, row)
+			return
+		}
+	}
 	canvas := clay.ID("face-canvas", u32(side))
 	over := hovered(canvas)
 	face_marker_input(side, canvas, over)
@@ -692,6 +717,102 @@ face_drag_to :: proc(side: int, l: domain.Face_Landmark, position: [3]f32) {
 	s := &app.face
 	s.markers[side][l] = {position = position, found = true, manual = true}
 	windows[.Face].again = true
+}
+
+@(private = "file")
+face_none :: proc() -> bool {
+	s := &app.face
+	return s.opened[0] == nil && s.opened[1] == nil && s.opening[0] == nil && s.opening[1] == nil
+}
+
+@(private = "file")
+face_list :: proc(side: int) -> Model_List_Id {
+	return side == FACE_SOURCE ? .Face_Source : .Face_Target
+}
+
+// A target is opened as its mesh file: only of that a model can be written.
+@(private = "file")
+face_pick :: proc(side: int, row: ^domain.Project_Model_Row) {
+	if row != nil {
+		face_open_file(side, side == FACE_TARGET ? row.mesh : row.path)
+		app.face.listed = side == FACE_SOURCE && face_file(FACE_TARGET) == nil ? FACE_TARGET : side
+	}
+}
+
+// With no head open: the project's for both sides.
+@(private = "file")
+face_lists :: proc() -> bool {
+	if project_directory() == "" || !model_list_any(.Face_Source) && !model_list_any(.Face_Target) {
+		return false
+	}
+	t := ui.theme
+	if clay.UI(clay.ID("face-lists"))({
+		layout = {sizing = {grow(), grow()}, childGap = 1},
+		backgroundColor = t.border,
+	}) {
+		for side in 0 ..< 2 {
+			if clay.UI(clay.ID("face-list", u32(side)))({layout = {sizing = {clay.SizingPercent(0.5), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.dragging ? t.selection : t.background}) {
+				row, shown := model_list_main(face_list(side), "", true)
+				if shown {
+					face_pick(side, row)
+				} else {
+					if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+						section_label(MODEL_LISTS[face_list(side)].title)
+						face_list_head(side)
+						muted("None in this project.", SIZE_SMALL)
+					}
+				}
+			}
+		}
+	}
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = t.surface,
+		border = {color = t.border, width = {top = 1}},
+	}) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			muted("Or drop the head with the shapes here first, then the target.", SIZE_SMALL)
+		}
+		if button("face-drop-source", "Open source…") {
+			dialog_open_file(.Face_Source)
+		}
+		if button("face-drop-target", "Open target…") {
+			dialog_open_file(.Face_Target)
+		}
+	}
+	return true
+}
+
+// Over a list: which head it is for, once one is open, and the install's own
+// heads with shapes.
+face_list_head :: proc(side: int) {
+	s := &app.face
+	if !face_none() && model_lists[face_list(s.listed)].open {
+		at := s.listed
+		if segmented("face-listed", {"Source", "Target"}, &at) {
+			model_lists[face_list(s.listed)].open = false
+			s.listed = at
+			model_lists[face_list(at)].open = true
+		}
+	}
+	if side == FACE_SOURCE && app.engine != nil {
+		if row() {
+			for stock, i in usecases.FACE_STOCK_HEADS {
+				if button("face-stock", i == 0 ? "Citizen" : "Human", index = u32(i)) {
+					face_open_file(FACE_SOURCE, stock[0])
+				}
+			}
+		}
+	}
+}
+
+// What another head would lose, for the project's lists: markers by hand.
+face_list_changes :: proc() -> string {
+	return fmt.tprint(app.face.markers)
+}
+
+face_list_jobs :: proc() -> [2]rawptr {
+	return {app.face.opened[FACE_TARGET] != nil ? app.face.opened[FACE_TARGET] : app.face.opened[FACE_SOURCE], app.face.written}
 }
 
 @(private = "file")

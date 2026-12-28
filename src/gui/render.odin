@@ -49,6 +49,7 @@ Custom_Draw :: union {
 	Breakable_Draw,
 	Material_Draw,
 	Browser_Draw,
+	Model_Thumb_Draw,
 	Shader_Draw,
 	Face_Draw,
 	Mocap_Draw,
@@ -154,6 +155,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					material_draw(box, d)
 				case Browser_Draw:
 					browser_draw(box, d)
+				case Model_Thumb_Draw:
+					draw_fitted(box, d.texture)
 				case Shader_Draw:
 					shader_draw(box, d)
 				case Face_Draw:

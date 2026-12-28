@@ -10,6 +10,7 @@ import "core:strings"
 import sdl "vendor:sdl3"
 
 import "../adapters"
+import "../domain"
 import weapon "../domain/weapon"
 import "../presenters"
 import "../usecases"
@@ -91,6 +92,8 @@ Weapon_Key :: struct {
 Weapon_State :: struct {
 	started:    bool,
 	path:       string,
+	// The setup of the weapon opened from the project's list.
+	reopened:   string,
 	character:  int,
 	// 0 the analysis's pick, else the type (Weapon_Type + 1) or holdtype.
 	type:       int,
@@ -197,6 +200,7 @@ weapon_busy :: proc() -> bool {
 weapon_choose_file :: proc(path: string) {
 	s := &app.weapon
 	s.path = strings.clone(path, ui.ctx.allocator)
+	s.reopened = ""
 	s.setup_text, s.setup_edits = "", 0
 	s.eye_manual, s.fov_manual = false, false
 	s.eye_for = nil
@@ -241,6 +245,32 @@ weapon_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 		gui_set(WEAPON_PROJECT_SETTING, paths[0])
 	}
 	windows[.Weapon].again = true
+}
+
+// A weapon made before: its file, with the name and the folder it went to, so
+// that the settings kept there are found.
+@(private = "file")
+weapon_reopen :: proc(row: ^domain.Project_Model_Row) {
+	s := &app.weapon
+	if row == nil {
+		return
+	}
+	weapon_choose_file(row.path)
+	field_set(&s.name, row.name)
+	field_set(&s.folder, row.folder)
+	field_set(&s.project, project_directory())
+	s.reopened = strings.clone(row.asset, ui.ctx.allocator)
+}
+
+// What another weapon would lose, for the project's list: everything set by
+// hand that was not baked.
+weapon_list_changes :: proc() -> string {
+	s := &app.weapon
+	return fmt.tprint(s.setup_edits, s.character_edits, s.stats_set, s.stats, s.listing_edited, s.eye_manual, s.fov_manual, s.type, s.hold, s.attach.edited)
+}
+
+weapon_list_jobs :: proc() -> [2]rawptr {
+	return {raw_data(app.weapon.path), app.weapon.baked}
 }
 
 // The session shown, or nil.
@@ -685,10 +715,16 @@ weapon_frame :: proc() {
 			work_tree_toggle()
 		}
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			if weapon_source_docked() {
+			if row, shown := model_list_dock(.Weapon, s.reopened, s.path == ""); shown {
+				weapon_reopen(row)
+			} else if weapon_source_docked() {
 				weapon_source_panel(weapon_session())
 			}
-			weapon_view_panel(delta)
+			if row, shown := model_list_main(.Weapon, s.reopened, s.path == ""); shown {
+				weapon_reopen(row)
+			} else {
+				weapon_view_panel(delta)
+			}
 			weapon_pages()
 		}
 	}
@@ -725,6 +761,7 @@ weapon_header :: proc() {
 		if button("weapon-choose", "Open…") {
 			dialog_open_file(.Weapon_File)
 		}
+		model_list_button(.Weapon)
 		if button("weapon-bake", busy ? "Baking…" : "Bake", .Primary, enabled = blocked == "" && !busy) {
 			weapon_bake_start()
 		}
@@ -752,7 +789,7 @@ WEAPON_CHARACTERS := [2]string{"Citizen", "Human"}
 // On narrower windows the file and its clips move to their inspector tabs.
 @(private)
 weapon_source_docked :: proc() -> bool {
-	return workspace_width() >= 1104 && !ui.hide_tree && weapon_session() != nil
+	return workspace_width() >= 1104 && !ui.hide_tree && weapon_session() != nil && !model_list_docked(.Weapon)
 }
 
 @(private = "file")

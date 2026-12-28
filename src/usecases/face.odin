@@ -33,10 +33,10 @@ Face_File :: struct {
 }
 
 // Words for s&box's own heads, read from the install.
-FACE_STOCK_HEADS := [?][2]string{{"citizen", "models/citizen/citizen.vmdl"}}
+FACE_STOCK_HEADS := [?][2]string{{"citizen", "models/citizen/citizen.vmdl"}, {"human", "models/citizen_human/human.vmdl"}}
 
 // Reads a head: FBX, glTF/GLB, VRM, DMX or OBJ, or an s&box model (.vmdl,
-// or "citizen" for the install's Citizen), its first level of detail.
+// or "citizen" or "human" for the install's), its first level of detail.
 face_open :: proc(s: Services, path: string, engine_path: string, images := true, allocator := context.allocator) -> (head: Face_File, error: string) {
 	context.allocator = allocator
 	start := time.tick_now()

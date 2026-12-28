@@ -418,6 +418,12 @@ rigger_center :: proc(drag_release: bool) {
 		width -= work_dock_width() + 4
 	}
 	if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+		if row, shown := model_list_main(.Rigger, rigger_shown_path(), rigger_none()); shown {
+			if row != nil {
+				rigger_open_file(row.path)
+			}
+			return
+		}
 		rigger_view_header(width)
 		canvas := clay.ID("rigger-canvas")
 		focused := s.view.mesh != nil && s.wizard != nil && focusable(canvas)

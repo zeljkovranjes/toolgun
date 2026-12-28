@@ -399,6 +399,9 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 					dialog_open_file(.Retarget_Duo_File)
 				}
 			}
+			if model := model_list_menu(.Retarget_Model, fmt.tprintf("duo-models-%s", name), "In this project", 208); model != nil {
+				field_set(&slot.target, model.path)
+			}
 			if targets := app.retarget.targets; targets != nil && job_done(targets) && len(targets.armatures) > 0 {
 				if column(SPACE_1) {
 					for a, i in targets.armatures {
