@@ -391,6 +391,11 @@ smartport_models :: proc(running: bool) {
 			if button(fmt.tprintf("%s-choose", SMARTPORT_FIELD_IDS[which]), "Choose…", enabled = !running) {
 				dialog_open_file(dialog)
 			}
+			if which == .Target && !running {
+				if model := model_list_menu(.Retarget_Model, "smartport-models", "In this project", 128); model != nil {
+					smartport_dialog_answer(.Smartport_Target, model.path)
+				}
+			}
 		}
 	}
 	tile :: proc(p: ^Smart_Port, which: Smartport_Field, role, hint: string, dialog: Dialog, system: string, running: bool) {

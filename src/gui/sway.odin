@@ -712,6 +712,12 @@ sway_frame :: proc() {
 		sway_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			docked := sway_session() != nil && workspace_width() >= 944
+			if row, shown := model_list_dock(.Sway, app.sway.path, app.sway.opened == nil && app.sway.opening == nil); shown {
+				docked = false
+				if row != nil {
+					sway_open_file(row.path)
+				}
+			}
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
@@ -735,6 +741,7 @@ sway_header :: proc() {
 		if button("sway-open", "Open…") {
 			dialog_open_file(.Sway_Model)
 		}
+		model_list_button(.Sway)
 		if button("sway-write", busy ? "Writing…" : "Write sway", .Primary, enabled = blocked == "" && !busy) {
 			sway_write_start()
 		}
@@ -759,7 +766,17 @@ sway_main :: proc() {
 			}
 		}
 		if s.opened == nil && s.opening == nil {
-			sway_empty()
+			if row, shown := model_list_main(.Sway, s.path, true); !shown {
+				sway_empty()
+			} else if row != nil {
+				sway_open_file(row.path)
+			}
+			return
+		}
+		if row, shown := model_list_main(.Sway, s.path, false); shown {
+			if row != nil {
+				sway_open_file(row.path)
+			}
 			return
 		}
 		if clay.UI()(mesh_strip()) {

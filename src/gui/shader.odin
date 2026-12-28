@@ -391,6 +391,15 @@ shader_command :: proc() -> string {
 	return presenters.shader_quality_command(r)
 }
 
+// What another shader would lose, for the project's list: tiers set by hand.
+shader_list_changes :: proc() -> string {
+	return fmt.tprint(shader_sets())
+}
+
+shader_list_jobs :: proc() -> [2]rawptr {
+	return {app.shader.read, nil}
+}
+
 @(private = "file")
 shader_blocked :: proc() -> string {
 	s := &app.shader
@@ -508,7 +517,18 @@ shader_main :: proc() {
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
 		shader_result_banner()
+		if row := model_list_waiting(.Shader, field_text(&s.path)); row != nil {
+			field_set(&s.path, row.path)
+			shader_read()
+		}
 		if strings.trim_space(field_text(&s.path)) == "" {
+			if row, shown := model_list_main(.Shader, "", true); shown {
+				if row != nil {
+					field_set(&s.path, row.path)
+					shader_read()
+				}
+				return
+			}
 			heading("Drop a shader or Shader Graph here")
 			muted("Compare texture reads and loop counts across four quality tiers.", SIZE_SMALL)
 			return
@@ -563,6 +583,12 @@ shader_source :: proc() {
 		_ = field("shader-path", &s.path, "Slang or VFX .shader, .slang, .hlsl or Shader Graph", path = true)
 		if button("shader-choose", "Open…") {
 			dialog_open_file(.Shader_File)
+		}
+		if strings.trim_space(field_text(&s.path)) != "" {
+			if row := model_list_menu(.Shader, "shader-project-list", "Shaders of this project", 208); row != nil {
+				field_set(&s.path, row.path)
+				shader_read()
+			}
 		}
 		if button("shader-reread", shader_result() != nil ? "Reload" : "Read", enabled = strings.trim_space(field_text(&s.path)) != "" && s.reading == nil) || ui.focus == clay.ID("shader-path").id && key_pressed(sdl.K_RETURN) {
 			shader_read()

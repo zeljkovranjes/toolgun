@@ -212,6 +212,42 @@ Scene_Facts :: struct {
 	// and the like), and how many such meshes.
 	embedded_bytes:  int,
 	embedded_meshes: int,
+	// A component of it is a weapon's: the models it shows are weapons.
+	weapon:          bool,
+	// Models its objects show.
+	placed:          []Placed_Model,
+}
+
+// A model that objects of a file show: how many draw it with a ModelRenderer
+// and no Prop beside it, and how often an object names it once more (a Prop
+// and its renderer both do).
+Placed_Model :: struct {
+	model: string,
+	bare:  int,
+	again: int,
+}
+
+// What a .vmdl or .vmdl_prefab itself holds, its disabled nodes and what its
+// prefabs bring left out.
+Model_Source :: struct {
+	// Collision shapes, and joints that let a ragdoll bend, those of loose
+	// bones (Sway's folder) counted apart.
+	shapes:      int,
+	joints:      int,
+	hitboxes:    int,
+	// Levels of detail, the model itself among them.
+	lods:        int,
+	loose_bones: int,
+	// ModelDoc's own jiggle bones and soft bodies.
+	jiggle:      int,
+	morphs:      int,
+	animations:  int,
+	// The first mesh it draws, the prefabs and the base model it pulls in and
+	// the models it breaks into, by their s&box paths.
+	mesh:        string,
+	prefabs:     []string,
+	pieces:      []string,
+	breaks:      bool,
 }
 
 // A compiled file's record of what it was made from (its RED2 block).
@@ -282,6 +318,15 @@ Model_Facts :: struct {
 	skinned:    bool,
 	// Its bounds' size in inches.
 	size:       [3]f32,
+	// Known without its meshes: its bones, whether they are a whole person's
+	// or a pair of arms', whether its meshes hang on the fingers, and whether
+	// it has morphs or clips.
+	bones:      int,
+	human:      bool,
+	arms:       bool,
+	fingers:    bool,
+	morphs:     bool,
+	animations: bool,
 }
 
 // Everything read from one file, kept between scans while the file keeps
@@ -301,6 +346,7 @@ File_Facts :: struct {
 	packages:    []string,
 	generators:  []Texture_Generator,
 	scene:       Scene_Facts,
+	source:      Model_Source,
 	// Images: their size from the header.
 	width:       int,
 	height:      int,

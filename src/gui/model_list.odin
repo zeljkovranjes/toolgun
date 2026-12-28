@@ -1,0 +1,1302 @@
+package main
+
+import "core:fmt"
+import "core:path/filepath"
+import "core:strings"
+import "core:sync"
+
+import sdl "vendor:sdl3"
+
+import "../domain"
+import "../formats/model"
+import "../presenters"
+import "../usecases"
+import clay "../vendor/clay"
+
+// The open project's models, listed in every tool that opens one. The project
+// is read once for all of them (Model_Index), and each tool says what it takes
+// (MODEL_LISTS). In an empty window the list fills the room of the preview;
+// with a model open the Models button puts it into the left dock.
+
+// Where a list is.
+Model_List_Id :: enum u8 {
+	Breakable,
+	Lod,
+	Ragdoll,
+	Sway,
+	Publish,
+	Rigger,
+	Converter,
+	Retarget_Target,
+	Retarget_Model,
+	Arm_Target,
+	Arm_Weapon,
+	Arm_Output,
+	Face_Source,
+	Face_Target,
+	Weapon,
+	Shader,
+}
+
+Model_List_Info :: struct {
+	window:  Window,
+	using spec: domain.Model_List_Spec,
+	title:   string,
+	// The line under a list that fills the window, and what its button opens.
+	drop:    string,
+	open:    string,
+	dialog:  Dialog,
+	// Drawn over the rows.
+	head:    proc(),
+	// What was read and written last, and what was changed by hand since, as
+	// any text: that is lost when another model opens.
+	of:      proc() -> [2]rawptr,
+	changes: proc() -> string,
+}
+
+@(private = "file")
+RIGGER_LIST_READS := [?]string{".fbx", ".obj", ".gltf", ".glb"}
+@(private = "file")
+CONVERTER_LIST_READS := [?]string{".fbx", ".gltf", ".glb"}
+@(private = "file")
+SHADER_LIST_READS := [?]string{".shader", ".shdrgrph"}
+
+MODEL_LISTS := [Model_List_Id]Model_List_Info {
+	.Breakable = {
+		window = .Breakable, title = "Props", drop = "Or drop a VMDL, FBX, glTF, GLB, OBJ or DMX here.", open = "Open model…", dialog = .Breakable_Model,
+		kinds = {.Prop, .Weapon, .Other_Rig}, first = {.Prop}, shows = {.Breakable, .Collision}, missing = {.Breakable},
+		of = breakable_list_jobs, changes = breakable_list_changes,
+	},
+	.Lod = {
+		window = .Lod, title = "Models", drop = "Or drop a VMDL, FBX, glTF, GLB, OBJ or DMX here.", open = "Open model…", dialog = .Lod_Model,
+		kinds = {.Prop, .Weapon, .Clothing, .Character, .Other_Rig}, shows = {.Lods, .Collision}, missing = {.Lods, .Collision}, triangles = true,
+	},
+	.Ragdoll = {
+		window = .Ragdoll, title = "Models with bones", drop = "Or drop a skinned VMDL, FBX, glTF, GLB, VRM or DMX here.", open = "Open model…", dialog = .Ragdoll_Model,
+		kinds = {.Character, .Other_Rig}, first = {.Character}, shows = {.Ragdoll, .Hitboxes}, missing = {.Ragdoll, .Hitboxes}, bones = true,
+		of = ragdoll_list_jobs, changes = ragdoll_list_changes,
+	},
+	.Sway = {
+		window = .Sway, title = "Models with bones", drop = "Or drop a skinned VMDL, FBX, glTF, GLB, VRM or DMX here.", open = "Open model…", dialog = .Sway_Model,
+		kinds = {.Character, .Clothing, .Other_Rig}, shows = {.Sway, .Jiggle}, bones = true,
+		of = sway_list_jobs, changes = sway_list_changes,
+	},
+	.Publish = {
+		window = .Publish, title = "Models", drop = "Or drop a VMDL here.", open = "Open model…", dialog = .Publish_Model,
+		kinds = {.Prop, .Character, .Arms, .Weapon, .Clothing, .Other_Rig}, shows = {.Collision, .Ragdoll, .Not_Compiled},
+	},
+	.Rigger = {
+		window = .Rigger, title = "Mesh files no model uses yet", drop = "Or drop an FBX, OBJ, glTF, GLB, MDL or GMA here.", open = "Choose file…", dialog = .Rigger_File,
+		kinds = {.Mesh_File}, reads = RIGGER_LIST_READS[:],
+		of = rigger_list_jobs, changes = rigger_list_changes,
+	},
+	.Converter = {
+		window = .Converter, title = "Mesh files no model uses yet", drop = "Or drop an FBX, BVH, glTF, GLB, PMX, PMD or VMD here.", open = "Open file…", dialog = .Converter_File,
+		kinds = {.Mesh_File}, reads = CONVERTER_LIST_READS[:],
+	},
+	.Retarget_Target = {
+		window = .Retarget, title = "In this project",
+		kinds = {.Character, .Other_Rig}, first = {.Character}, shows = {.Animations}, bones = true,
+		of = retarget_list_jobs, changes = retarget_list_changes,
+	},
+	.Retarget_Model = {
+		window = .Retarget,
+		kinds = {.Character, .Other_Rig}, first = {.Character}, bones = true,
+	},
+	.Arm_Target = {
+		window = .Arm, title = "In this project",
+		kinds = {.Arms, .Character}, first = {.Arms}, shows = {.Animations}, bones = true, compiled = true,
+		of = arm_list_jobs, changes = arm_list_changes,
+	},
+	.Arm_Weapon = {
+		window = .Arm,
+		kinds = {.Weapon}, compiled = true,
+	},
+	.Arm_Output = {
+		window = .Arm,
+		kinds = {.Weapon, .Arms, .Character}, first = {.Weapon}, bones = true,
+	},
+	.Face_Source = {
+		window = .Face, title = "Heads with shapes",
+		kinds = {.Prop, .Character, .Arms, .Weapon, .Clothing, .Other_Rig}, first = {.Character}, has = {.Morphs},
+		head = proc() {face_list_head(FACE_SOURCE)},
+		of = face_list_jobs, changes = face_list_changes,
+	},
+	.Face_Target = {
+		window = .Face, title = "Characters",
+		kinds = {.Character}, shows = {.Morphs}, missing = {.Morphs}, bones = true, mesh = true,
+		head = proc() {face_list_head(FACE_TARGET)},
+		of = face_list_jobs, changes = face_list_changes,
+	},
+	.Weapon = {
+		window = .Weapon, title = "Imported before", drop = "Or drop an FBX, GLB or glTF here.", open = "Open file…", dialog = .Weapon_File,
+		kinds = {.Weapon_Setup},
+		of = weapon_list_jobs, changes = weapon_list_changes,
+	},
+	.Shader = {
+		window = .Shader, title = "Shaders", drop = "Or drop a shader or Shader Graph here.", open = "Open…", dialog = .Shader_File,
+		kinds = {.Shader}, reads = SHADER_LIST_READS[:],
+		of = shader_list_jobs, changes = shader_list_changes,
+	},
+}
+
+Model_List :: struct {
+	// In the left dock though a model is open.
+	open:         bool,
+	// Its tool has no model open.
+	empty:        bool,
+	search:       Field,
+	needs:        bool,
+	// Opened for lack of one mark (from the project's page).
+	gap:          Maybe(domain.Model_Mark),
+	by_triangles: bool,
+	groups:       bit_set[domain.Model_List_Hidden],
+	// The rows shown, of the index's version they were chosen from.
+	shown:        [dynamic]int,
+	hidden:       [domain.Model_List_Hidden]int,
+	total:        int,
+	working:      int,
+	version:      int,
+	// The row the keyboard is at, the one the pointer went down on and the one
+	// that waits for the user's word, by row_key.
+	cursor:       string,
+	pressed:      string,
+	asking:       string,
+	reveal:       bool,
+	// Its drop-down, and the one of several that is open.
+	menu:         Choice_Menu,
+	menu_of:      string,
+	// The hand edits when the model was read or written last.
+	clean:        string,
+	clean_of:     [2]rawptr,
+}
+
+model_lists: [Model_List_Id]Model_List
+
+// ---- the project's models ---------------------------------------------------------------------
+
+Model_Index :: struct {
+	// The rows of every tool's list are in the job they were read by.
+	shown:     ^Job,
+	looking:   ^Job,
+	looked_at: u64,
+	// Read again once the running one ends; a job wrote something.
+	again:     bool,
+	wrote:     bool,
+	// The project and the install they are of.
+	project:   string,
+	engine:    string,
+	// Counts what the lists are made of anew.
+	version:   int,
+	early:     bool,
+	gaps:      [Model_Gap]int,
+}
+
+Model_Job :: struct {
+	last:    u64,
+	result:  usecases.Project_Models,
+	// The names, before anything is known of them.
+	early:   []domain.Project_Model_Row,
+	named:   bool,
+	// Pictures to make, and each one once ready.
+	wanted:  []Model_Thumb_Wanted,
+	images:  []model.Image,
+	ready:   []bool,
+}
+
+model_job_run :: proc(job: ^Job, s: usecases.Services) {
+	j := &job.models
+	engine := job.engine.? or_else {}
+	#partial switch job.kind {
+	case .Project_Models:
+		early :: proc(data: rawptr, rows: []domain.Project_Model_Row) {
+			j := (^Model_Job)(data)
+			j.early = rows
+			sync.atomic_store(&j.named, true)
+			wake()
+		}
+		j.result, job.error = usecases.project_models(s, job.path, engine.path, j.last, {early, j}, &job.progress)
+		job.ok = job.error == ""
+	case .Model_Thumbs:
+		for w, k in j.wanted {
+			if usecases.progress_cancelled(&job.progress) {
+				return
+			}
+			img, kind, p := usecases.project_model_preview(s, w.thumb, w.file, engine.path, MODEL_THUMB_PIXELS)
+			if kind == .Model {
+				img = preview_render_model(p, MODEL_THUMB_PIXELS)
+			}
+			j.images[k] = img
+			sync.atomic_store(&j.ready[k], true)
+			wake()
+		}
+		job.ok = true
+	}
+}
+
+// A Toolgun window is in front again.
+model_index_focus :: proc() {
+	s := &app.project.index
+	if s.shown != nil && sdl.GetTicks() - s.looked_at > 3000 {
+		s.again = true
+		windows[.Main].again = true
+	}
+}
+
+model_index_poll :: proc() {
+	s := &app.project.index
+	changed := false
+	if job := s.looking; job_done(job) {
+		s.looking = nil
+		if job.ok && !job.models.result.same {
+			job_drop(&s.shown)
+			s.shown = job
+			changed = true
+		} else {
+			job_drop(&job)
+		}
+	} else if job != nil && s.shown == nil && !s.early && sync.atomic_load(&job.models.named) {
+		s.early, changed = true, true
+	}
+	s.again |= sync.atomic_exchange(&s.wrote, false)
+	project := project_directory()
+	engine, _ := app.engine.?
+	if project != s.project {
+		job_drop(&s.shown)
+		job_drop(&s.looking)
+		s.project = strings.clone(project, windows[.Main].ctx.allocator)
+		s.again, changed = project != "", true
+		s.early = false
+	}
+	if project != "" && s.looking == nil && project_model_ready() && (s.again || engine.path != s.engine) {
+		s.again, s.early = false, false
+		s.engine = strings.clone(engine.path, windows[.Main].ctx.allocator)
+		s.looked_at = sdl.GetTicks()
+		job := job_new(.Project_Models)
+		job.path = job_text(job, project)
+		job.engine = app.engine
+		if s.shown != nil {
+			job.models.last = s.shown.models.result.signature
+		}
+		s.looking = job_go(job)
+	}
+	if changed {
+		s.version += 1
+		model_gaps_count()
+		for &w in windows {
+			w.again = true
+		}
+	}
+}
+
+// The rows to list, and whether more than their names is known.
+@(private = "file")
+model_index_rows :: proc() -> (rows: []domain.Project_Model_Row, known: bool) {
+	s := &app.project.index
+	switch {
+	case s.shown != nil:
+		return s.shown.models.result.rows, true
+	case s.early && s.looking != nil:
+		return s.looking.models.early, false
+	}
+	return
+}
+
+// The open project's row of a file a tool has open.
+model_row_of :: proc(path: string) -> ^domain.Project_Model_Row {
+	rows, known := model_index_rows()
+	if !known || path == "" {
+		return nil
+	}
+	for &row in rows {
+		if row.path == path && row.kind != .Weapon_Setup {
+			return &row
+		}
+	}
+	return nil
+}
+
+@(private = "file")
+row_key :: proc(row: domain.Project_Model_Row) -> string {
+	return row.kind == .Weapon_Setup ? row.asset : row.path
+}
+
+// ---- what the project lacks -------------------------------------------------------------------
+
+// The lines on the project's page.
+Model_Gap :: enum u8 {
+	Collision,
+	Lods,
+	Ragdoll,
+	Hitboxes,
+	Mesh_Files,
+}
+
+@(private = "file")
+MODEL_GAPS := [Model_Gap]struct {
+	list:      Model_List_Id,
+	mark:      Maybe(domain.Model_Mark),
+	one, many: string,
+	link:      string,
+	tool:      presenters.Tool,
+} {
+	.Collision  = {.Lod, .Collision, "model without collision", "models without collision", "Make collision", .Lod},
+	.Lods       = {.Lod, .Lods, "large model without LODs", "large models without LODs", "Make LODs", .Lod},
+	.Ragdoll    = {.Ragdoll, .Ragdoll, "character without a ragdoll", "characters without a ragdoll", "Make ragdolls", .Ragdoll},
+	.Hitboxes   = {.Ragdoll, .Hitboxes, "character without hitboxes", "characters without hitboxes", "Make hitboxes", .Ragdoll},
+	.Mesh_Files = {.Rigger, nil, "mesh file no model uses yet", "mesh files no model uses yet", "Rig them", .Rigger},
+}
+
+@(private = "file")
+model_gaps_count :: proc() {
+	s := &app.project.index
+	s.gaps = {}
+	rows, known := model_index_rows()
+	if !known {
+		return
+	}
+	for gap, g in MODEL_GAPS {
+		shown, _, _, _ := domain.model_list(rows, MODEL_LISTS[gap.list], {needs_work = gap.mark != nil, gap = gap.mark}, context.temp_allocator)
+		s.gaps[g] = len(shown)
+	}
+}
+
+// On the project's page: what could be done, each line leading to its tool.
+model_gaps_panel :: proc() {
+	s := &app.project.index
+	any := false
+	for count in s.gaps {
+		any ||= count > 0
+	}
+	if !any {
+		return
+	}
+	if column(SPACE_2) {
+		section_label("Models")
+		for count, g in s.gaps {
+			if count == 0 {
+				continue
+			}
+			gap := MODEL_GAPS[g]
+			if row(SPACE_3) {
+				body(presenters.plural(count, gap.one, gap.many))
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if link("project-gap", gap.link, index = u32(g)) {
+					model_list_show(gap.list, gap.mark, gap.tool)
+				}
+			}
+		}
+	}
+}
+
+// Opens a tool with its list on what lacks mark.
+model_list_show :: proc(id: Model_List_Id, mark: Maybe(domain.Model_Mark), tool: presenters.Tool) {
+	tool_open(tool)
+	w := &windows[MODEL_LISTS[id].window]
+	if w.window == nil {
+		return
+	}
+	l := &model_lists[id]
+	l.open, l.needs, l.gap, l.version = true, mark != nil, mark, -1
+	l.search.cursor, l.search.anchor = 0, 0
+	clear(&l.search.text)
+	w.hide_tree = false
+	w.again = true
+}
+
+// ---- pictures ---------------------------------------------------------------------------------
+
+@(private = "file")
+MODEL_THUMB :: 36
+@(private = "file")
+MODEL_THUMB_PIXELS :: 96
+// Kept at most, those not on screen going first.
+@(private = "file")
+MODEL_THUMBS_KEPT :: 300
+
+Model_Thumb_Wanted :: struct {
+	key, thumb, file: string,
+	modified:         i64,
+}
+
+Model_Thumb_Draw :: struct {
+	texture: ^sdl.Texture,
+}
+
+@(private = "file")
+Model_Thumb :: struct {
+	texture:  ^sdl.Texture,
+	asked:    bool,
+	// The file's time it was made at.
+	modified: i64,
+	seen:     u64,
+}
+
+// A window's pictures: a texture belongs to its renderer.
+@(private = "file")
+Model_Thumbs :: struct {
+	made:   map[string]Model_Thumb,
+	making: ^Job,
+	wanted: [dynamic]Model_Thumb_Wanted,
+}
+
+@(private = "file")
+model_thumbs: [Window]Model_Thumbs
+
+model_thumbs_busy :: proc(window: Window) -> bool {
+	return jobs_busy(model_thumbs[window].making)
+}
+
+model_lists_release :: proc(window: Window) {
+	s := &model_thumbs[window]
+	for _, thumb in s.made {
+		if thumb.texture != nil {
+			sdl.DestroyTexture(thumb.texture)
+		}
+	}
+	job_drop(&s.making)
+	if window == .Main {
+		return
+	}
+	s^ = {}
+	for info, id in MODEL_LISTS {
+		if info.window == window {
+			model_lists[id] = {}
+		}
+	}
+}
+
+@(private = "file")
+model_thumb :: proc(row: domain.Project_Model_Row) {
+	s := &model_thumbs[ui.kind]
+	key := row_key(row)
+	thumb, there := &s.made[key]
+	if !there {
+		s.made[strings.clone(key)] = {}
+		thumb = &s.made[key]
+	}
+	thumb.seen = ui.last_frame
+	if !thumb.asked || thumb.modified != row.modified {
+		file := row.compiled_only || row.missing ? "" : row.path
+		append(&s.wanted, Model_Thumb_Wanted{key, row.thumb, file, row.modified})
+	}
+	t := ui.theme
+	if clay.UI()({
+		layout = {sizing = {fixed(MODEL_THUMB), fixed(MODEL_THUMB)}, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = t.raised,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}) {
+		if thumb.texture != nil {
+			draw := new(Custom_Draw, context.temp_allocator)
+			draw^ = Model_Thumb_Draw{thumb.texture}
+			if clay.UI()({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {}
+		}
+	}
+}
+
+// Takes the pictures that are ready and asks for those the rows in view miss.
+@(private = "file")
+model_thumbs_poll :: proc() {
+	s := &model_thumbs[ui.kind]
+	if job := s.making; job != nil {
+		// Asked before done: what is ready after that is seen next time.
+		ended := job_done(job)
+		for w, k in job.models.wanted {
+			if !sync.atomic_load(&job.models.ready[k]) || job.models.wanted[k].key == "" {
+				continue
+			}
+			job.models.wanted[k].key = ""
+			thumb, there := &s.made[w.key]
+			if !there {
+				continue
+			}
+			img := job.models.images[k]
+			texture: ^sdl.Texture
+			if img.width > 0 {
+				texture = sdl.CreateTexture(ui.renderer, .RGBA32, .STATIC, i32(img.width), i32(img.height))
+				if texture != nil {
+					_ = sdl.SetTextureScaleMode(texture, .LINEAR)
+					_ = sdl.SetTextureBlendMode(texture, sdl.BLENDMODE_BLEND)
+					_ = sdl.UpdateTexture(texture, nil, raw_data(img.pixels), i32(img.width * 4))
+				}
+			}
+			if thumb.texture != nil {
+				sdl.DestroyTexture(thumb.texture)
+			}
+			thumb.texture = texture
+			ui.again = true
+		}
+		if !ended {
+			clear(&s.wanted)
+			return
+		}
+		job_drop(&s.making)
+	}
+	if len(s.wanted) == 0 {
+		return
+	}
+	if len(s.made) > MODEL_THUMBS_KEPT {
+		gone := make([dynamic]string, context.temp_allocator)
+		for key, thumb in s.made {
+			if ui.last_frame - thumb.seen > 1000 {
+				append(&gone, key)
+			}
+		}
+		for key in gone {
+			if texture := s.made[key].texture; texture != nil {
+				sdl.DestroyTexture(texture)
+			}
+			kept, _ := delete_key(&s.made, key)
+			delete(kept)
+		}
+	}
+	// A handful at a time: what is scrolled to next does not wait long.
+	count := min(len(s.wanted), 8)
+	job := job_new(.Model_Thumbs)
+	allocator := job_allocator(job)
+	job.engine = app.engine
+	job.models.wanted = make([]Model_Thumb_Wanted, count, allocator)
+	job.models.images = make([]model.Image, count, allocator)
+	job.models.ready = make([]bool, count, allocator)
+	for w, k in s.wanted[:count] {
+		job.models.wanted[k] = {job_text(job, w.key), job_text(job, w.thumb), job_text(job, w.file), w.modified}
+		if thumb, there := &s.made[w.key]; there {
+			thumb.asked, thumb.modified = true, w.modified
+		}
+	}
+	clear(&s.wanted)
+	s.making = job_go(job)
+}
+
+// ---- hand edits -------------------------------------------------------------------------------
+
+// Remembers what the hand edits were when a model was read or written.
+@(private = "file")
+model_list_watch :: proc(id: Model_List_Id) {
+	info, l := &MODEL_LISTS[id], &model_lists[id]
+	if info.of == nil {
+		return
+	}
+	if of := info.of(); of != l.clean_of {
+		l.clean_of = of
+		l.clean = strings.clone(info.changes())
+	}
+}
+
+@(private = "file")
+model_list_changed :: proc(id: Model_List_Id) -> bool {
+	info, l := &MODEL_LISTS[id], &model_lists[id]
+	return info.of != nil && l.clean_of[0] != nil && info.changes() != l.clean
+}
+
+// Sway's chains as the command would set them.
+@(private = "file")
+sway_list_changes :: proc() -> string {
+	return presenters.sway_command("", "", app.sway.chains[:])
+}
+
+@(private = "file")
+sway_list_jobs :: proc() -> [2]rawptr {
+	return {app.sway.opened, app.sway.written}
+}
+
+// ---- where the list is ------------------------------------------------------------------------
+
+// Beside a tool's Open…: the list, with a model open. An empty window has it
+// in the middle already.
+model_list_button :: proc(id: Model_List_Id) {
+	model_list_watch(id)
+	l := &model_lists[id]
+	if project_directory() == "" {
+		l.open = false
+		return
+	}
+	if l.empty || !model_list_any(id) {
+		return
+	}
+	if button("model-list-button", "Models", l.open ? .Primary : .Normal) {
+		l.open = !l.open
+		if l.open {
+			ui.hide_tree = false
+			focus_on(clay.ID(MODEL_SEARCH[id]))
+		}
+	}
+	if hovered(clay.ID("model-list-button")) {
+		tooltip(l.open ? "Close the list" : fmt.tprintf("The models of %s", app.project.title), .Regular)
+	}
+}
+
+// Room for the dock beside a tool's preview and settings.
+@(private = "file")
+MODEL_DOCK_FROM :: 944
+
+model_list_docked :: proc(id: Model_List_Id) -> bool {
+	return model_lists[id].open && project_directory() != "" && workspace_width() >= MODEL_DOCK_FROM
+}
+
+// The list in the left dock, in place of what the tool has there. empty: the
+// tool has no model, and the list is in the middle.
+model_list_dock :: proc(id: Model_List_Id, current: string, empty: bool) -> (picked: ^domain.Project_Model_Row, shown: bool) {
+	if l := &model_lists[id]; l.empty != empty {
+		l.empty = empty
+		ui.again = true
+	}
+	if empty || !model_list_docked(id) {
+		return
+	}
+	if clay.UI(clay.ID("model-dock"))({
+		layout = {sizing = {fixed(280), grow()}, layoutDirection = .TopToBottom},
+		backgroundColor = ui.theme.surface,
+		border = {color = ui.theme.border, width = {right = 1}},
+	}) {
+		picked = model_list_draw(id, current)
+	}
+	return picked, true
+}
+
+// The list in the middle of a window: with no model open, or asked for where
+// there is no room for the dock. shown is false when there is nothing to
+// list, for the tool's own hint.
+model_list_main :: proc(id: Model_List_Id, current: string, empty: bool) -> (picked: ^domain.Project_Model_Row, shown: bool) {
+	if project_directory() == "" || !empty && (!model_lists[id].open || workspace_width() >= MODEL_DOCK_FROM) {
+		return
+	}
+	if !model_list_any(id) {
+		return
+	}
+	info := &MODEL_LISTS[id]
+	t := ui.theme
+	if clay.UI(clay.ID("model-main", u32(id)))({
+		layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
+		backgroundColor = ui.dragging ? t.selection : t.background,
+		clip = {horizontal = true},
+	}) {
+		picked = model_list_draw(id, current)
+		if picked != nil && !empty {
+			// It covers the model that opens now.
+			model_lists[id].open = false
+		}
+		if empty && info.drop != "" {
+			if clay.UI()({
+				layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+				backgroundColor = t.surface,
+				border = {color = t.border, width = {top = 1}},
+			}) {
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					muted(info.drop, SIZE_SMALL)
+				}
+				if button("model-main-open", info.open) {
+					dialog_open_file(info.dialog)
+				}
+			}
+		}
+	}
+	return picked, true
+}
+
+// Whether there is anything to list, or may be once it is read.
+model_list_any :: proc(id: Model_List_Id) -> bool {
+	model_list_refresh(id)
+	l := &model_lists[id]
+	_, known := model_index_rows()
+	some := l.total > 0
+	for count in l.hidden {
+		some ||= count > 0
+	}
+	return some || !known && app.project.index.looking != nil
+}
+
+// The list among a panel's own rows, at most eight before it scrolls.
+model_list_box :: proc(id: Model_List_Id, current: string) -> (picked: ^domain.Project_Model_Row) {
+	model_list_watch(id)
+	if project_directory() == "" || !model_list_any(id) {
+		return
+	}
+	if clay.UI(clay.ID("model-box", u32(id)))({
+		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},
+		border = list_frame(false),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}) {
+		picked = model_list_draw(id, current, boxed = true)
+	}
+	return
+}
+
+// The same rows in a drop-down, where there is only room for a button.
+model_list_menu :: proc(id: Model_List_Id, element, face: string, width: f32) -> (picked: ^domain.Project_Model_Row) {
+	if project_directory() == "" {
+		return
+	}
+	model_list_watch(id)
+	l := &model_lists[id]
+	if MODEL_LISTS[id].compiled && l.groups == {} {
+		l.groups, l.version = {.Compiled_Only}, -1
+	}
+	// It has no search or filter of its own; the shaders' list has.
+	if field_text(&l.search) != "" || l.needs {
+		field_set(&l.search, "")
+		l.needs, l.version = false, -1
+	}
+	model_list_refresh(id)
+	rows, known := model_index_rows()
+	if !known || len(l.shown) == 0 {
+		return
+	}
+	names := make([]string, len(l.shown), context.temp_allocator)
+	notes := make([]string, len(l.shown), context.temp_allocator)
+	for index, i in l.shown {
+		names[i], notes[i] = rows[index].name, MODEL_LISTS[id].kinds == {.Shader} ? model_uses_text(rows[index]) : rows[index].folder
+	}
+	at, open := -1, l.menu_of == element
+	if choice_menu(&l.menu, element, &open, names, &at, width, width < 160 ? nil : notes, face) && at >= 0 {
+		picked = model_list_pick(id, &rows[l.shown[at]])
+	}
+	if open != (l.menu_of == element) {
+		l.menu_of = open ? strings.clone(element) : ""
+	}
+	return
+}
+
+// Where a drop-down's tool asks before hand edits are lost.
+model_list_waiting :: proc(id: Model_List_Id, current: string) -> ^domain.Project_Model_Row {
+	if model_lists[id].asking == "" {
+		return nil
+	}
+	rows, _ := model_index_rows()
+	_, row := model_list_ask(id, rows, current)
+	return row
+}
+
+// The next model a tool has work on, after the ones it is done with.
+model_list_next :: proc(id: Model_List_Id, done: ..string) -> ^domain.Project_Model_Row {
+	rows, known := model_index_rows()
+	if !known {
+		return nil
+	}
+	shown, _, _, _ := domain.model_list(rows, MODEL_LISTS[id], {needs_work = true}, context.temp_allocator)
+	next: for index in shown {
+		for path in done {
+			if rows[index].path == path {
+				continue next
+			}
+		}
+		return &rows[index]
+	}
+	return nil
+}
+
+// ---- the list ---------------------------------------------------------------------------------
+
+@(private = "file")
+MODEL_ROW_HEIGHT :: 44
+@(private = "file")
+MODEL_BOX_ROWS :: 8
+
+@(private = "file")
+MODEL_KIND_NAMES := [domain.Model_Kind]string {
+	.Prop         = "Prop",
+	.Character    = "Character",
+	.Arms         = "Arms",
+	.Weapon       = "Weapon",
+	.Clothing     = "Clothing",
+	.Other_Rig    = "Has bones",
+	.Piece        = "Piece",
+	.Mesh_File    = "Mesh file",
+	.Shader       = "Shader",
+	.Weapon_Setup = "Weapon",
+}
+
+// A mark a model has, and what is said when it needs it.
+@(private = "file")
+MODEL_MARK_NAMES := [domain.Model_Mark][2]string {
+	.Collision    = {"Collision", "No collision"},
+	.Lods         = {"LODs", "No LODs"},
+	.Ragdoll      = {"Ragdoll", "No ragdoll"},
+	.Hitboxes     = {"Hitboxes", "No hitboxes"},
+	.Sway         = {"Sway", "No sway"},
+	.Jiggle       = {"Jiggle bones", ""},
+	.Breakable    = {"Breakable", "Not breakable"},
+	.Morphs       = {"Face shapes", "No face shapes"},
+	.Animations   = {"Animations", ""},
+	.Not_Compiled = {"Not compiled yet", ""},
+}
+
+// Two lists can be in one window.
+@(private = "file")
+MODEL_SEARCH := #partial [Model_List_Id]string {
+	.Breakable       = "breakable-models",
+	.Lod             = "lod-models",
+	.Ragdoll         = "ragdoll-models",
+	.Sway            = "sway-models",
+	.Publish         = "publish-models",
+	.Rigger          = "rigger-models",
+	.Converter       = "converter-models",
+	.Retarget_Target = "retarget-models",
+	.Arm_Target      = "arm-models",
+	.Face_Source     = "face-source-models",
+	.Face_Target     = "face-target-models",
+	.Weapon          = "weapon-models",
+	.Shader          = "shader-models",
+}
+
+// Chooses the rows again when the project was read or the user asked for
+// others.
+@(private = "file")
+model_list_refresh :: proc(id: Model_List_Id) {
+	l := &model_lists[id]
+	if l.version == app.project.index.version {
+		return
+	}
+	l.version = app.project.index.version
+	rows, known := model_index_rows()
+	info := &MODEL_LISTS[id]
+	spec := info.spec
+	if !known {
+		// Only names yet: every model could be one.
+		spec = {kinds = info.kinds & {.Mesh_File, .Shader, .Weapon_Setup} != {} ? info.kinds : {.Prop}, compiled = info.compiled, reads = info.reads}
+		if info.has != {} {
+			rows = nil
+		}
+	}
+	view := domain.Model_List_View {
+		search       = strings.trim_space(field_text(&l.search)),
+		needs_work   = known && l.needs,
+		gap          = l.gap,
+		by_triangles = l.by_triangles,
+		shown        = l.groups,
+	}
+	shown: []int
+	shown, l.hidden, l.total, l.working = domain.model_list(rows, spec, view, context.temp_allocator)
+	clear(&l.shown)
+	append(&l.shown, ..shown)
+}
+
+@(private = "file")
+model_uses_text :: proc(row: domain.Project_Model_Row) -> string {
+	if row.kind == .Shader {
+		return row.uses == 0 ? "" : presenters.plural(row.uses, "material", "materials")
+	}
+	return row.uses == 0 ? "" : row.uses == 1 ? "Placed once" : fmt.tprintf("Placed %d times", row.uses)
+}
+
+@(private = "file")
+Mark_Text :: struct {
+	text:  string,
+	color: clay.Color,
+	// Its column in a wide list.
+	mark:  Maybe(domain.Model_Mark),
+}
+
+@(private = "file")
+model_marks :: proc(row: domain.Project_Model_Row, info: ^Model_List_Info) -> []Mark_Text {
+	t := ui.theme
+	out := make([dynamic]Mark_Text, context.temp_allocator)
+	needs := domain.model_needs(row, info)
+	for mark in info.shows {
+		switch {
+		case mark in row.marks:
+			append(&out, Mark_Text{MODEL_MARK_NAMES[mark][0], mark == .Not_Compiled ? t.text_muted : t.success, mark})
+		case mark in needs:
+			// A prop is often meant to stay whole.
+			append(&out, Mark_Text{MODEL_MARK_NAMES[mark][1], mark == .Breakable ? t.text_muted : t.warning, mark})
+		}
+	}
+	if .Not_Compiled in row.marks && .Not_Compiled not_in info.shows && info.bones {
+		append(&out, Mark_Text{MODEL_MARK_NAMES[.Not_Compiled][0], t.text_muted, nil})
+	}
+	if row.compiled_only {
+		append(&out, Mark_Text{"Compiled only", t.text_muted, nil})
+	}
+	if row.missing {
+		append(&out, Mark_Text{"File not found", t.warning, nil})
+	}
+	return out[:]
+}
+
+// The width of a mark's column: that of the longer of its two texts.
+@(private = "file")
+model_mark_width :: proc(mark: domain.Model_Mark) -> (width: f32) {
+	for text in MODEL_MARK_NAMES[mark] {
+		width = max(width, text_width(text, .Regular, pxu(SIZE_SMALL)) / ui.scale)
+	}
+	return
+}
+
+@(private = "file")
+model_can_open :: proc(row: domain.Project_Model_Row, info: ^Model_List_Info) -> bool {
+	return !row.missing && (!info.mesh || row.mesh != "")
+}
+
+@(private = "file")
+model_list_draw :: proc(id: Model_List_Id, current: string, boxed := false) -> (picked: ^domain.Project_Model_Row) {
+	info, l := &MODEL_LISTS[id], &model_lists[id]
+	t := ui.theme
+	model_thumbs_poll()
+	model_list_refresh(id)
+	rows, known := model_index_rows()
+	slot := u32(id)
+	list := clay.ID("model-list", slot)
+	search_id := clay.ID(MODEL_SEARCH[id])
+	area := clay.ID("model-area", slot)
+	width := element_width(area) / ui.scale
+	wide := width >= 640
+	filters := info.missing != {}
+	refresh := false
+
+	if clay.UI(area)({layout = {sizing = {grow(), boxed ? fit() : grow()}, layoutDirection = .TopToBottom}}) {
+		if clay.UI()({
+			layout = {sizing = {grow(), fit()}, padding = pad(boxed ? SPACE_2 : SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+			backgroundColor = t.surface,
+			border = {color = t.border, width = {bottom = 1}},
+		}) {
+			if row() {
+				section_label(info.title)
+				count := fmt.tprintf("%d", l.total)
+				if len(l.shown) != l.total {
+					count = fmt.tprintf("%d of %d", len(l.shown), l.total)
+				}
+				label(known ? count : "Reading…", t.text_muted, SIZE_SMALL, wrap = .None)
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if wide {
+					refresh |= model_list_filters(id, filters)
+					if clay.UI()({layout = {sizing = {fixed(240), fit()}}}) {
+						refresh |= model_search(id)
+					}
+				}
+			}
+			if info.head != nil {
+				info.head()
+			}
+			if !wide {
+				if !boxed || l.total + l.hidden[.Libraries] + l.hidden[.Compiled_Only] > MODEL_BOX_ROWS || field_text(&l.search) != "" {
+					refresh |= model_search(id)
+				}
+				if filters || info.triangles {
+					if row() {
+						refresh |= model_list_filters(id, filters)
+					}
+				}
+			}
+		}
+		if l.asking != "" {
+			if answer, row := model_list_ask(id, rows, current); answer {
+				picked = row
+			}
+		}
+		if refresh {
+			l.version = -1
+			model_list_refresh(id)
+			if data := clay.GetScrollContainerData(list); data.found {
+				data.scrollPosition.y = 0
+			}
+			ui.again = true
+		}
+
+		// The keyboard: Up and Down from the search on, Enter opens.
+		at := -1
+		for index, i in l.shown {
+			if row_key(rows[index]) == l.cursor {
+				at = i
+				break
+			}
+		}
+		if ui.focus == search_id.id && len(l.shown) > 0 {
+			if key_pressed(sdl.K_DOWN) {
+				at = max(at, 0)
+				focus_on(list)
+				model_list_cursor(l, rows, at)
+			} else if key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) {
+				picked = model_list_pick(id, &rows[l.shown[max(at, 0)]])
+			}
+		}
+		focused, moved := list_keys(list, &at, len(l.shown))
+		if focused && len(l.shown) > 0 {
+			page := max(1, int(clay.GetElementData(list).boundingBox.height / px(MODEL_ROW_HEIGHT)) - 1)
+			if key_pressed(sdl.K_PAGEDOWN) {
+				at, moved = min(at + page, len(l.shown) - 1), true
+			} else if key_pressed(sdl.K_PAGEUP) {
+				at, moved = max(at - page, 0), true
+			}
+			if at >= 0 && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)) {
+				picked = model_list_pick(id, &rows[l.shown[at]])
+			}
+		}
+		if moved {
+			model_list_cursor(l, rows, at)
+		}
+		if l.reveal && at >= 0 {
+			browser_reveal(list, at, MODEL_ROW_HEIGHT)
+			l.reveal = false
+		}
+
+		height := grow()
+		if boxed {
+			height = clay.SizingFixed(px(MODEL_ROW_HEIGHT * (len(l.shown) > MODEL_BOX_ROWS ? MODEL_BOX_ROWS + .5 : f32(len(l.shown)))))
+		}
+		if len(l.shown) == 0 {
+			if clay.UI()({layout = {sizing = {grow(), boxed ? fit() : grow()}, padding = pad(SPACE_3, SPACE_3)}}) {
+				text := "Nothing here matches."
+				switch {
+				case !known:
+					text = "Looking through the project…"
+				case field_text(&l.search) == "" && l.needs:
+					text = "Nothing needs work."
+				case l.total == 0:
+					text = "None in this project."
+				}
+				muted(text, SIZE_SMALL)
+			}
+		} else if clay.UI(list)({
+			layout = {sizing = {grow(), height}, layoutDirection = .TopToBottom},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			border = focused ? list_frame(true) : {},
+		}) {
+			tall := px(MODEL_ROW_HEIGHT)
+			first, last := browser_visible(list, len(l.shown), tall)
+			browser_skip_rows(first, tall)
+			for index, i in l.shown[first:last] {
+				item := &rows[index]
+				if model_list_row(id, item, slot << 24 | u32(index), width, row_key(item^) == current || item.mesh != "" && item.mesh == current, focused && first + i == at) {
+					focus_on(list)
+					model_list_cursor(l, rows, first + i, reveal = false)
+					picked = model_list_pick(id, item)
+				}
+			}
+			browser_skip_rows(len(l.shown) - last, tall)
+		}
+		model_list_groups(id, known)
+	}
+	return
+}
+
+@(private = "file")
+model_search :: proc(id: Model_List_Id) -> bool {
+	l := &model_lists[id]
+	return browser_search(MODEL_SEARCH[id], &l.search, "Search name or folder")
+}
+
+@(private = "file")
+model_list_cursor :: proc(l: ^Model_List, rows: []domain.Project_Model_Row, at: int, reveal := true) {
+	l.cursor = strings.clone(row_key(rows[l.shown[at]]))
+	l.reveal = reveal
+	ui.again = true
+}
+
+// All of them or those that need work, and in which order.
+@(private = "file")
+model_list_filters :: proc(id: Model_List_Id, needs: bool) -> (changed: bool) {
+	info, l := &MODEL_LISTS[id], &model_lists[id]
+	if needs {
+		gap, only := l.gap.?
+		at := l.needs ? 1 : 0
+		work := only ? MODEL_MARK_NAMES[gap][1] : fmt.tprintf("Needs work %d", l.working)
+		if segmented(fmt.tprintf("model-filter-%d", int(id)), {"All", work}, &at) {
+			l.needs, changed = at == 1, true
+			if at == 0 {
+				l.gap = nil
+			}
+		}
+	}
+	if info.triangles {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		at := l.by_triangles ? 1 : 0
+		if segmented(fmt.tprintf("model-sort-%d", int(id)), {"Most used", "Triangles"}, &at) {
+			l.by_triangles, changed = at == 1, true
+		}
+	}
+	return
+}
+
+// What is left out, and a way to it.
+@(private = "file")
+model_list_groups :: proc(id: Model_List_Id, known: bool) {
+	l := &model_lists[id]
+	any := false
+	for count in l.hidden {
+		any ||= count > 0
+	}
+	if !known || !any {
+		return
+	}
+	NAMES := [domain.Model_List_Hidden][2]string {
+		.Pieces        = {"break piece", "break pieces"},
+		.Libraries     = {"from a library", "from libraries"},
+		.Compiled_Only = {"only compiled", "only compiled"},
+	}
+	if clay.UI()({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		backgroundColor = ui.theme.surface,
+		border = {color = ui.theme.border, width = {top = 1}},
+	}) {
+		for count, group in l.hidden {
+			if count == 0 {
+				continue
+			}
+			on := group in l.groups
+			if link("model-group", fmt.tprintf("%s %s", on ? "Hide" : "Show", presenters.plural(count, NAMES[group][0], NAMES[group][1])), index = u32(id) << 8 | u32(group), size = SIZE_SMALL) {
+				l.groups ~= {group}
+				l.version = -1
+				ui.again = true
+			}
+		}
+	}
+}
+
+// One model: its picture, its name over its folder, and what it has. Reports
+// a click on it.
+@(private = "file")
+model_list_row :: proc(id: Model_List_Id, row: ^domain.Project_Model_Row, index: u32, width: f32, open, cursor: bool) -> (activated: bool) {
+	info, l := &MODEL_LISTS[id], &model_lists[id]
+	t := ui.theme
+	eid := clay.ID("model-row", index)
+	if ui.pressed && hovered(eid) {
+		l.pressed = strings.clone(row_key(row^), context.allocator)
+	}
+	// The rows can move between the press and the release: names come first.
+	activated = clicked(eid) && l.pressed == row_key(row^)
+	wide := width >= 640
+	able := model_can_open(row^, info)
+	marks := model_marks(row^, info)
+	decl := list_row(eid, open)
+	decl.layout.sizing.height = fixed(MODEL_ROW_HEIGHT)
+	decl.layout.padding = pad(SPACE_2, 0)
+	decl.layout.childGap = pxu(SPACE_2)
+	decl.border = {color = t.divider, width = {bottom = 1}}
+	if cursor || open {
+		decl.border = {color = cursor ? t.focus : t.accent, width = {left = 2}}
+	}
+	ink := able ? t.text : t.text_muted
+	if info.bones && row.bones == .Unknown {
+		ink = t.text_muted
+	}
+	if clay.UI(eid)(decl) {
+		pictured := info.kinds != {.Shader}
+		if pictured {
+			model_thumb(row^)
+		}
+		kind_width: f32 = 72
+		uses_width: f32 = 96
+		marks_width: f32 = 0
+		if wide {
+			for mark in info.shows {
+				marks_width += model_mark_width(mark) + SPACE_2
+			}
+			for mark in marks {
+				if mark.mark == nil {
+					marks_width += text_width(mark.text, .Regular, pxu(SIZE_SMALL)) / ui.scale + SPACE_2
+				}
+			}
+		}
+		room := max(width - (pictured ? MODEL_THUMB + SPACE_2 : 0) - 3 * SPACE_2, 60)
+		if wide {
+			room -= marks_width + SPACE_2 + uses_width + SPACE_2 + (card(info.kinds) > 1 ? kind_width + SPACE_2 : 0) + (info.triangles ? 72 + SPACE_2 : 0)
+		}
+		// Nothing in a row is clipped: a clipped part would take the wheel from
+		// the list.
+		if clay.UI()({layout = {sizing = {fixed(room), fit()}, layoutDirection = .TopToBottom}}) {
+			label(elide(row.name, .Regular, pxu(SIZE_BODY), px(room)), ink, wrap = .None)
+			if wide || len(marks) == 0 && !info.triangles {
+				label(elide(row.folder, .Regular, pxu(SIZE_SMALL), px(room), from_start = true), t.text_muted, SIZE_SMALL, wrap = .None)
+			} else {
+				if clay.UI()({layout = {childGap = pxu(SPACE_2)}}) {
+					if info.triangles && row.triangles >= 0 {
+						label(presenters.lod_count_text(row.triangles), t.text_muted, SIZE_SMALL, .Mono, .None)
+					}
+					for mark in marks {
+						label(mark.text, mark.color, SIZE_SMALL, wrap = .None)
+					}
+				}
+			}
+		}
+		if wide {
+			cell :: proc(text: string, width: f32, font := Font.Regular) {
+				if clay.UI()({layout = {sizing = {fixed(width), fit()}}}) {
+					label(elide(text, font, pxu(SIZE_SMALL), px(width)), ui.theme.text_muted, SIZE_SMALL, font, .None)
+				}
+			}
+			for mark in marks {
+				if mark.mark == nil {
+					label(mark.text, mark.color, SIZE_SMALL, wrap = .None)
+				}
+			}
+			if card(info.kinds) > 1 {
+				cell(MODEL_KIND_NAMES[row.kind], kind_width)
+			}
+			cell(model_uses_text(row^), uses_width)
+			if info.triangles {
+				cell(row.triangles >= 0 ? presenters.lod_count_text(row.triangles) : "", 72, .Mono)
+			}
+			for mark in info.shows {
+				if clay.UI()({layout = {sizing = {fixed(model_mark_width(mark)), fit()}}}) {
+					for m in marks {
+						if m.mark == mark {
+							label(m.text, m.color, SIZE_SMALL, wrap = .None)
+						}
+					}
+				}
+			}
+		}
+	}
+	if hovered(eid) && !ui.down {
+		lines := make([dynamic]string, context.temp_allocator)
+		append(&lines, row.asset)
+		if row.kind == .Weapon_Setup {
+			append(&lines, row.path)
+		} else if info.mesh && row.mesh == "" {
+			append(&lines, "Its mesh file is not in this project.")
+		} else if text := model_uses_text(row^); text != "" && !wide {
+			append(&lines, text)
+		}
+		tooltip(strings.join(lines[:], "\n", context.temp_allocator))
+	}
+	return activated && able
+}
+
+@(private = "file")
+model_list_pick :: proc(id: Model_List_Id, row: ^domain.Project_Model_Row) -> ^domain.Project_Model_Row {
+	l := &model_lists[id]
+	if !model_can_open(row^, &MODEL_LISTS[id]) {
+		return nil
+	}
+	if model_list_changed(id) {
+		l.asking = strings.clone(row_key(row^))
+		ui.again = true
+		return nil
+	}
+	l.asking = ""
+	return row
+}
+
+// Before hand edits are lost.
+@(private = "file")
+model_list_ask :: proc(id: Model_List_Id, rows: []domain.Project_Model_Row, current: string) -> (answered: bool, row: ^domain.Project_Model_Row) {
+	l := &model_lists[id]
+	for &r in rows {
+		if row_key(r) == l.asking {
+			row = &r
+			break
+		}
+	}
+	if row == nil || !model_list_changed(id) {
+		l.asking = ""
+		return
+	}
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2)}}) {
+		if banner(.Warning) {
+			if column(SPACE_2) {
+				body(fmt.tprintf("Open %s? Your changes to %s are lost.", row.name, filepath.stem(current)))
+				if clay.UI()({layout = {childGap = pxu(SPACE_2)}}) {
+					if button("model-ask-open", "Open it", .Primary, index = u32(id)) {
+						l.asking = ""
+						answered = true
+					}
+					if button("model-ask-stay", "Keep working", index = u32(id)) {
+						l.asking = ""
+						ui.again = true
+					}
+				}
+			}
+		}
+	}
+	return answered, answered ? row : nil
+}

@@ -342,6 +342,10 @@ converter_frame :: proc() {
 	if clay.UI(clay.ID("converter-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		converter_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			s := &app.converter
+			if row, _ := model_list_dock(.Converter, s.path, converter_session() == nil && s.opening == nil); row != nil {
+				converter_open_file(row.path)
+			}
 			converter_main()
 			if converter_session() != nil {
 				converter_side()
@@ -359,6 +363,7 @@ converter_header :: proc() {
 		if button("converter-open", "Open…") {
 			dialog_open_file(.Converter_File)
 		}
+		model_list_button(.Converter)
 		if button("converter-write", busy ? "Converting…" : "Convert", .Primary, enabled = blocked == "" && !busy) {
 			converter_write_start()
 		}
@@ -391,6 +396,12 @@ converter_main :: proc() {
 			}
 		}
 		session := converter_session()
+		if row, shown := model_list_main(.Converter, s.path, session == nil && s.opening == nil); shown {
+			if row != nil {
+				converter_open_file(row.path)
+			}
+			return
+		}
 		if session == nil {
 			if clay.UI(clay.ID("converter-drop"))({
 				layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},

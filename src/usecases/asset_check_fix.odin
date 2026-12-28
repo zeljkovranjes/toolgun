@@ -1406,7 +1406,7 @@ engine_of :: proc(index: ^ac.Index) -> string {
 
 // A model read by the retargeter's reader, as the importers' thumbnails
 // draw one: its meshes and each material's colour texture.
-@(private = "file")
+@(private)
 preview_of_source :: proc(source: Retarget_Source, allocator: runtime.Allocator) -> Preview_Model {
 	context.allocator = allocator
 	material_image := make([]int, len(source.materials))

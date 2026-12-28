@@ -193,7 +193,6 @@ PHYSICS_LIST_CLASS := [Physics_List]string {
 }
 
 // ModelDoc compiles nothing of a disabled node.
-@(private)
 is_disabled :: proc(node: kv3.Value) -> bool {
 	return kv3.get_bool(node, "disabled")
 }
@@ -238,6 +237,21 @@ own_physics_lists :: proc(text: string) -> (lists: Physics_Lists, error: string)
 }
 
 // ---- reading -------------------------------------------------------------------
+
+// The physics and hitboxes under a node, those its prefabs bring left out.
+physics_of :: proc(node: kv3.Value, allocator := context.allocator) -> Physics {
+	context.allocator = allocator
+	r := Reading {
+		scale = 1,
+	}
+	visit(&r, node, 0)
+	return reading_physics(r)
+}
+
+@(private)
+reading_physics :: proc(r: Reading) -> Physics {
+	return {shapes = r.physics.shapes[:], meshes = r.physics.meshes[:], joints = r.physics.joints[:], hitboxes = r.physics.hitboxes[:], markups = r.physics.markups[:]}
+}
 
 @(private)
 Physics_Reading :: struct {

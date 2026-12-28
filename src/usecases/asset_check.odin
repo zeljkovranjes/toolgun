@@ -106,15 +106,91 @@ asset_check :: proc(s: Services, request: Asset_Check_Request, progress: ^Progre
 		return
 	}
 
+	scan, settings, walk_error := asset_index_walk(s, request, &report, code = true)
+	if walk_error != "" {
+		return report, walk_error
+	}
+	index, roots := report.index, report.index.roots
+	if !asset_index_facts(s, &scan, request, &report, nil, progress) {
+		return report, "Cancelled"
+	}
+	report.scan_seconds = time.duration_seconds(time.tick_since(start))
+
+	lookup := new(Asset_Lookup)
+	lookup.s = s
+	lookup.index = index
+	lookup.roots = roots
+	lookup.listings = make(map[string][]Entry, 256)
+	report.lookup = lookup
+	index.lookup = {
+		find         = lookup_find,
+		named        = lookup_named,
+		crc_of       = lookup_crc,
+		hash_of      = lookup_hash,
+		looks_normal = lookup_normal,
+		data         = lookup,
+	}
+
+	analyze_start := time.tick_now()
+	report.findings = ac.analyze(index, request.options)
+	report.analyze_seconds = time.duration_seconds(time.tick_since(analyze_start))
+
+	if request.compile != .Off {
+		files := make([dynamic]string)
+		for f in report.findings {
+			if f.kind == .Not_Compiled || f.kind == .Stale_Compile || request.compile == .All {
+				for file in f.fix.files {
+					append(&files, file)
+				}
+			}
+		}
+		if request.compile == .All {
+			clear(&files)
+			for a in index.assets {
+				if ac.compiles(index, a) {
+					append(&files, a.file)
+				}
+			}
+		}
+		if len(files) > 0 {
+			compile_start := time.tick_now()
+			compiler, results, compile_error := asset_compile(s, request.engine, report.project_dir, settings, roots, files[:], request.threads, progress)
+			report.compile_seconds = time.duration_seconds(time.tick_since(compile_start))
+			report.compiler = compiler
+			if compile_error != "" {
+				append(&report.notes, compile_error)
+			}
+			for r in results {
+				_, key := ac.normalize_reference(asset_key_of(index, r.file))
+				index.compile_results[key] = r.result
+				report.compiled += 1
+			}
+			// The compiled files as they are now.
+			refresh_compiled(&scan, results)
+			report.findings = ac.analyze(index, request.options)
+		}
+	}
+	plan_image_references(&report)
+	cache_save(s, &scan)
+	report.seconds = time.duration_seconds(time.tick_since(start))
+	return report, ""
+}
+
+// Walks a project's files into an index, without reading them: its own and
+// its libraries' assets and, with code, what its code and settings name.
+@(private)
+asset_index_walk :: proc(s: Services, request: Asset_Check_Request, report: ^Asset_Check_Report, code: bool) -> (scan: Scan_State, settings: domain.Project_Settings, error: string) {
 	sbproj, find_error, found := find_project(s, request.path)
 	if !found {
-		return report, find_error
+		error = find_error
+		return
 	}
 	project, load_error, loaded := load_project(s, sbproj)
 	if !loaded {
-		return report, load_error
+		error = load_error
+		return
 	}
-	settings := domain.project_settings(project)
+	settings = domain.project_settings(project)
 	report.sbproj = sbproj
 	report.project_dir = forward(project.directory)
 	report.title = settings.title
@@ -150,108 +226,79 @@ asset_check :: proc(s: Services, request: Asset_Check_Request, progress: ^Progre
 	index.resources = globs[:]
 
 	// Every file of the project's own roots and its code.
-	scan := Scan_State{s = s, index = index}
+	scan = {s = s, index = index}
+	scan.walked = make([dynamic]string)
 	scan.compiled = make(map[string]Compiled_File, 1024)
 	scan.sidecars = make(map[string][dynamic]string, 1024)
 	for root, i in roots {
 		if root.kind == .Project || root.kind == .Library {
 			walk_assets(&scan, i, root.folder, "")
+			append(&scan.walked, root.folder)
 		}
 	}
-	for folder in code_folders(s, report.project_dir) {
-		walk_code(&scan, folder)
-	}
-	// The project's settings name its startup scene; ProjectSettings' files
-	// name what the game loads by its settings.
-	add_code(&scan, sbproj)
-	if settings_dir := join({report.project_dir, "ProjectSettings"}); s.files.kind(settings_dir) == .Directory {
-		walk_code(&scan, settings_dir)
+	if code {
+		for folder in code_folders(s, report.project_dir) {
+			walk_code(&scan, folder)
+			append(&scan.walked, folder)
+		}
+		// The project's settings name its startup scene; ProjectSettings' files
+		// name what the game loads by its settings.
+		add_code(&scan, sbproj)
+		if settings_dir := join({report.project_dir, "ProjectSettings"}); s.files.kind(settings_dir) == .Directory {
+			walk_code(&scan, settings_dir)
+			append(&scan.walked, settings_dir)
+		}
 	}
 	attach_compiled(&scan)
+	return
+}
 
-	// What was read before, while a file keeps its size and time.
-	cache_path := asset_check_cache_path(s, report.project_dir)
-	cache: Fact_Cache
+// Reads the facts of the files wanted (nil for all) that changed since they
+// were read last. False when it was cancelled.
+@(private)
+asset_index_facts :: proc(s: Services, scan: ^Scan_State, request: Asset_Check_Request, report: ^Asset_Check_Report, wanted: proc(f: ^Scanned_File) -> bool, progress: ^Progress) -> bool {
 	if !request.no_cache {
-		cache = cache_load(s, cache_path, extensions_signature(index))
+		scan.cache = cache_load(s, asset_check_cache_path(s, report.project_dir), extensions_signature(scan.index))
 	}
-	jobs := make([dynamic]Fact_Job, 0, len(scan.files))
+	scan.cache.path, scan.cache.signature = asset_check_cache_path(s, report.project_dir), extensions_signature(scan.index)
+	files := make([dynamic]^Scanned_File, 0, len(scan.files))
 	for &f in scan.files {
+		append(&files, &f)
+	}
+	return asset_index_read(s, scan, files[:], request.threads, report, wanted, progress)
+}
+
+// Facts of files, from the cache while they kept their size and time.
+@(private)
+asset_index_read :: proc(s: Services, scan: ^Scan_State, files: []^Scanned_File, threads: int, report: ^Asset_Check_Report, wanted: proc(f: ^Scanned_File) -> bool, progress: ^Progress) -> bool {
+	jobs := make([dynamic]Fact_Job, 0, len(files))
+	for f in files {
 		report.bytes += f.size
-		if cached, ok := cache.entries[f.file]; ok && cached.size == f.size && cached.modified == f.modified {
+		if cached, ok := scan.cache.entries[f.file]; ok && cached.size == f.size && cached.modified == f.modified {
 			f.facts^ = cached
+			f.known = true
 			report.cached += 1
 			continue
 		}
+		if wanted != nil && !wanted(f) {
+			continue
+		}
 		f.facts.size, f.facts.modified = f.size, f.modified
-		append(&jobs, Fact_Job{file = &f})
+		append(&jobs, Fact_Job{file = f})
 	}
-	report.files = len(scan.files)
-	report.read = len(jobs)
-	report.fact_arenas = read_facts(s, index, jobs[:], request.threads, progress)
+	report.files += len(files)
+	report.read += len(jobs)
+	arenas := make([dynamic]^virtual.Arena)
+	append(&arenas, ..report.fact_arenas)
+	append(&arenas, ..read_facts(s, scan.index, jobs[:], threads, progress))
+	report.fact_arenas = arenas[:]
 	if progress_cancelled(progress) {
-		return report, "Cancelled"
+		return false
 	}
-	report.scan_seconds = time.duration_seconds(time.tick_since(start))
-
-	lookup := new(Asset_Lookup)
-	lookup.s = s
-	lookup.index = index
-	lookup.roots = roots[:]
-	lookup.listings = make(map[string][]Entry, 256)
-	report.lookup = lookup
-	index.lookup = {
-		find         = lookup_find,
-		named        = lookup_named,
-		crc_of       = lookup_crc,
-		hash_of      = lookup_hash,
-		looks_normal = lookup_normal,
-		data         = lookup,
+	for job in jobs {
+		job.file.known = true
 	}
-
-	analyze_start := time.tick_now()
-	report.findings = ac.analyze(index, request.options)
-	report.analyze_seconds = time.duration_seconds(time.tick_since(analyze_start))
-
-	if request.compile != .Off {
-		files := make([dynamic]string)
-		for f in report.findings {
-			if f.kind == .Not_Compiled || f.kind == .Stale_Compile || request.compile == .All {
-				for file in f.fix.files {
-					append(&files, file)
-				}
-			}
-		}
-		if request.compile == .All {
-			clear(&files)
-			for a in index.assets {
-				if ac.compiles(index, a) {
-					append(&files, a.file)
-				}
-			}
-		}
-		if len(files) > 0 {
-			compile_start := time.tick_now()
-			compiler, results, compile_error := asset_compile(s, request.engine, report.project_dir, settings, roots[:], files[:], request.threads, progress)
-			report.compile_seconds = time.duration_seconds(time.tick_since(compile_start))
-			report.compiler = compiler
-			if compile_error != "" {
-				append(&report.notes, compile_error)
-			}
-			for r in results {
-				_, key := ac.normalize_reference(asset_key_of(index, r.file))
-				index.compile_results[key] = r.result
-				report.compiled += 1
-			}
-			// The compiled files as they are now.
-			refresh_compiled(&scan, results)
-			report.findings = ac.analyze(index, request.options)
-		}
-	}
-	plan_image_references(&report)
-	cache_save(s, cache_path, extensions_signature(index), scan.files[:])
-	report.seconds = time.duration_seconds(time.tick_since(start))
-	return report, ""
+	return true
 }
 
 @(private)
@@ -422,6 +469,8 @@ Scanned_File :: struct {
 	ext:      string,
 	format:   ac.Text_Format,
 	role:     Scan_Role,
+	// Its facts are read, or were in the cache.
+	known:    bool,
 }
 
 @(private)
@@ -453,8 +502,10 @@ Scan_State :: struct {
 	compiled: map[string]Compiled_File,
 	// The editor's files beside an asset, by its lower-case path.
 	sidecars: map[string][dynamic]string,
-	// The scanned file each asset's facts are in.
-	asset_files: [dynamic]int,
+	// The folders whose every file was seen: what the cache has of others there
+	// is of files that are gone.
+	walked:   [dynamic]string,
+	cache:    Fact_Cache,
 }
 
 @(private = "file")
@@ -666,6 +717,8 @@ Fact_Run :: struct {
 	lock:       sync.Mutex,
 	arenas:     [dynamic]^virtual.Arena,
 	allocator:  runtime.Allocator,
+	// What a compiled model's bones are known by.
+	presets:    []domain.Preset,
 }
 
 // Reads the files on threads, each into its own arena (kept with the report).
@@ -681,6 +734,12 @@ read_facts :: proc(s: Services, index: ^ac.Index, jobs: []Fact_Job, threads: int
 		progress   = progress,
 		arenas     = make([dynamic]^virtual.Arena),
 		allocator  = context.allocator,
+	}
+	for job in jobs {
+		if job.file.role == .Compiled && job.file.ext == "vmdl" {
+			run.presets = shipped_presets()
+			break
+		}
 	}
 	n := threads
 	if n <= 0 {
@@ -702,7 +761,7 @@ read_facts :: proc(s: Services, index: ^ac.Index, jobs: []Fact_Job, threads: int
 			if i >= len(run.jobs) {
 				return
 			}
-			read_one(run.s, run.jobs[i].file, run.extensions, allocator)
+			read_one(run.s, run.jobs[i].file, run.extensions, run.presets, allocator)
 			free_all(context.temp_allocator)
 			progress_step(run.progress)
 		}
@@ -720,7 +779,7 @@ read_facts :: proc(s: Services, index: ^ac.Index, jobs: []Fact_Job, threads: int
 }
 
 @(private = "file")
-read_one :: proc(s: Services, f: ^Scanned_File, extensions: map[string]bool, allocator: runtime.Allocator) {
+read_one :: proc(s: Services, f: ^Scanned_File, extensions: map[string]bool, presets: []domain.Preset, allocator: runtime.Allocator) {
 	facts := f.facts
 	size, modified := facts.size, facts.modified
 	facts^ = {}
@@ -755,7 +814,12 @@ read_one :: proc(s: Services, f: ^Scanned_File, extensions: map[string]bool, all
 			facts.compiled_error = strings.clone("cannot be read", allocator)
 			return
 		}
-		ac.read_compiled(data, f.ext, facts, allocator)
+		skeleton: ac.Compiled_Skeleton
+		ac.read_compiled(data, f.ext, facts, allocator, &skeleton)
+		if len(skeleton.bones) > 1 {
+			body := model_body(skeleton, presets)
+			facts.model.human, facts.model.arms, facts.model.fingers = body.human, body.arms, body.fingers
+		}
 	case .Map:
 		data, ok := s.files.read_file(f.file, context.temp_allocator)
 		if !ok {
@@ -834,6 +898,7 @@ mesh_materials :: proc(s: Services, file, ext: string, allocator: runtime.Alloca
 @(private = "file")
 refresh_compiled :: proc(scan: ^Scan_State, results: []Compile_Outcome) {
 	s := scan.s
+	presets := shipped_presets()
 	for r in results {
 		if !r.result.ok {
 			continue
@@ -852,13 +917,13 @@ refresh_compiled :: proc(scan: ^Scan_State, results: []Compile_Outcome) {
 		if a.compiled == nil {
 			a.compiled = new(ac.File_Facts)
 			a.compiled_file = compiled
-			append(&scan.files, Scanned_File{file = compiled, facts = a.compiled, ext = a.ext, role = .Compiled})
+			append(&scan.files, Scanned_File{file = compiled, facts = a.compiled, ext = a.ext, role = .Compiled, known = true})
 		}
 		for &f in scan.files {
 			if f.file == compiled {
 				f.size, f.modified = entry.size, entry.modified
 				a.compiled.size, a.compiled.modified = entry.size, entry.modified
-				read_one(s, &f, scan.index.extensions, context.allocator)
+				read_one(s, &f, scan.index.extensions, presets, context.allocator)
 			}
 		}
 	}
@@ -1078,10 +1143,13 @@ lookup_normal :: proc(data: rawptr, asset: int) -> bool {
 
 @(private)
 Fact_Cache :: struct {
-	entries: map[string]ac.File_Facts,
+	entries:         map[string]ac.File_Facts,
+	path, signature: string,
+	// The file it was loaded from: another one there now was written since.
+	size, modified:  i64,
 }
 
-CACHE_VERSION :: 10
+CACHE_VERSION :: 11
 
 @(private = "file")
 asset_check_cache_path :: proc(s: Services, project_dir: string) -> string {
@@ -1098,5 +1166,5 @@ extensions_signature :: proc(index: ^ac.Index) -> string {
 		append(&list, e)
 	}
 	slice.sort(list[:])
-	return strings.join(list[:], ",", context.temp_allocator)
+	return strings.join(list[:], ",")
 }

@@ -70,7 +70,6 @@ Sway :: struct {
 	unscaled:      bool,
 }
 
-@(private)
 sway_is_folder :: proc(node: kv3.Value) -> bool {
 	name := kv3.get_string(node, "name")
 	return kv3.get_string(node, "_class") == "Folder" && (name == SWAY_FOLDER || name == SWAY_FOLDER_OLD)

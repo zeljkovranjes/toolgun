@@ -368,6 +368,9 @@ mocap_controls :: proc() {
 				if button("mocap-send", "Send to VMDL…", .Primary) {
 					dialog_open_file(.Mocap_Target)
 				}
+				if model := model_list_menu(.Retarget_Model, "mocap-models", "In this project", 128); model != nil {
+					mocap_dialog_answer(.Mocap_Target, model.path)
+				}
 			}
 			muted("Choose or drop a project VMDL. Toolgun backs it up and adds the exported clip.", SIZE_SMALL)
 			if send := p.sending; send != nil && job_done(send) {

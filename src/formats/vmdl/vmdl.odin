@@ -113,13 +113,7 @@ read :: proc(text: string, loader: Loader, allocator := context.allocator) -> (r
 			attachments = r.attachments[:],
 			missing = r.missing[:],
 			body_groups = r.body_groups,
-			physics = {
-				shapes = r.physics.shapes[:],
-				meshes = r.physics.meshes[:],
-				joints = r.physics.joints[:],
-				hitboxes = r.physics.hitboxes[:],
-				markups = r.physics.markups[:],
-			},
+			physics = reading_physics(r),
 		},
 		""
 }

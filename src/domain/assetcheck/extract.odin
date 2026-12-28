@@ -39,7 +39,10 @@ read_text_facts :: proc(text: string, format: Text_Format, ext: string, extensio
 	case .Json:
 		read_json(text, extensions, facts, allocator)
 	case .Kv3:
-		read_kv3(text, extensions, facts, allocator)
+		root := read_kv3(text, extensions, facts, allocator)
+		if ext == "vmdl" || ext == "vmdl_prefab" {
+			facts.source = read_model_source(root, allocator)
+		}
 	case .Kv1:
 		read_kv1(text, extensions, facts, allocator)
 	case .Code:
@@ -122,6 +125,18 @@ Json_Reader :: struct {
 	generators: [dynamic]Texture_Generator,
 	scene:      Scene_Facts,
 	depth:      int,
+	// Components read whose object is not closed yet, and the models found
+	// without a Prop.
+	components: [dynamic]Placed_Component,
+	placed:     [dynamic]Placed_Model,
+}
+
+@(private = "file")
+Placed_Component :: struct {
+	depth: int,
+	// The type's last name, and the model it shows.
+	type:  string,
+	model: string,
 }
 
 @(private = "file")
@@ -156,6 +171,8 @@ read_json :: proc(text: string, extensions: map[string]bool, facts: ^File_Facts,
 		refs       = make([dynamic]Raw_Ref, allocator),
 		packages   = make([dynamic]string, allocator),
 		generators = make([dynamic]Texture_Generator, allocator),
+		components = make([dynamic]Placed_Component, context.temp_allocator),
+		placed     = make([dynamic]Placed_Model, allocator),
 	}
 	if strings.has_prefix(r.text, "\uFEFF") {
 		r.at = 3
@@ -174,6 +191,7 @@ read_json :: proc(text: string, extensions: map[string]bool, facts: ^File_Facts,
 	facts.packages = r.packages[:]
 	facts.generators = r.generators[:]
 	facts.scene = r.scene
+	facts.scene.placed = r.placed[:]
 }
 
 @(private = "file")
@@ -430,14 +448,26 @@ json_object_facts :: proc(r: ^Json_Reader, members: []Json_Member, start, end: i
 	generator.lossless_span = {-1, 0}
 	generator.format_span = {-1, 0}
 	is_generator := false
+	component := Placed_Component{depth = r.depth}
 	for m in members {
 		switch m.key {
 		case "Components":
 			if m.kind == .Array {
 				r.scene.objects += 1
+				json_object_models(r)
 			}
 		case "__type":
 			r.scene.components += 1
+			if m.kind == .String {
+				component.type = m.text[strings.last_index_byte(m.text, '.') + 1:]
+				r.scene.weapon ||= weapon_component(component.type)
+			}
+		case "Model":
+			if m.kind == .String {
+				component.model = m.text
+			}
+		case "ViewModelPrefab", "WorldModelPrefab":
+			r.scene.weapon ||= m.kind != .Null
 		case "Topology":
 			r.scene.embedded_meshes += 1
 		case "FilePath":
@@ -464,6 +494,9 @@ json_object_facts :: proc(r: ^Json_Reader, members: []Json_Member, start, end: i
 			}
 		}
 	}
+	if component.type != "" {
+		append(&r.components, component)
+	}
 	if is_generator {
 		generator.data_offset = start
 		generator.data_length = end - start
@@ -475,11 +508,58 @@ json_object_facts :: proc(r: ^Json_Reader, members: []Json_Member, start, end: i
 	}
 }
 
+// An object's own components, once all are read: those of the objects in it
+// were taken when they closed.
+@(private = "file")
+json_object_models :: proc(r: ^Json_Reader) {
+	first := len(r.components)
+	prop := false
+	for first > 0 && r.components[first - 1].depth > r.depth {
+		first -= 1
+		prop ||= strings.has_suffix(r.components[first].type, "Prop")
+	}
+	defer resize(&r.components, first)
+	for c, i in r.components[first:] {
+		if c.model == "" {
+			continue
+		}
+		again := false
+		for before in r.components[first:][:i] {
+			again ||= before.model == c.model
+		}
+		bare := !prop && c.type == "ModelRenderer"
+		if !again && !bare {
+			continue
+		}
+		at := 0
+		for at < len(r.placed) && r.placed[at].model != c.model {
+			at += 1
+		}
+		if at == len(r.placed) {
+			append(&r.placed, Placed_Model{model = strings.clone(c.model, r.allocator)})
+		}
+		r.placed[at].bare += int(bare)
+		r.placed[at].again += int(again)
+	}
+}
+
+// Whether a component is one that a weapon's prefab has, by its type's name.
+@(private = "file")
+weapon_component :: proc(type: string) -> bool {
+	for end in ([?]string{"ViewModel", "Weapon", "WeaponModel", "Gun", "GunModel", "MeleeModel", "Throwable"}) {
+		if strings.has_suffix(type, end) {
+			return true
+		}
+	}
+	return false
+}
+
 // ---- KV3 ----------------------------------------------------------------------------------
 
 @(private = "file")
-read_kv3 :: proc(text: string, extensions: map[string]bool, facts: ^File_Facts, allocator: runtime.Allocator) {
-	if _, error := kv3.parse(text, context.temp_allocator); error != "" {
+read_kv3 :: proc(text: string, extensions: map[string]bool, facts: ^File_Facts, allocator: runtime.Allocator) -> (root: kv3.Value) {
+	error: string
+	if root, error = kv3.parse(text, context.temp_allocator); error != "" {
 		facts.parse_error = strings.clone(strings.trim_prefix(error, "KV3: "), allocator)
 		facts.parse_line = line_in_message(error)
 	}
@@ -556,6 +636,7 @@ read_kv3 :: proc(text: string, extensions: map[string]bool, facts: ^File_Facts, 
 		}
 	}
 	facts.refs = refs[:]
+	return
 }
 
 // The line number a parser's message ends with ("... on line 21").

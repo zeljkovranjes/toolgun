@@ -209,7 +209,7 @@ jobs:
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/project-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.a_path_is_inside_its_own_project_only,tests.a_new_model_goes_into_the_project_or_stays_beside_its_file,tests.a_new_model_is_never_put_on_a_file_that_is_there,tests.a_file_behind_a_link_is_in_its_project,tests.a_tool_starts_with_a_model_it_can_read,tests.the_rigger_saves_into_the_open_project,tests.the_editor_follows_the_project,tests.an_incomplete_install_is_said_before_it_starts,tests.the_characters_of_the_open_movie_are_listed,tests.the_movie_maker_button_is_added_and_updated,tests.the_movie_maker_button_moves_out_of_libraries
+            -define:ODIN_TEST_NAMES=tests.marks_count_what_a_model_has,tests.bones_tell_a_person_from_arms_and_clothes,tests.a_project_lists_what_its_models_are,tests.the_cache_keeps_what_a_list_did_not_read,tests.a_project_is_listed_again_only_when_it_changed,tests.a_list_puts_what_needs_work_first,tests.a_path_is_inside_its_own_project_only,tests.a_new_model_goes_into_the_project_or_stays_beside_its_file,tests.a_new_model_is_never_put_on_a_file_that_is_there,tests.a_file_behind_a_link_is_in_its_project,tests.a_tool_starts_with_a_model_it_can_read,tests.the_rigger_saves_into_the_open_project,tests.the_editor_follows_the_project,tests.an_incomplete_install_is_said_before_it_starts,tests.the_characters_of_the_open_movie_are_listed,tests.the_movie_maker_button_is_added_and_updated,tests.the_movie_maker_button_moves_out_of_libraries
 
       # Exercise HTTPS and repair on each OS without making every release
       # depend on Hugging Face availability or downloading 20 GB per runner.

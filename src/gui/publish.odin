@@ -973,6 +973,10 @@ Choice_Menu :: struct {
 	},
 }
 
+// Over the dialogs, which are at 50: some have a drop-down in them.
+@(private = "file")
+MENU_LAYER :: 60
+
 // A drop-down: the choice on a button, the choices in a list under it while
 // open, each with a note beside it (a team's ident) when notes has one. A
 // long list scrolls with the wheel or by dragging it. Reports a new choice.
@@ -1023,7 +1027,7 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 	}
 	if clay.UI()({
 		layout = {sizing = {fixed(width), fit()}, padding = pad(0, SPACE_1)},
-		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = {element = .LeftTop, parent = .LeftBottom}, offset = {0, px(2)}, zIndex = 20},
+		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = {element = .LeftTop, parent = .LeftBottom}, offset = {0, px(2)}, zIndex = MENU_LAYER},
 		backgroundColor = t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = t.border_strong, width = clay.BorderOutside(1)},
@@ -1041,11 +1045,21 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 				}
 				note := i < len(notes) ? notes[i] : ""
 				if clay.UI(item)(list_row(item, i == selected^)) {
-					if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-						label(choice, t.text, SIZE_SMALL, wrap = .None)
+					// Shortened, not clipped: a clipped part takes the wheel from the
+					// list.
+					room := px(width - 2 * SPACE_2 - 12)
+					if note == choice {
+						note = ""
 					}
-					if note != "" && note != choice {
-						label(elide(note, .Mono, pxu(SIZE_SMALL), px(width * 0.4)), t.text_muted, SIZE_SMALL, .Mono, .None)
+					if note != "" {
+						note = elide(note, .Mono, pxu(SIZE_SMALL), px(width * 0.4))
+						room -= text_width(note, .Mono, pxu(SIZE_SMALL)) + px(GAP)
+					}
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+						label(elide(choice, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
+					}
+					if note != "" {
+						label(note, t.text_muted, SIZE_SMALL, .Mono, .None)
 					}
 				}
 			}
@@ -1085,6 +1099,9 @@ publish_model_section :: proc() {
 				dialog_open_file(.Publish_Model)
 			}
 		}
+		if row := model_list_box(.Publish, s.path); row != nil {
+			publish_open_file(row.path)
+		}
 		if s.error != "" {
 			publish_problem(s.error)
 		}
@@ -1095,11 +1112,18 @@ publish_model_section :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
 				label(filepath.base(s.path), t.text, SIZE_TITLE, .Semibold, .None)
 			}
+			model_list_button(.Publish)
 			if link("publish-change", "Change…", size = SIZE_SMALL) {
 				dialog_open_file(.Publish_Model)
 			}
 		}
 		label(elide(filepath.dir(s.path), .Mono, pxu(SIZE_SMALL), max(px(80), element_width(clay.ID("publish-column"))), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+		if model_lists[.Publish].open {
+			if row := model_list_box(.Publish, s.path); row != nil {
+				publish_open_file(row.path)
+				model_lists[.Publish].open = false
+			}
+		}
 		if s.opening != nil && job_slow(s.opening, 300) {
 			publish_working("Reading the model…")
 		}

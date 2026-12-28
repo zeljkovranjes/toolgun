@@ -548,6 +548,9 @@ preview_toolbar :: proc() {
 		if button("arm-preview-weapon-model", "Weapon model…") {
 			dialog_open_file(.Arm_Weapon)
 		}
+		if row := model_list_menu(.Arm_Weapon, "arm-preview-weapons", "Weapons of this project", 176); row != nil {
+			arm_preview_weapon(row.path)
+		}
 		_ = checkbox("arm-preview-ghost", &preview.ghost)
 		label("Show source", t.text, SIZE_SMALL, wrap = .None)
 		_ = checkbox("arm-preview-skeleton", &preview.skeleton)

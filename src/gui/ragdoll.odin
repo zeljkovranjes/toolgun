@@ -355,6 +355,16 @@ ragdoll_edit_for :: proc(bone: string) -> ^domain.Ragdoll_Edit {
 	return &s.edits[len(s.edits) - 1].edit
 }
 
+// What another model would lose, for the project's list: the bodies changed
+// by hand.
+ragdoll_list_changes :: proc() -> string {
+	return presenters.ragdoll_command({edits = app.ragdoll.edits[:]})
+}
+
+ragdoll_list_jobs :: proc() -> [2]rawptr {
+	return {app.ragdoll.opened, app.ragdoll.written}
+}
+
 @(private = "file")
 ragdoll_blocked :: proc() -> string {
 	s := &app.ragdoll
@@ -584,6 +594,12 @@ ragdoll_frame :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			s := &app.ragdoll
 			docked := s.fitted && workspace_width() >= 944
+			if row, shown := model_list_dock(.Ragdoll, s.path, s.opened == nil && s.opening == nil); shown {
+				docked = false
+				if row != nil {
+					ragdoll_open_file(row.path)
+				}
+			}
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
@@ -617,6 +633,7 @@ ragdoll_header :: proc() {
 		if button("ragdoll-open", "Open…") {
 			dialog_open_file(.Ragdoll_Model)
 		}
+		model_list_button(.Ragdoll)
 		if button("ragdoll-write", busy ? "Writing…" : "Write ragdoll", .Primary, enabled = blocked == "" && !busy) {
 			ragdoll_write_start()
 		}
@@ -641,7 +658,17 @@ ragdoll_main :: proc() {
 			}
 		}
 		if s.opened == nil && s.opening == nil {
-			ragdoll_empty()
+			if row, shown := model_list_main(.Ragdoll, s.path, true); !shown {
+				ragdoll_empty()
+			} else if row != nil {
+				ragdoll_open_file(row.path)
+			}
+			return
+		}
+		if row, shown := model_list_main(.Ragdoll, s.path, false); shown {
+			if row != nil {
+				ragdoll_open_file(row.path)
+			}
 			return
 		}
 		wide := element_width(clay.ID("ragdoll-main")) >= px(592)

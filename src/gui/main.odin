@@ -298,6 +298,7 @@ window_close :: proc(kind: Window) {
 	case .Publish:
 		publish_window_closed()
 	}
+	model_lists_release(kind)
 	if w.text_input {
 		_ = sdl.StopTextInput(w.window)
 		w.text_input = false
@@ -437,6 +438,9 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		append(&w.drops, w.dropped)
 	case .DROP_COMPLETE:
 		w.dragging = false
+	case .WINDOW_FOCUS_GAINED:
+		// Files may have changed meanwhile, in s&box or by hand.
+		model_index_focus()
 	case .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
 		measure_window(w)
 	}

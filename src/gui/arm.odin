@@ -384,13 +384,22 @@ arm_target_reopen :: proc() {
 	s.target = job_go(job)
 }
 
+// What another target would lose, for the project's list: its mapping.
+arm_list_changes :: proc() -> string {
+	return arm_edit_unsaved(app.arm.target_edit) ? "edited" : ""
+}
+
+arm_list_jobs :: proc() -> [2]rawptr {
+	return {app.arm.target, nil}
+}
+
 arm_choose_target :: proc(choice: presenters.Arm_Target_Choice) {
 	s := &app.arm
 	s.target_choice = choice
 	if choice == .Custom_Model && s.custom[choice] == "" {
 		s.custom[choice] = strings.clone(project_model({".vmdl"}, bones = true), ui.ctx.allocator)
 	}
-	if (choice == .Custom_Model || choice == .Custom_Hands) && s.custom[choice] == "" {
+	if (choice == .Custom_Model && !model_list_any(.Arm_Target) || choice == .Custom_Hands) && s.custom[choice] == "" {
 		dialog_open_file(choice == .Custom_Model ? .Arm_Target_Model : .Arm_Target_Hands)
 	}
 	arm_target_reopen()
@@ -1174,6 +1183,11 @@ arm_target_panel :: proc() {
 				dialog_open_file(s.target_choice == .Custom_Model ? .Arm_Target_Model : .Arm_Target_Hands)
 			}
 		}
+		if s.target_choice == .Custom_Model {
+			if row := model_list_box(.Arm_Target, s.custom[.Custom_Model]); row != nil {
+				arm_dialog_answer(.Arm_Target_Model, {row.path})
+			}
+		}
 		_, problem := arm_target_file()
 		if problem != "" {
 			if banner(.Warning) {
@@ -1263,6 +1277,9 @@ arm_output_panel :: proc() {
 		case .Existing:
 			if button("arm-output-choose", s.existing == "" ? "Choose VMDL…" : "Choose another VMDL…") {
 				dialog_open_file(.Arm_Output)
+			}
+			if row := model_list_menu(.Arm_Output, "arm-output-models", "Models of this project", 232); row != nil {
+				arm_dialog_answer(.Arm_Output, {row.path})
 			}
 			if s.existing != "" {
 				arm_path_line("arm-output-path", s.existing)
