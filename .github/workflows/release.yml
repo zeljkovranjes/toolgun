@@ -188,7 +188,7 @@ jobs:
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/breakable-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.breakable_pieces_add_up_to_the_model,tests.breakable_seed_decides_the_pieces,tests.breakable_mends_open_thin_and_inverted_parts,tests.breakable_follows_the_impact_and_breaks_twice,tests.breakable_reads_what_a_model_is_made_of,tests.breakable_model_is_written_and_replaced,tests.breakable_leaves_the_rest_of_a_model_alone,tests.breakable_settings_read_back
+            -define:ODIN_TEST_NAMES=tests.breakable_pieces_add_up_to_the_model,tests.breakable_seed_decides_the_pieces,tests.breakable_mends_open_thin_and_inverted_parts,tests.breakable_follows_the_impact_and_breaks_twice,tests.breakable_reads_what_a_model_is_made_of,tests.breakable_model_is_written_and_replaced,tests.breakable_leaves_the_rest_of_a_model_alone,tests.breakable_settings_read_back,tests.breakable_cuts_a_cube
 
       - name: Check that files convert to every format and back
         run: |
@@ -196,6 +196,13 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/convert-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.a_converted_scene_stands_and_moves_as_it_did,tests.a_bvh_puts_the_joints_where_they_were,tests.files_convert_to_every_format_and_back,tests.what_a_format_cannot_hold_is_said,tests.an_animation_converts_without_its_mesh
+
+      - name: Check where tools write in a project and which model they start with
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/project-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.a_path_is_inside_its_own_project_only,tests.a_new_model_goes_into_the_project_or_stays_beside_its_file,tests.a_new_model_is_never_put_on_a_file_that_is_there,tests.a_file_behind_a_link_is_in_its_project,tests.a_tool_starts_with_a_model_it_can_read,tests.the_rigger_saves_into_the_open_project,tests.the_editor_follows_the_project,tests.an_incomplete_install_is_said_before_it_starts,tests.the_characters_of_the_open_movie_are_listed,tests.the_movie_maker_button_is_added_and_updated,tests.the_movie_maker_button_moves_out_of_libraries
 
       # Exercise HTTPS and repair on each OS without making every release
       # depend on Hugging Face availability or downloading 20 GB per runner.

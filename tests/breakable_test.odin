@@ -234,6 +234,18 @@ breakable_seed_decides_the_pieces :: proc(t: ^testing.T) {
 	}
 }
 
+// A cube has no longest side to split along.
+@(test)
+breakable_cuts_a_cube :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	result := domain.fracture_build({break_box({0, 0, 0}, {32, 32, 32})}, nil, 1, domain.FRACTURE_DEFAULTS)
+	testing.expect_value(t, result.error, "")
+	testing.expect(t, len(result.pieces) > 1)
+}
+
 // Meshes that are no closed solid as they come: each still gives closed
 // pieces that hold what the thing they stand for does.
 @(test)

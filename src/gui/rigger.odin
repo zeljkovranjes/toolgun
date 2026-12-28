@@ -218,6 +218,10 @@ Rigger_State :: struct {
 	meshopt, match_height, z_up: bool,
 	name:        Field,
 	folder:      Field,
+	// Both as Toolgun filled them in, and the last project taken in
+	// (project_follow).
+	name_filled, folder_filled: string,
+	seen:        int,
 	checking:    ^Job,
 	checked:     ^Job,
 	saving:      ^Job,
@@ -365,6 +369,7 @@ rigger_read_file :: proc(path: string) {
 	s.path = strings.clone(path, ui.ctx.allocator)
 	job := job_new(.Rig_Load)
 	job.path = job_text(job, path)
+	job.folder = job_text(job, project_directory())
 	job.rigger.creature = s.creature
 	job.rigger.facing = s.facing
 	job.rigger.up = s.up
@@ -621,6 +626,14 @@ rigger_poll :: proc() {
 			rigger_show_result(.Save)
 			s.saved = job
 			s.save_error = ""
+			// The s&box model, or the first other one when that was not asked for.
+			written := ""
+			for file in job.rigger.files {
+				if strings.equal_fold(filepath.ext(file), ".vmdl") || written == "" && domain.project_model_fits({path = file}, domain.MODEL_FILES[:], false) {
+					written = file
+				}
+			}
+			project_model_wrote(written, bones = !strings.equal_fold(filepath.ext(written), ".obj"))
 		} else {
 			s.save_error = keep_text(job.error)
 			rigger_show_result(.Save)
@@ -639,6 +652,27 @@ rigger_poll :: proc() {
 			job_drop(&s.closing[i])
 			unordered_remove(&s.closing, i)
 		}
+	}
+	rigger_follow()
+}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+rigger_follow :: proc() {
+	s := &app.rigger
+	if rigger_busy() {
+		return
+	}
+	project, changed := project_follow(&s.seen)
+	if !changed || s.wizard == nil {
+		return
+	}
+	request := usecases.rig_export_request_for(app.services, s.wizard.character, s.kept[0].path, project, context.temp_allocator)
+	if project_fill(&s.folder, &s.folder_filled, request.directory) {
+		// The name was only free in the other folder.
+		project_fill(&s.name, &s.name_filled, request.file_name)
+		rigger_forget_save()
+		rigger_check_start()
 	}
 }
 
@@ -710,8 +744,9 @@ rigger_session_start :: proc(job: ^Job) {
 	}
 	rigger_view_start(&job.rigger.mesh, s.wizard)
 	field_set(&s.centerline_field, centerline_text(s.wizard.anatomy.symmetry_plane_x))
-	field_set(&s.name, job.rigger.request.file_name)
-	field_set(&s.folder, job.rigger.request.directory)
+	project_fill(&s.name, &s.name_filled, job.rigger.request.file_name, anew = true)
+	project_fill(&s.folder, &s.folder_filled, job.rigger.request.directory, anew = true)
+	project_model_opened(job.path, bones = len(s.wizard.character.existing_bones) > 0)
 	if s.wizard.creature != .None {
 		default_template, _ := filepath.join({filepath.dir(job.path), fmt.tprintf("%s_template.json", filepath.stem(job.path))}, context.temp_allocator)
 		field_set(&s.template_path, default_template)

@@ -65,6 +65,11 @@ Ragdoll_State :: struct {
 	},
 	output_mode: Ragdoll_Output_Mode,
 	output:      Field,
+	// The output as Toolgun filled it in, and the file it was for.
+	filled:      string,
+	output_for:  string,
+	// The last project taken in (project_follow).
+	seen:        int,
 	writing:     ^Job,
 	written:     ^Job,
 	camera:      Camera,
@@ -131,11 +136,14 @@ ragdoll_session :: proc() -> ^usecases.Ragdoll_Session {
 	return &s.opened.ragdoll.session
 }
 
+@(private = "file")
+RAGDOLL_READS := [?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".dmx"}
+
 ragdoll_open_file :: proc(path: string) {
 	s := &app.ragdoll
 	lower := strings.to_lower(path, context.temp_allocator)
 	known := false
-	for e in ([?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".dmx"}) {
+	for e in RAGDOLL_READS {
 		known ||= strings.has_suffix(lower, e)
 	}
 	if !known {
@@ -212,11 +220,12 @@ ragdoll_poll :: proc() {
 			s.selected = -1
 			s.stale = true
 			job_drop(&s.written)
-			if field_text(&s.output) == "" || s.opened.ragdoll.session.source.kind != .VMDL {
-				field_set(&s.output, ragdoll_default_output(s.path))
-			}
+			project_fill(&s.output, &s.filled, ragdoll_default_output(s.path), anew = s.output_for != s.path)
+			s.output_for = s.path
 			s.output_mode = s.opened.ragdoll.session.source.kind == .VMDL ? .Into_Model : .New_Model
+			project_model_opened(s.path, bones = true)
 		} else {
+			project_model_failed(s.path)
 			s.fit_error = strings.clone(s.opening.error, ui.ctx.allocator)
 			if s.opened != nil {
 				s.path = strings.clone(s.opened.path, ui.ctx.allocator)
@@ -228,7 +237,11 @@ ragdoll_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if s.written.ok {
+			project_model_wrote(s.written.ragdoll.result.model_file, bones = true)
+		}
 	}
+	ragdoll_follow()
 	session := ragdoll_session()
 	if session == nil {
 		return
@@ -249,11 +262,29 @@ ragdoll_poll :: proc() {
 	}
 }
 
-// A new model's default path: beside the file, named after it.
+// A new model's default path, named after the file. One of an s&box model
+// pulls that in, so it stays in its project.
 @(private = "file")
 ragdoll_default_output :: proc(path: string) -> string {
-	stem := filepath.stem(path)
-	return fmt.aprintf("%s/%s_ragdoll.vmdl", filepath.dir(path), strings.to_lower(stem, context.temp_allocator), allocator = ui.ctx.allocator)
+	name := fmt.tprintf("%s_ragdoll", strings.to_lower(filepath.stem(path), context.temp_allocator))
+	return project_output(path, name, ".vmdl", beside = ragdoll_session().source.kind == .VMDL)
+}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+ragdoll_follow :: proc() {
+	s := &app.ragdoll
+	if ragdoll_busy() || !project_model_ready() {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	if ragdoll_session() != nil {
+		project_fill(&s.output, &s.filled, ragdoll_default_output(s.path))
+	} else if model := project_model(RAGDOLL_READS[:], bones = true); model != "" {
+		ragdoll_open_file(model)
+	}
 }
 
 // The fit's options as the fields give them, and what is wrong with a field.

@@ -50,6 +50,8 @@ Duo_Ui :: struct {
 	folder:  Field,
 	append:  bool,
 	writing: ^Job,
+	// Whether the last write's outcome was taken note of.
+	noted:   bool,
 	written: ^Job,
 	// The field a file dialog answers.
 	asking:  ^Field,
@@ -219,11 +221,11 @@ duo_write_start :: proc() {
 	if d.append {
 		job.duo_request.append = true
 	} else {
-		job.duo_request.to = job_text(job, strings.trim_space(field_text(&d.folder)))
+		job.duo_request.to = job_text(job, project_folder(strings.trim_space(field_text(&d.folder))))
 	}
 	job.on = true
 	job.engine = app.engine
-	d.writing = job_go(job)
+	d.writing, d.noted = job_go(job), false
 }
 
 // The job's work: retarget both (on: and write them).
@@ -258,6 +260,14 @@ duo_poll :: proc() {
 		job_drop(&d.shown)
 		d.shown, d.run = d.run, nil
 		d.time = shot.time
+	}
+	if job_done(d.writing) && !d.noted {
+		d.noted = true
+		for slot in d.writing.duo_result.slots {
+			if d.writing.ok {
+				project_model_wrote(slot.model, bones = true)
+			}
+		}
 	}
 	// Each source is read once it is typed or chosen, for its characters.
 	for side in domain.Duo_Side {
@@ -415,6 +425,9 @@ duo_output_panel :: proc() {
 		if !d.append {
 			label("Output folder", t.text_muted, SIZE_SMALL, wrap = .None)
 			_ = field("duo-folder", &d.folder, "animations/duo", path = true)
+			if folder := strings.trim_space(field_text(&d.folder)); folder != "" && project_folder(folder) != folder {
+				path_line("duo-output-path", project_folder(folder), t.text_muted)
+			}
 		} else {
 			muted("Each clip is added to its target's VMDL (backed up first), under one name free in both.", SIZE_SMALL)
 		}

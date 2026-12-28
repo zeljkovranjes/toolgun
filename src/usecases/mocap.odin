@@ -99,6 +99,8 @@ mocap_run :: proc(s: Services, r: Mocap_Request, log: Line_Handler, progress: ^P
 		cmd = []string{exe, "cuda"}
 	} else if r.install && r.prepared_weights {
 		cmd[1] = "weights"
+	} else if !r.install && !s.files.make_directory(filepath.dir(r.output)) {
+		return fmt.aprintf("Cannot make the folder %s.", filepath.dir(r.output), allocator = allocator)
 	} else if r.after > 0 && !r.install {
 		cmd = []string{exe, "capture-frames", models, r.input, r.output, fmt.tprint(r.first), fmt.tprint(r.after), fmt.tprint(r.smooth), r.camera}
 	} else if !r.install {

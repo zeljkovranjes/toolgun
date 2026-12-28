@@ -55,11 +55,7 @@ unreal_open_window :: proc() {
 	}
 	s.started = true
 	s.browser.name = "unreal"
-	context.allocator = windows[.Unreal].ctx.allocator
 	s.cursor = -1
-	if project := app.project.path; project != "" {
-		field_set(&s.output, project)
-	}
 }
 
 unreal_window_closed :: proc() {

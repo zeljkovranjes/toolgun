@@ -50,6 +50,10 @@ Breakable_State :: struct {
 	into_model:  bool,
 	output:      Field,
 	output_for:  string,
+	// The output as Toolgun filled it in, and the last project taken in
+	// (project_follow).
+	filled:      string,
+	seen:        int,
 	engine_for:  string,
 	writing:     ^Job,
 	written:     ^Job,
@@ -140,7 +144,7 @@ breakable_open_file :: proc(path: string) {
 	s := &app.breakable
 	lower := strings.to_lower(path, context.temp_allocator)
 	known := false
-	for e in ([?]string{".vmdl", ".fbx", ".glb", ".gltf", ".obj", ".dmx"}) {
+	for e in LOD_READS {
 		known ||= strings.has_suffix(lower, e)
 	}
 	if !known {
@@ -216,19 +220,22 @@ breakable_poll :: proc() {
 			s.opened, s.opening = s.opening, nil
 			session := breakable_session()
 			s.selected, s.explode, s.smashing = -1, 0, false
-			if s.output_for != s.path {
-				s.output_for = strings.clone(s.path, ui.ctx.allocator)
+			anew := s.output_for != s.path
+			project_fill(&s.output, &s.filled, breakable_default_output(s.path, session.source.kind == .VMDL), anew)
+			if anew {
+				s.output_for = s.path
 				s.start = usecases.breakable_defaults()
 				if !session.saved {
 					s.start = session.settings
 				}
 				breakable_use(session.settings)
 				s.into_model = session.source.kind == .VMDL && !breakable_in_install(s.path)
-				field_set(&s.output, breakable_default_output(s.path, session.source.kind == .VMDL))
 			}
+			project_model_opened(s.path, bones = len(session.source.skeleton.bones) > 0)
 			s.stale = true
 			breakable_preview_reset()
 		} else {
+			project_model_failed(s.path)
 			s.open_error = strings.clone(s.opening.error, ui.ctx.allocator)
 			if s.opened != nil {
 				s.path = strings.clone(s.opened.path, ui.ctx.allocator)
@@ -248,7 +255,11 @@ breakable_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if s.written.ok {
+			project_model_wrote(s.written.breakable.written.model_file, bones = len(breakable_session().source.skeleton.bones) > 0)
+		}
 	}
+	breakable_follow()
 	// Once at the end of a drag, not once per mouse move.
 	if s.stale && s.building == nil && breakable_session() != nil && (ui.scrubbing == 0 || !ui.down) && breakable_problem() == "" {
 		s.stale = false
@@ -274,18 +285,32 @@ breakable_job_settings :: proc(job: ^Job) -> usecases.Breakable_Settings {
 @(private = "file")
 breakable_in_install :: proc(path: string) -> bool {
 	engine, ok := app.engine.?
-	return ok && engine.path != "" && strings.has_prefix(path, engine.path)
+	return ok && domain.path_inside(path, engine.path)
 }
 
-// Where a new model goes: the open project's Assets, else beside the file.
+// A new model's default path, named after the file. Made of the same file
+// before, it is replaced.
 @(private = "file")
 breakable_default_output :: proc(path: string, vmdl_source: bool) -> string {
 	stem := strings.to_lower(filepath.stem(path), context.temp_allocator)
-	name := vmdl_source ? fmt.tprintf("%s_breakable", stem) : stem
-	if project := app.project.path; project != "" {
-		return fmt.aprintf("%s/Assets/models/%s/%s.vmdl", filepath.dir(project), name, name, allocator = ui.ctx.allocator)
+	return project_output(path, vmdl_source ? fmt.tprintf("%s_breakable", stem) : stem, ".vmdl", own = usecases.breakable_own_output)
+}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+breakable_follow :: proc() {
+	s := &app.breakable
+	if breakable_busy() || !project_model_ready() {
+		return
 	}
-	return fmt.aprintf("%s/%s.vmdl", filepath.dir(path), name, allocator = ui.ctx.allocator)
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	if session := breakable_session(); session != nil {
+		project_fill(&s.output, &s.filled, breakable_default_output(s.path, session.source.kind == .VMDL))
+	} else if model := project_model(LOD_READS[:], bones = false); model != "" {
+		breakable_open_file(model)
+	}
 }
 
 // What is wrong with a typed setting; "" when nothing is.

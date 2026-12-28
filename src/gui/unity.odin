@@ -54,11 +54,7 @@ unity_open_window :: proc() {
 	s.started = true
 	s.browser.name = "unity"
 	s.presets = true
-	context.allocator = windows[.Unity].ctx.allocator
 	s.cursor = -1
-	if project := app.project.path; project != "" {
-		field_set(&s.output, project)
-	}
 }
 
 unity_window_closed :: proc() {

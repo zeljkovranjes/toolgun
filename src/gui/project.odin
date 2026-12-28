@@ -8,6 +8,7 @@ import sdl "vendor:sdl3"
 
 import "../domain"
 import "../presenters"
+import "../usecases"
 import clay "../vendor/clay"
 
 Project_State :: struct {
@@ -30,6 +31,8 @@ Project_State :: struct {
 	// The editor going from the last project to this one, and why it did not.
 	moving:  ^Job,
 	unmoved: string,
+	// The model each window failed to read last: not offered there again.
+	refused:   [Window]string,
 }
 
 // Shows a project and checks it at once (rule PC1). A project opened from a
@@ -233,6 +236,97 @@ project_switcher :: proc(width: f32) {
 		s.switched = true
 		project_load(paths[picked], remember = true)
 	}
+}
+
+// The .sbproj open in Toolgun; "" when none is.
+project_file :: proc() -> string {
+	return project_directory() != "" ? app.project.shown.project.path : ""
+}
+
+// Puts a text Toolgun works out into a field. What the user typed there stays,
+// unless anew says the text is for something else now, such as another model.
+project_fill :: proc(f: ^Field, filled: ^string, value: string, anew := false) -> (changed: bool) {
+	current := strings.trim_space(field_text(f))
+	if !anew && current != "" && current != filled^ {
+		return false
+	}
+	if filled^ != value {
+		filled^ = strings.clone(value)
+	}
+	if current == value {
+		return false
+	}
+	field_set(f, value)
+	return true
+}
+
+// A folder as typed: one that is not absolute is in the open project's Assets.
+project_folder :: proc(folder: string) -> string {
+	project := project_directory()
+	if project == "" || filepath.is_abs(folder) {
+		return folder
+	}
+	path, _ := filepath.join({project, "Assets", folder}, context.temp_allocator)
+	return path
+}
+
+// Where a tool's new file goes (usecases.project_output_path), in the frame's
+// memory.
+project_output :: proc(source, name, extension: string, beside := false, own: usecases.Own_Output = nil) -> string {
+	return usecases.project_output_path(app.services, project_directory(), source, name, extension, beside, own, context.temp_allocator)
+}
+
+// Whether a tool can open a model by itself. Models are read with the
+// install's content, so not while it is looked for.
+project_model_ready :: proc() -> bool {
+	return app.engine != nil || app.install.lookup == nil
+}
+
+@(private = "file")
+project_model_setting :: proc(project: string) -> string {
+	return strings.concatenate({"project_model:", project}, context.temp_allocator)
+}
+
+// The model an empty window starts with: the one last worked on in the open
+// project, in any tool, if this one reads such files. "" for none. A shot
+// shows only what it is told to.
+project_model :: proc(reads: []string, bones: bool) -> string {
+	project := project_directory()
+	if project == "" || shot.path != "" {
+		return ""
+	}
+	path := usecases.project_model_for(app.services, project, gui_setting(project_model_setting(project)), reads, bones)
+	return path == app.project.refused[ui.kind] ? "" : path
+}
+
+// A model this window opened: the other tools start with it from now on.
+project_model_opened :: proc(path: string, bones: bool) {
+	project := project_directory()
+	model := domain.Project_Model{path, !bones}
+	if project == "" || shot.path != "" || !domain.project_model_fits(model, domain.MODEL_FILES[:], false) || !usecases.project_holds(app.services, project, path) {
+		return
+	}
+	if app.project.refused[ui.kind] == path {
+		app.project.refused[ui.kind] = ""
+	}
+	key, text := project_model_setting(project), domain.project_model_text(model, context.temp_allocator)
+	if gui_setting(key) != text {
+		gui_set(key, text)
+	}
+}
+
+// A model this window wrote. One that could not be read may be by now.
+project_model_wrote :: proc(path: string, bones: bool) {
+	for &refused in app.project.refused {
+		if refused == path {
+			refused = ""
+		}
+	}
+	project_model_opened(path, bones)
+}
+
+project_model_failed :: proc(path: string) {
+	app.project.refused[ui.kind] = strings.clone(path, windows[.Main].ctx.allocator)
 }
 
 project_screen :: proc() {

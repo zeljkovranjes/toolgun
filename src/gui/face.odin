@@ -65,6 +65,10 @@ Face_State :: struct {
 	dragging:    bool,
 	output:     Field,
 	output_for: string,
+	// The output as Toolgun filled it in, and the last project taken in
+	// (project_follow).
+	filled:     string,
+	seen:       int,
 	writing:    ^Job,
 	written:    ^Job,
 	camera:     Camera,
@@ -250,13 +254,17 @@ face_poll :: proc() {
 				s.selected = -1
 				field_set(&s.filter, "")
 			}
-			if side == FACE_TARGET && s.output_for != s.paths[side] {
-				s.output_for = strings.clone(s.paths[side], ui.ctx.allocator)
-				field_set(&s.output, face_default_output(s.paths[side]))
+			// The head with the shapes is only copied from: it is the target
+			// that is worked on.
+			if side == FACE_TARGET {
+				project_fill(&s.output, &s.filled, face_default_output(s.paths[side]), anew = s.output_for != s.paths[side])
+				s.output_for = s.paths[side]
+				project_model_opened(s.paths[side], bones = len(job.face.file.source.skeleton.bones) > 0)
 			}
 			s.stale = true
 			face_preview_reset()
 		} else {
+			project_model_failed(s.paths[side])
 			s.open_error[side] = strings.clone(job.error, ui.ctx.allocator)
 			if s.opened[side] != nil {
 				s.paths[side] = strings.clone(s.opened[side].path, ui.ctx.allocator)
@@ -278,18 +286,42 @@ face_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if s.written.ok {
+			project_model_wrote(s.written.face.written.vmdl, bones = len(face_file(FACE_TARGET).source.skeleton.bones) > 0)
+		}
 	}
+	face_follow()
 	// Fitted again once a head or a marker changed and the last finished.
 	if s.stale && s.running == nil && s.opening[0] == nil && s.opening[1] == nil && face_file(FACE_SOURCE) != nil && face_file(FACE_TARGET) != nil {
 		face_run_start()
 	}
 }
 
-// A new model's default path: beside the target, named after it.
+// A new model's default path, named after the target.
 @(private = "file")
 face_default_output :: proc(path: string) -> string {
-	stem := strings.to_lower(filepath.stem(path), context.temp_allocator)
-	return fmt.aprintf("%s/%s_face.vmdl", filepath.dir(path), stem, allocator = ui.ctx.allocator)
+	return project_output(path, fmt.tprintf("%s_face", strings.to_lower(filepath.stem(path), context.temp_allocator)), ".vmdl")
+}
+
+// The targets a model can be written of: an s&box model is not one.
+@(private = "file")
+FACE_TARGETS := [?]string{".fbx", ".glb", ".gltf", ".vrm", ".obj", ".dmx"}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+face_follow :: proc() {
+	s := &app.face
+	if face_busy() || !project_model_ready() {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	if face_file(FACE_TARGET) != nil {
+		project_fill(&s.output, &s.filled, face_default_output(s.paths[FACE_TARGET]))
+	} else if model := project_model(FACE_TARGETS[:], bones = false); model != "" {
+		face_open_file(FACE_TARGET, model)
+	}
 }
 
 @(private = "file")
