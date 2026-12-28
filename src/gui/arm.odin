@@ -395,6 +395,9 @@ arm_list_jobs :: proc() -> domain.Hand_Edits_At {
 
 arm_choose_target :: proc(choice: presenters.Arm_Target_Choice) {
 	s := &app.arm
+	if choice != s.target_choice && model_open_waits(.Arm_Target, presenters.ARM_TARGETS[choice].name, s.target_path, arm_choose_named) {
+		return
+	}
 	s.target_choice = choice
 	if choice == .Custom_Model && s.custom[choice] == "" {
 		s.custom[choice] = strings.clone(project_model({".vmdl"}, bones = true), ui.ctx.allocator)
@@ -402,6 +405,37 @@ arm_choose_target :: proc(choice: presenters.Arm_Target_Choice) {
 	if (choice == .Custom_Model && !model_list_any(.Arm_Target) || choice == .Custom_Hands) && s.custom[choice] == "" {
 		dialog_open_file(choice == .Custom_Model ? .Arm_Target_Model : .Arm_Target_Hands)
 	}
+	arm_target_reopen()
+}
+
+// A target by its name on the list of the four.
+@(private = "file")
+arm_choose_named :: proc(name: string) {
+	for info, choice in presenters.ARM_TARGETS {
+		if info.name == name {
+			arm_choose_target(choice)
+		}
+	}
+}
+
+@(private = "file")
+arm_open_model :: proc(path: string) {
+	arm_open_custom(.Custom_Model, path, arm_open_model)
+}
+
+@(private = "file")
+arm_open_hands :: proc(path: string) {
+	arm_open_custom(.Custom_Hands, path, arm_open_hands)
+}
+
+@(private = "file")
+arm_open_custom :: proc(choice: presenters.Arm_Target_Choice, path: string, open: proc(path: string)) {
+	s := &app.arm
+	if path != s.target_path && model_open_waits(.Arm_Target, path, s.target_path, open) {
+		return
+	}
+	s.custom[choice] = strings.clone(path, ui.ctx.allocator)
+	s.target_choice = choice
 	arm_target_reopen()
 }
 
@@ -415,13 +449,9 @@ arm_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 	case .Arm_Sources:
 		arm_add_files(paths)
 	case .Arm_Target_Model:
-		s.custom[.Custom_Model] = path
-		s.target_choice = .Custom_Model
-		arm_target_reopen()
+		arm_open_model(path)
 	case .Arm_Target_Hands:
-		s.custom[.Custom_Hands] = path
-		s.target_choice = .Custom_Hands
-		arm_target_reopen()
+		arm_open_hands(path)
 	case .Arm_Output:
 		s.existing = path
 		s.output_mode = .Existing

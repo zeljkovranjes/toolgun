@@ -252,12 +252,18 @@ publish_open_file :: proc(path: string) {
 		s.error = publish_text(fmt.tprintf("%s is not a model: choose a .vmdl.", filepath.base(path)))
 		return
 	}
+	// The same model keeps what was typed for it.
+	again := s.filled_for == path
+	if !again && model_open_waits(.Publish, path, s.filled_for, publish_open_file) {
+		return
+	}
 	job_drop(&s.opening)
 	s.path = publish_text(path)
 	s.error = ""
 	s.asking = .None
 	job := job_new(.Publish_Open)
 	job.path = job_text(job, path)
+	job.again = again
 	job.engine = app.engine
 	engine, _ := app.engine.?
 	s.engine_for = publish_text(engine.path)

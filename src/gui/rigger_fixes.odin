@@ -266,6 +266,7 @@ rigger_save_fixes_row :: proc() {
 		if button("rigger-fixes-save", "Save fixes", enabled = !rigger_busy() && f.blocked == "" && !s.dock.invalid_line && hands_detected(s.wizard)) {
 			if usecases.rig_save_fixes(app.services, f.path, s.wizard, f.bindings) {
 				f.message, f.problem = "Saved on this device.", ""
+				model_list_saved(.Rigger)
 			} else {
 				f.problem = "Cannot save fixes to the Toolgun settings folder."
 			}

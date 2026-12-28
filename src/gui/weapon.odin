@@ -81,6 +81,8 @@ Weapon_Eye_Field :: enum {
 
 // What decides a fit: a change to any of these reads the weapon again.
 Weapon_Key :: struct {
+	// Which choice of a file it is: one opened again is read again.
+	chosen:    u64,
 	path:      string,
 	character: int,
 	type:      int,
@@ -205,6 +207,19 @@ weapon_busy :: proc() -> bool {
 	return jobs_busy(s.opening, s.baking, s.stocking, s.attach.reading) || weapon_view_busy() || weapon_shot_pending()
 }
 
+// Opens a weapon file, once the one before may go.
+weapon_open_file :: proc(path: string) {
+	if !model_open_waits(.Weapon, path, weapon_current(), weapon_open_file) {
+		weapon_choose_file(path)
+	}
+}
+
+@(private = "file")
+weapon_current :: proc() -> string {
+	s := &app.weapon
+	return s.reopened != "" ? s.reopened : s.path
+}
+
 // Opens a weapon file in the window, dropping what the last one set.
 weapon_choose_file :: proc(path: string) {
 	s := &app.weapon
@@ -248,7 +263,7 @@ weapon_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 	}
 	#partial switch purpose {
 	case .Weapon_File:
-		weapon_choose_file(paths[0])
+		weapon_open_file(paths[0])
 	case .Weapon_Clips:
 		weapon_character_files_add(paths)
 	case .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp:
@@ -274,7 +289,18 @@ weapon_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 // that the settings kept there are found.
 @(private = "file")
 weapon_reopen :: proc(row: ^domain.Project_Model_Row) {
+	if row != nil {
+		weapon_open_saved(row.asset)
+	}
+}
+
+@(private = "file")
+weapon_open_saved :: proc(asset: string) {
 	s := &app.weapon
+	if model_open_waits(.Weapon, asset, weapon_current(), weapon_open_saved) {
+		return
+	}
+	row := model_setup_row(asset)
 	if row == nil {
 		return
 	}
@@ -371,7 +397,7 @@ weapon_job_run :: proc(job: ^Job, s: usecases.Services) {
 @(private = "file")
 weapon_key :: proc() -> Weapon_Key {
 	s := &app.weapon
-	return {s.path, s.character, s.type, s.hold, s.setup_edits, s.character_edits}
+	return {s.chosen, s.path, s.character, s.type, s.hold, s.setup_edits, s.character_edits}
 }
 
 // The read the window would make: the file, the character, the type and
@@ -452,7 +478,7 @@ weapon_poll :: proc() {
 	weapon_attach_poll()
 	// The automatic eye fills the fields until one is set by hand. While the
 	// weapon just chosen is read, the one shown is still the one before.
-	if session := weapon_session(); session != nil && s.eye_for != s.read_count && s.shown_key.path == s.path {
+	if session := weapon_session(); session != nil && s.eye_for != s.read_count && s.shown_key.chosen == s.chosen {
 		s.eye_for = s.read_count
 		switch {
 		case s.eye_manual:
@@ -747,7 +773,7 @@ weapon_frame :: proc() {
 				weapon_attach_add_files({ui.dropped})
 				break
 			}
-			weapon_choose_file(ui.dropped)
+			weapon_open_file(ui.dropped)
 		}
 		clear(&ui.drops)
 		ui.dropped = ""

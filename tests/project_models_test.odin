@@ -640,18 +640,21 @@ changes_by_hand_are_kept_until_they_are_written :: proc(t: ^testing.T) {
 	}
 	for c in ([]Case {
 		{"nothing is open", {{{}, "", false}, {{}, "a", false}}},
-		{"opened, changed and put back", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{1, 0, 0}, "", false}}},
-		{"a write that went well", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{1, 2, 0}, "a", true}, {{1, 0, 2}, "a", false}}},
+		{"opened, changed and put back", {{{1, 0, 0, false}, "", false}, {{1, 0, 0, false}, "a", true}, {{1, 0, 0, false}, "", false}}},
+		{"a write that went well", {{{1, 0, 0, false}, "", false}, {{1, 0, 0, false}, "a", true}, {{1, 2, 0, false}, "a", true}, {{1, 0, 2, false}, "a", false}}},
 		// A failed one is no number.
-		{"a write that failed", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 0, 0}, "a", true}}},
-		{"changed after a write", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 0, 2}, "a", false}, {{1, 0, 2}, "b", true}}},
-		{"the banner closed after that", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 0, 2}, "a", false}, {{1, 0, 2}, "b", true}, {{1, 0, 0}, "b", true}}},
-		{"changed while it was written", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 2, 0}, "b", true}, {{1, 0, 2}, "b", true}, {{1, 0, 2}, "a", false}}},
-		{"a failed write after a good one", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{1, 0, 2}, "a", false}, {{1, 3, 0}, "b", true}, {{1, 0, 0}, "b", true}}},
-		{"another model", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{4, 0, 0}, "", false}}},
-		{"another with settings of its own", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{4, 0, 0}, "own", false}, {{4, 0, 0}, "", true}}},
-		{"the same one read again, its changes kept", {{{1, 0, 0}, "", false}, {{1, 0, 0}, "a", true}, {{4, 0, 0}, "a", true}}},
-		{"opened during a write of the one before", {{{1, 0, 0}, "", false}, {{1, 2, 0}, "a", true}, {{4, 2, 0}, "", false}, {{4, 2, 0}, "b", true}, {{4, 0, 2}, "b", true}}},
+		{"a write that failed", {{{1, 0, 0, false}, "", false}, {{1, 2, 0, false}, "a", true}, {{1, 0, 0, false}, "a", true}}},
+		{"changed after a write", {{{1, 0, 0, false}, "", false}, {{1, 2, 0, false}, "a", true}, {{1, 0, 2, false}, "a", false}, {{1, 0, 2, false}, "b", true}}},
+		{"the banner closed after that", {{{1, 0, 0, false}, "", false}, {{1, 2, 0, false}, "a", true}, {{1, 0, 2, false}, "a", false}, {{1, 0, 2, false}, "b", true}, {{1, 0, 0, false}, "b", true}}},
+		{"changed while it was written", {{{1, 0, 0, false}, "", false}, {{1, 2, 0, false}, "a", true}, {{1, 2, 0, false}, "b", true}, {{1, 0, 2, false}, "b", true}, {{1, 0, 2, false}, "a", false}}},
+		{"a failed write after a good one", {{{1, 0, 0, false}, "", false}, {{1, 2, 0, false}, "a", true}, {{1, 0, 2, false}, "a", false}, {{1, 3, 0, false}, "b", true}, {{1, 0, 0, false}, "b", true}}},
+		{"another model", {{{1, 0, 0, false}, "", false}, {{1, 0, 0, false}, "a", true}, {{4, 0, 0, false}, "", false}}},
+		{"another with settings of its own", {{{1, 0, 0, false}, "", false}, {{1, 0, 0, false}, "a", true}, {{4, 0, 0, false}, "own", false}, {{4, 0, 0, false}, "", true}}},
+		{"another that has the very same in its file", {{{1, 0, 0, false}, "", false}, {{1, 0, 0, false}, "a", true}, {{4, 0, 0, false}, "a", false}}},
+		{"the same one read again, its changes kept", {{{1, 0, 0, false}, "", false}, {{1, 0, 0, false}, "a", true}, {{4, 0, 0, true}, "a", true}, {{4, 0, 0, true}, "", false}}},
+		{"the same one read again, told otherwise", {{{1, 0, 0, false}, "", false}, {{1, 0, 0, false}, "a b", true}, {{4, 0, 0, true}, "b a", true}}},
+		{"the same one read again, unchanged", {{{1, 0, 0, false}, "", false}, {{4, 0, 0, true}, "other limits", false}}},
+		{"opened during a write of the one before", {{{1, 0, 0, false}, "", false}, {{1, 2, 0, false}, "a", true}, {{4, 2, 0, false}, "", false}, {{4, 2, 0, false}, "b", true}, {{4, 0, 2, false}, "b", true}}},
 	}) {
 		edits: domain.Hand_Edits
 		for step, i in c.steps {
@@ -659,4 +662,12 @@ changes_by_hand_are_kept_until_they_are_written :: proc(t: ^testing.T) {
 			testing.expectf(t, domain.hand_edits_changed(edits, step.now) == step.changed, "%s: step %d says %v", c.name, i, !step.changed)
 		}
 	}
+	// Saved beside the model, as the Rigger's fixes are.
+	edits: domain.Hand_Edits
+	domain.hand_edits_watch(&edits, {opened = 1}, "")
+	domain.hand_edits_watch(&edits, {opened = 1}, "a")
+	domain.hand_edits_saved(&edits, "a")
+	domain.hand_edits_watch(&edits, {opened = 1}, "a")
+	testing.expect(t, !domain.hand_edits_changed(edits, "a"))
+	testing.expect(t, domain.hand_edits_changed(edits, "b"))
 }

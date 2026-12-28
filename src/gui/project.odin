@@ -343,7 +343,7 @@ project_model :: proc(reads: []string, bones: bool) -> string {
 		return ""
 	}
 	path := usecases.project_model_for(app.services, project, gui_setting(project_model_setting(project)), reads, bones)
-	return path == app.project.refused[ui.kind] ? "" : path
+	return domain.same_path(path, app.project.refused[ui.kind]) ? "" : path
 }
 
 // A model this window opened: the other tools start with it from now on.
@@ -353,7 +353,7 @@ project_model_opened :: proc(path: string, bones: bool) {
 	if project == "" || shot.path != "" || !domain.project_model_fits(model, domain.MODEL_FILES[:], false) || !usecases.project_holds(app.services, project, path) {
 		return
 	}
-	if app.project.refused[ui.kind] == path {
+	if domain.same_path(app.project.refused[ui.kind], path) {
 		app.project.refused[ui.kind] = ""
 	}
 	key, text := project_model_setting(project), domain.project_model_text(model, context.temp_allocator)
@@ -365,7 +365,7 @@ project_model_opened :: proc(path: string, bones: bool) {
 // A model this window wrote. One that could not be read may be by now.
 project_model_wrote :: proc(path: string, bones: bool) {
 	for &refused in app.project.refused {
-		if refused == path {
+		if domain.same_path(refused, path) {
 			refused = ""
 		}
 	}

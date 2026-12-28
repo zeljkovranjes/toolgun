@@ -167,23 +167,46 @@ face_open_file :: proc(side: int, path: string) {
 		s.open_error[side] = fmt.aprintf("%s is not a head this tool reads: choose a .fbx, .glb, .gltf, .vrm, .dmx, .obj or .vmdl.", filepath.base(path), allocator = ui.ctx.allocator)
 		return
 	}
-	job_drop(&s.opening[side])
-	s.paths[side] = strings.clone(path, ui.ctx.allocator)
+	if model_open_waits(face_list(side), path, s.chosen[side], side == FACE_SOURCE ? face_open_source : face_open_target) {
+		return
+	}
 	if side == FACE_TARGET {
 		s.offered = false
 	}
+	face_read(side, path)
+}
+
+@(private = "file")
+face_open_source :: proc(path: string) {
+	face_open_file(FACE_SOURCE, path)
+}
+
+@(private = "file")
+face_open_target :: proc(path: string) {
+	face_open_file(FACE_TARGET, path)
+}
+
+// again: the head shown is read once more, and keeps the markers placed.
+@(private = "file")
+face_read :: proc(side: int, path: string, again := false) {
+	s := &app.face
+	job_drop(&s.opening[side])
+	s.paths[side] = strings.clone(path, ui.ctx.allocator)
 	job := job_new(.Face_Open)
 	job.path = job_text(job, path)
+	job.again = again
 	job.engine = app.engine
 	job.face.side = side
 	s.engine_for = face_engine_path()
 	s.opening[side] = job_go(job)
 	s.open_error[side] = ""
-	// A new head has parts of its own.
-	for key in s.hidden[side] {
-		delete(key, ui.ctx.allocator)
+	if !again {
+		// A new head has parts of its own.
+		for key in s.hidden[side] {
+			delete(key, ui.ctx.allocator)
+		}
+		clear(&s.hidden[side])
 	}
-	clear(&s.hidden[side])
 	face_preview_invalidate(side)
 	windows[.Face].again = true
 }
@@ -245,7 +268,7 @@ face_poll :: proc() {
 	if engine, ok := app.engine.?; ok && engine.path != s.engine_for && s.writing == nil {
 		for side in 0 ..< 2 {
 			if s.paths[side] != "" && s.opening[side] == nil {
-				face_open_file(side, s.chosen[side] != "" ? s.chosen[side] : s.paths[side])
+				face_read(side, s.chosen[side] != "" ? s.chosen[side] : s.paths[side], again = true)
 			}
 		}
 		s.engine_for = strings.clone(engine.path, ui.ctx.allocator)
@@ -261,12 +284,15 @@ face_poll :: proc() {
 			job_drop(&s.running)
 			job_drop(&s.ran)
 			job_drop(&s.written)
+			again := job_again(job, s.opened[side])
 			job_drop(&s.opened[side])
 			s.opened[side], s.opening[side] = job, nil
 			s.chosen[side] = strings.clone(job.path, ui.ctx.allocator)
 			// Markers by hand belong to the head they were placed on.
-			s.markers[side] = {}
-			if side == FACE_SOURCE {
+			if !again {
+				s.markers[side] = {}
+			}
+			if side == FACE_SOURCE && !again {
 				clear(&s.weights)
 				s.selected = -1
 				field_set(&s.filter, "")
@@ -472,9 +498,12 @@ face_frame :: proc() {
 	face_poll()
 	face_shot_drive()
 	if !ui.dragging && len(ui.drops) > 0 {
-		// A drop opens the source first, then the target.
-		side := face_file(FACE_SOURCE) == nil && s.opening[FACE_SOURCE] == nil ? FACE_SOURCE : FACE_TARGET
+		// A drop opens the source first, then the target; two at once are both.
+		side := len(ui.drops) > 1 || face_file(FACE_SOURCE) == nil && s.opening[FACE_SOURCE] == nil ? FACE_SOURCE : FACE_TARGET
 		face_open_file(side, ui.drops[0])
+		if len(ui.drops) > 1 {
+			face_open_file(FACE_TARGET, ui.drops[1])
+		}
 		clear(&ui.drops)
 		ui.dropped = ""
 	}

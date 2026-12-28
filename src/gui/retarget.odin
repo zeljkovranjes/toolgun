@@ -280,8 +280,50 @@ retarget_open_source :: proc(path: string) {
 }
 
 retarget_open_target :: proc(path: string) {
+	if retarget_target_waits(path, retarget_open_target) {
+		return
+	}
 	app.retarget.target_index = -1
 	rig_open(.Target, path)
+}
+
+// Whether another target waits, as the mapping changed by hand would be lost.
+@(private = "file")
+retarget_target_waits :: proc(path: string, open: proc(path: string)) -> bool {
+	shown := app.retarget.rigs[.Target].shown
+	return model_open_waits(.Retarget_Target, path, shown != nil ? shown.path : "", open)
+}
+
+// One of the install's armatures as the target.
+@(private = "file")
+retarget_open_armature :: proc(path: string) {
+	s := &app.retarget
+	if retarget_target_waits(path, retarget_open_armature) {
+		return
+	}
+	for armature, i in s.targets.armatures {
+		if armature.path == path {
+			s.target_index = i
+			rig_open(.Target, path)
+			return
+		}
+	}
+}
+
+// The character the Rigger hands over: the target, for clips of its own.
+@(private = "file")
+retarget_open_character :: proc(path: string) {
+	s := &app.retarget
+	onto := &s.rigs[.Target]
+	if onto.path != path || onto.error != "" || onto.shown == nil && onto.loading == nil {
+		if retarget_target_waits(path, retarget_open_character) {
+			return
+		}
+		retarget_open_target(path)
+	}
+	s.side, s.tab, s.output_mode = .Target, .Files, .New_File
+	s.rigger_target = true
+	smartport_character(path)
 }
 
 // Reads a rig's file; show turns the preview and mapping to it.
@@ -889,13 +931,7 @@ retarget_frame :: proc() {
 			actionmesh_close()
 		}
 		smart_port.open, stock_picker.open, s.duo.on = false, false, false
-		s.side, s.tab, s.output_mode = .Target, .Files, .New_File
-		onto := &s.rigs[.Target]
-		if onto.path != s.pending_character || onto.error != "" || onto.shown == nil && onto.loading == nil {
-			retarget_open_target(s.pending_character)
-		}
-		s.rigger_target = true
-		smartport_character(s.pending_character)
+		retarget_open_character(s.pending_character)
 		s.pending_character = ""
 	}
 	output_copy_defaults()
@@ -1415,8 +1451,7 @@ target_panel :: proc() {
 				for armature, i in s.targets.armatures {
 					id := clay.ID("retarget-armature", u32(i))
 					if clicked(id) && s.target_index != i {
-						s.target_index = i
-						rig_open(.Target, armature.path)
+						retarget_open_armature(armature.path)
 					}
 					if clay.UI(id)(list_row(id, s.target_index == i)) {
 						radio(s.target_index == i)
@@ -1562,14 +1597,16 @@ output_default_name :: proc() {
 // Switch destinations without writing anything or changing the user's folder
 // and name. Reopening the same target would discard its mapping and edits.
 @(private = "file")
-output_copy_target :: proc() {
+output_copy_target :: proc(path: string) {
 	s := &app.retarget
 	onto := &s.rigs[.Target]
-	path := s.output_path
-	s.output_mode, s.side, s.rigger_target = .New_File, .Target, false
 	if onto.error != "" || onto.path == "" || onto.path != path && !app.services.files.same(onto.path, path) {
+		if retarget_target_waits(path, output_copy_target) {
+			return
+		}
 		retarget_open_target(path)
 	}
+	s.output_mode, s.side, s.rigger_target = .New_File, .Target, false
 	s.protected_target = true
 	if s.targets != nil && job_done(s.targets) {
 		for armature, i in s.targets.armatures {
@@ -1709,7 +1746,7 @@ output_panel :: proc() {
 				}
 				muted("Convert to a new name or folder in your project’s Assets. The original model stays unchanged.", SIZE_SMALL)
 				if button("retarget-output-copy", "Use as target for New VMDL", .Primary, enabled = !busy) {
-					output_copy_target()
+					output_copy_target(s.output_path)
 				}
 			case !s.output.ok:
 				if banner(.Error) {

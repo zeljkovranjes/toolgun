@@ -151,10 +151,16 @@ breakable_open_file :: proc(path: string) {
 		s.open_error = fmt.aprintf("%s is not a model this tool reads: choose a .vmdl, .fbx, .glb, .gltf, .obj or .dmx.", filepath.base(path), allocator = ui.ctx.allocator)
 		return
 	}
+	// The same model keeps its settings.
+	again := s.output_for == path
+	if !again && model_open_waits(.Breakable, path, s.output_for, breakable_open_file) {
+		return
+	}
 	job_drop(&s.opening)
 	s.path = strings.clone(path, ui.ctx.allocator)
 	job := job_new(.Breakable_Open)
 	job.path = job_text(job, path)
+	job.again = again
 	job.engine = app.engine
 	s.engine_for = breakable_engine_path()
 	s.opening = job_go(job)
@@ -471,12 +477,6 @@ breakable_main :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("breakable-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
 		breakable_banner()
-		// Asked under the banner that has Next prop, unless the list asks.
-		if !model_lists[.Breakable].open {
-			if row := model_list_waiting(.Breakable, s.path); row != nil {
-				breakable_open_file(row.path)
-			}
-		}
 		if s.open_error != "" {
 			if banner(.Error) {
 				glyph(.Error)
@@ -696,9 +696,7 @@ breakable_next :: proc(written: string) {
 	}
 	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 	if link("breakable-next", fmt.tprintf("Next prop: %s", next.name)) {
-		if row := model_list_pick(.Breakable, next); row != nil {
-			breakable_open_file(row.path)
-		}
+		breakable_open_file(next.path)
 	}
 }
 

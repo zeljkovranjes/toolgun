@@ -150,10 +150,21 @@ sway_open_file :: proc(path: string) {
 		s.error = fmt.aprintf("%s is not a model this tool reads: choose a .vmdl, .fbx, .glb, .gltf or .dmx.", filepath.base(path), allocator = ui.ctx.allocator)
 		return
 	}
+	if model_open_waits(.Sway, path, s.opened != nil ? s.opened.path : "", sway_open_file) {
+		return
+	}
+	sway_read(path)
+}
+
+// again: the model shown is read once more, and keeps the chains set by hand.
+@(private = "file")
+sway_read :: proc(path: string, again := false) {
+	s := &app.sway
 	job_drop(&s.opening)
 	s.path = strings.clone(path, ui.ctx.allocator)
 	job := job_new(.Sway_Open)
 	job.path = job_text(job, path)
+	job.again = again
 	job.engine = app.engine
 	s.engine_for = sway_engine_path()
 	s.opening = job_go(job)
@@ -214,7 +225,7 @@ sway_detect :: proc(keep: bool) {
 	fresh, height := usecases.sway_chains(session^, allocator)
 	s.height = height
 	if keep {
-		fresh = domain.sway_redetect(old[:], fresh, len(session.source.skeleton.bones))
+		fresh = domain.sway_redetect(old[:], fresh, session.source.skeleton)
 	}
 	s.chains = fresh
 	sway_pick_none()
@@ -300,11 +311,14 @@ sway_poll :: proc() {
 	// again with it: its s&box paths come from it.
 	if s.path != "" && s.opening == nil && s.writing == nil {
 		if engine, ok := app.engine.?; ok && engine.path != s.engine_for {
-			sway_open_file(s.path)
+			sway_read(s.path, again = true)
 		}
 	}
 	if s.opening != nil && job_done(s.opening) {
 		if s.opening.ok {
+			// The chains hold their bones by number.
+			again := job_again(s.opening, s.opened) && domain.same_bones(s.opening.sway.session.source.skeleton, s.opened.sway.session.source.skeleton)
+			s.opening.again = again
 			s.view_of = nil
 			job_drop(&s.opened)
 			s.opened, s.opening = s.opening, nil
@@ -312,7 +326,7 @@ sway_poll :: proc() {
 			field_set(&s.add, "")
 			job_drop(&s.written)
 			sway_play_reset()
-			sway_detect(false)
+			sway_detect(keep = again)
 			s.outdated = usecases.sway_outdated(s.opened.sway.session)
 			project_fill(&s.output, &s.filled, sway_default_output(s.path), anew = s.output_for != s.path)
 			s.output_for = s.path
