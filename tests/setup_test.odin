@@ -234,6 +234,9 @@ setup_and_project_open_use_the_selected_steam_client :: proc(t: ^testing.T) {
 	second := join(root, ".var", "app", "com.valvesoftware.Steam", "Steam")
 	for client in ([]string{first, second}) {
 		put_file(t, join(client, "steamapps", "common", "sbox", "sbox.exe"), "")
+		for name in ([]string{"engine2.dll", "tier0.dll", "SDL3.dll", "sentry.dll", "steam_api64.dll"}) {
+			put_file(t, join(client, "steamapps", "common", "sbox", "bin", "win64", name), "")
+		}
 	}
 	s := adapters.os_services()
 	s.env.config_directory = proc(allocator: runtime.Allocator) -> string {return ""}
