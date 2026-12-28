@@ -92,6 +92,11 @@ sway_open :: proc(s: Services, path: string, engine_path: string, images := fals
 			append(&bodies, shape.bone)
 		}
 	}
+	for mesh in source.physics.meshes {
+		if !swayed[mesh.bone] {
+			append(&bodies, mesh.bone)
+		}
+	}
 	session.bodies = bodies[:]
 	session.notes = notes[:]
 	session.open_seconds = time.duration_seconds(time.tick_since(start))

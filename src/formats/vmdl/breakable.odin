@@ -65,7 +65,10 @@ break_read :: proc(text: string, allocator := context.allocator) -> (result: Bre
 	pieces := make([dynamic]Break_Piece)
 	groups := make([dynamic]string)
 	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
-		items := kv3.get_array(child, "children")
+		if is_disabled(child) {
+			continue
+		}
+		items := list_nodes(child)
 		switch kv3.get_string(child, "_class") {
 		case "GameDataList":
 			for item in items {
@@ -97,7 +100,7 @@ break_read :: proc(text: string, allocator := context.allocator) -> (result: Bre
 				append(&pieces, Break_Piece{strings.clone(kv3.get_string(item, "model")), f32(kv3.get_number(item, "fadetime", 0)), kv3.get_bool(item, "clientonly")})
 			}
 		case "PhysicsShapeList":
-			result.has_shapes = true
+			result.has_shapes ||= len(items) > 0
 			for item in items {
 				if s := kv3.get_string(item, "surface_prop"); s != "" {
 					append(&surfaces, strings.clone(s))
@@ -128,7 +131,7 @@ break_read :: proc(text: string, allocator := context.allocator) -> (result: Bre
 
 @(private = "file")
 is_prop_data :: proc(node: kv3.Value) -> bool {
-	return kv3.get_string(node, "_class") == "GenericGameData" && kv3.get_string(node, "game_class") == "prop_data"
+	return !is_disabled(node) && kv3.get_string(node, "_class") == "GenericGameData" && kv3.get_string(node, "game_class") == "prop_data"
 }
 
 // text with its BreakPieceList and its prop_data written anew, each where it
@@ -166,6 +169,9 @@ splice_break :: proc(text: string, data: Prop_Data, pieces: []Break_Piece, alloc
 		return {b = strings.builder_make(context.temp_allocator), newline = newline, indent = line_indent(text, at), inline = true}
 	}
 	for item, i in list {
+		if is_disabled(item) {
+			continue
+		}
 		switch kv3.get_string(item, "_class") {
 		case "BreakPieceList":
 			if .Pieces not_in added.lists {
@@ -284,7 +290,7 @@ material_group_list :: proc(text: string, allocator := context.allocator) -> kv3
 		return nil
 	}
 	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
-		if kv3.get_string(child, "_class") == "MaterialGroupList" {
+		if kv3.get_string(child, "_class") == "MaterialGroupList" && !is_disabled(child) {
 			return child
 		}
 	}

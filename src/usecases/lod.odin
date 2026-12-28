@@ -8,6 +8,7 @@ package usecases
 
 import "core:fmt"
 import "core:math"
+import "core:mem"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
@@ -64,6 +65,8 @@ Lod_Session :: struct {
 	inches:       f32,
 	unit_meters:  f32,
 	skinned:      bool,
+	// What a VMDL collides with now.
+	bodies:       Model_Bodies,
 	triangles:    int,
 	vertices:     int,
 	// The bounds' diagonal, model units.
@@ -75,6 +78,88 @@ Lod_Session :: struct {
 	surfaces:     []string,
 	notes:        []string,
 	open_seconds: f64,
+}
+
+// What a model collides with: its own shapes and joints, its prefabs' and its
+// base model's.
+Model_Bodies :: struct {
+	shapes: int,
+	joints: int,
+	// The bones the shapes are on, each once ("" for none).
+	bones:  []string,
+}
+
+@(private)
+model_bodies :: proc(s: Services, roots: []string, text: string, allocator := context.allocator) -> (bodies: Model_Bodies, error: string) {
+	context.allocator = context.temp_allocator
+	content := Content{s, roots}
+	bones := make([dynamic]string, allocator)
+	add :: proc(bones: ^[dynamic]string, bone: string, allocator: mem.Allocator) {
+		if !slice.contains(bones[:], bone) {
+			append(bones, strings.clone(bone, allocator))
+		}
+	}
+	next := text
+	// A base model can have one too; a circle stops here.
+	for _ in 0 ..< 8 {
+		doc, read_error := vmdl.read(next, {load_prefab, &content})
+		if read_error != "" {
+			return bodies, strings.clone(read_error, allocator)
+		}
+		bodies.shapes += vmdl.physics_shape_count(doc.physics)
+		bodies.joints += len(doc.physics.joints)
+		for shape in doc.physics.shapes {
+			add(&bones, shape.bone, allocator)
+		}
+		for mesh in doc.physics.meshes {
+			add(&bones, mesh.bone, allocator)
+		}
+		base, found := load_prefab(&content, doc.base_model)
+		if !found {
+			break
+		}
+		next = base
+	}
+	bodies.bones = bones[:]
+	return
+}
+
+// Why new collision would break a model: its ragdoll, or bones that carry
+// their own shapes along. "" when it would not.
+lod_collision_problem :: proc(session: Lod_Session) -> string {
+	b := session.bodies
+	name := filepath.base(session.source.path)
+	switch {
+	case session.source.kind != .VMDL:
+		return ""
+	case b.joints > 0:
+		return fmt.aprintf("%s has joints between its physics bodies (shapes: %d, joints: %d), as a ragdoll and Sway do: new collision would take the bodies away", name, b.shapes, b.joints)
+	case session.skinned:
+		return fmt.aprintf("%s: a skinned model's collision is its ragdoll (toolgun ragdoll)", name)
+	}
+	// One root bone is the whole model. More of them, or one under it, move
+	// apart from it.
+	named := make([dynamic]string, context.temp_allocator)
+	moving := false
+	for bone in b.bones {
+		if bone == "" {
+			continue
+		}
+		append(&named, bone)
+		for sb in session.source.skeleton.bones {
+			moving ||= sb.parent >= 0 && vmdl.bone_name(sb.name, context.temp_allocator) == bone
+		}
+	}
+	if moving || len(named) > 1 {
+		return fmt.aprintf("%s has collision on bones that move (%s): new collision would stand still", name, strings.join(named[:], ", ", context.temp_allocator))
+	}
+	return ""
+}
+
+// The collision made of a model when nothing is asked for: hulls for one
+// without any, none where that would replace what it has.
+lod_default_collision :: proc(session: Lod_Session) -> domain.Collision_Mode {
+	return session.skinned || session.bodies.shapes > 0 || session.bodies.joints > 0 ? .None : .Hulls
 }
 
 // Opens a model with its meshes. images false leaves textures undecoded (the CLI).
@@ -108,6 +193,9 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 			return {}, read_error
 		}
 		session.lods = lods
+		if session.bodies, read_error = model_bodies(s, source.roots, string(data)); read_error != "" {
+			return {}, read_error
+		}
 		session.node_scale = source.model_scale > 0 ? source.model_scale : 1
 		session.inches = 1
 		session.unit_meters = domain.INCH_METERS
@@ -415,16 +503,21 @@ Lod_Write_Request :: struct {
 	to:        string,
 	dry_run:   bool,
 	no_backup: bool,
+	// The user chose the collision for this very model, knowing what it
+	// breaks (lod_collision_problem).
+	replace_bodies: bool,
 }
 
 Lod_Write_Result :: struct {
 	model_file: string,
 	files:      []Output_File,
 	notes:      []string,
-	// The model's own levels that were replaced, and whether its own
-	// PhysicsShapeList was.
+	// The levels and collision shapes that went in.
+	levels, shapes:   int,
+	// The model's own levels, collision shapes and joints that were replaced.
 	replaced_levels:  int,
-	replaced_shapes:  bool,
+	replaced_shapes:  int,
+	replaced_joints:  int,
 	written:    bool,
 	seconds:    f64,
 }
@@ -458,6 +551,7 @@ lod_write :: proc(s: Services, session: Lod_Session, result: Lod_Result, request
 	} else {
 		written, error = lod_write_vmdl(s, session, result, request, engine_path)
 	}
+	written.levels, written.shapes = len(result.levels), len(result.shapes)
 	written.seconds = time.duration_seconds(time.tick_since(start))
 	return
 }
@@ -547,7 +641,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 // model's own levels dropped, the new files added, the groups and the shape
 // list replaced.
 @(private = "file")
-splice_levels :: proc(text: string, lods: vmdl.Lod_Model, names: map[int]string, remove: []int, add: []vmdl.Lod_New_File, lod0: []string, result: Lod_Result, session: Lod_Session) -> (out: string, error: string) {
+splice_levels :: proc(text: string, lods: vmdl.Lod_Model, names: map[int]string, remove: []int, add: []vmdl.Lod_New_File, lod0: []string, result: Lod_Result, session: Lod_Session, physics_lists := vmdl.Physics_Lists{.Shapes}) -> (out: string, error: string) {
 	out = text
 	if len(result.levels) > 0 {
 		groups := make([dynamic]vmdl.Lod_Group, context.temp_allocator)
@@ -568,7 +662,7 @@ splice_levels :: proc(text: string, lods: vmdl.Lod_Model, names: map[int]string,
 	if len(result.shapes) > 0 {
 		stem := strings.to_lower(filepath.stem(session.source.path), context.temp_allocator)
 		physics := domain.collision_modeldoc(result.shapes, session.node_scale, stem, context.temp_allocator)
-		out, error = vmdl.splice_physics(out, physics, {.Shapes})
+		out, error = vmdl.splice_physics(out, physics, physics_lists)
 	}
 	return
 }
@@ -601,6 +695,44 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	lods, read_error := vmdl.lod_read(text, context.temp_allocator)
 	if read_error != "" {
 		return {}, read_error
+	}
+	// The model as it is now: another tool may have written a ragdoll into it
+	// since it was opened.
+	now := session
+	if now.bodies, read_error = model_bodies(s, source.roots, text, context.temp_allocator); read_error != "" {
+		return {}, read_error
+	}
+	physics_lists := vmdl.Physics_Lists{.Shapes}
+	if len(result.shapes) > 0 {
+		problem := lod_collision_problem(now)
+		if problem != "" && !request.replace_bodies {
+			return {}, problem
+		}
+		if into && problem != "" {
+			// The joints and masses of bodies that are gone go with them.
+			own, own_error := vmdl.own_physics_lists(text)
+			if own_error != "" {
+				return {}, own_error
+			}
+			physics_lists += own & {.Joints, .Markups}
+		}
+		// What stays without those lists: a list can hold a prefab too, which
+		// goes with it.
+		left := now.bodies
+		if into && now.bodies.shapes + now.bodies.joints > 0 {
+			rest, rest_error := vmdl.splice_physics(text, {}, physics_lists, context.temp_allocator)
+			if rest_error != "" {
+				return {}, rest_error
+			}
+			if left, read_error = model_bodies(s, source.roots, rest, context.temp_allocator); read_error != "" {
+				return {}, read_error
+			}
+			written.replaced_shapes = now.bodies.shapes - left.shapes
+			written.replaced_joints = now.bodies.joints - left.joints
+		}
+		if left.shapes > 0 {
+			append(&notes, "the model's prefabs bring collision of their own: ModelDoc then lists both; remove the prefab's list in ModelDoc if it is not wanted")
+		}
 	}
 	if len(result.levels) > 0 && len(source.mesh_origins) == 0 {
 		return {}, "no render mesh files to list in the levels of detail"
@@ -697,11 +829,8 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 			}
 		}
 	}
-	if len(result.shapes) > 0 && lods.has_shape_list {
-		written.replaced_shapes = true
-		if !into {
-			return {}, fmt.aprintf("%s has its own PhysicsShapeList, which a model pulling it in would list twice: write into it instead (it is backed up first)", filepath.base(path))
-		}
+	if len(result.shapes) > 0 && lods.has_shape_list && !into {
+		return {}, fmt.aprintf("%s has its own PhysicsShapeList, which a model pulling it in would list twice: write into it instead (it is backed up first)", filepath.base(path))
 	}
 
 	// Each level's files: one DMX per RenderMeshFile, in a folder beside the model.
@@ -772,7 +901,7 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	written.notes = notes[:]
 	variant := ""
 	if into {
-		spliced, splice_error := splice_levels(text, lods, names, remove[:], add[:], lod0[:], result, session)
+		spliced, splice_error := splice_levels(text, lods, names, remove[:], add[:], lod0[:], result, session, physics_lists)
 		if splice_error != "" {
 			return written, splice_error
 		}

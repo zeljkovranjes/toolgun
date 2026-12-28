@@ -84,6 +84,8 @@ Publish_State :: struct {
 	// The model the name and address were filled in for.
 	filled_for:   string,
 	engine_for:   string,
+	// The last project taken in (project_follow).
+	seen:         int,
 	// The last login (kept when the window closes while logged in), a login
 	// under way, and a look at whether Steam runs.
 	account:      ^Job,
@@ -585,7 +587,9 @@ publish_poll :: proc() {
 				field_set(&s.note, "")
 				job_drop(&s.sent)
 			}
+			project_model_opened(s.path, bones = !s.opened.publish.viewable || len(s.opened.publish.source.skeleton.bones) > 0)
 		} else {
+			project_model_failed(s.path)
 			s.error = publish_text(s.opening.error)
 			if s.opened != nil {
 				s.path = publish_text(s.opened.path)
@@ -623,7 +627,24 @@ publish_poll :: proc() {
 		// The address now holds this model.
 		s.lookup_key = ""
 	}
+	publish_follow()
 	publish_lookup_poll()
+}
+
+// Another project was opened in Toolgun: an empty window starts with the
+// model last worked on there.
+@(private = "file")
+publish_follow :: proc() {
+	s := &app.publish
+	if publish_busy() || !project_model_ready() {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed || s.opened != nil {
+		return
+	}
+	if model := project_model({".vmdl"}, bones = false); model != "" {
+		publish_open_file(model)
+	}
 }
 
 // Looks up what the address holds once the team and the ident settle.

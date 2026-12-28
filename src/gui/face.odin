@@ -36,6 +36,10 @@ FACE_TARGET :: 1
 Face_State :: struct {
 	started:    bool,
 	paths:      [2]string,
+	// What was chosen for each: a model, of which paths has the mesh file.
+	chosen:     [2]string,
+	// The target is the project's last model, which nobody asked for here.
+	offered:    bool,
 	opening:    [2]^Job,
 	opened:     [2]^Job,
 	open_error: [2]string,
@@ -65,6 +69,10 @@ Face_State :: struct {
 	dragging:    bool,
 	output:     Field,
 	output_for: string,
+	// The output as Toolgun filled it in, and the last project taken in
+	// (project_follow).
+	filled:     string,
+	seen:       int,
 	writing:    ^Job,
 	written:    ^Job,
 	camera:     Camera,
@@ -156,6 +164,9 @@ face_open_file :: proc(side: int, path: string) {
 	}
 	job_drop(&s.opening[side])
 	s.paths[side] = strings.clone(path, ui.ctx.allocator)
+	if side == FACE_TARGET {
+		s.offered = false
+	}
 	job := job_new(.Face_Open)
 	job.path = job_text(job, path)
 	job.engine = app.engine
@@ -194,7 +205,11 @@ face_job_run :: proc(job: ^Job, s: usecases.Services) {
 	engine := job.engine.? or_else {}
 	#partial switch job.kind {
 	case .Face_Open:
-		f.file, job.error = usecases.face_open(s, job.path, engine.path)
+		if f.side == FACE_TARGET {
+			f.file, job.error = usecases.face_open_target(s, job.path, engine.path)
+		} else {
+			f.file, job.error = usecases.face_open(s, job.path, engine.path)
+		}
 	case .Face_Run:
 		f.result, job.error = usecases.face_run(&job.reads[0].face.file, &job.reads[1].face.file, f.options)
 	case .Face_Write:
@@ -225,7 +240,7 @@ face_poll :: proc() {
 	if engine, ok := app.engine.?; ok && engine.path != s.engine_for && s.writing == nil {
 		for side in 0 ..< 2 {
 			if s.paths[side] != "" && s.opening[side] == nil {
-				face_open_file(side, s.paths[side])
+				face_open_file(side, s.chosen[side] != "" ? s.chosen[side] : s.paths[side])
 			}
 		}
 		s.engine_for = strings.clone(engine.path, ui.ctx.allocator)
@@ -243,6 +258,7 @@ face_poll :: proc() {
 			job_drop(&s.written)
 			job_drop(&s.opened[side])
 			s.opened[side], s.opening[side] = job, nil
+			s.chosen[side] = strings.clone(job.path, ui.ctx.allocator)
 			// Markers by hand belong to the head they were placed on.
 			s.markers[side] = {}
 			if side == FACE_SOURCE {
@@ -250,16 +266,26 @@ face_poll :: proc() {
 				s.selected = -1
 				field_set(&s.filter, "")
 			}
-			if side == FACE_TARGET && s.output_for != s.paths[side] {
-				s.output_for = strings.clone(s.paths[side], ui.ctx.allocator)
-				field_set(&s.output, face_default_output(s.paths[side]))
+			// The head with the shapes is only copied from: it is the target
+			// that is worked on.
+			if side == FACE_TARGET {
+				// The model's mesh file, when a model was chosen.
+				s.paths[side] = strings.clone(job.face.file.path, ui.ctx.allocator)
+				project_fill(&s.output, &s.filled, face_default_output(s.paths[side]), anew = s.output_for != s.paths[side])
+				s.output_for = s.paths[side]
+				project_model_opened(job.path, bones = len(job.face.file.source.skeleton.bones) > 0)
 			}
 			s.stale = true
 			face_preview_reset()
 		} else {
-			s.open_error[side] = strings.clone(job.error, ui.ctx.allocator)
+			project_model_failed(s.paths[side])
+			if side == FACE_TARGET && s.offered {
+				s.paths[side] = ""
+			} else {
+				s.open_error[side] = strings.clone(job.error, ui.ctx.allocator)
+			}
 			if s.opened[side] != nil {
-				s.paths[side] = strings.clone(s.opened[side].path, ui.ctx.allocator)
+				s.paths[side] = strings.clone(side == FACE_TARGET ? face_file(side).path : s.opened[side].path, ui.ctx.allocator)
 			}
 			job_drop(&s.opening[side])
 		}
@@ -278,18 +304,43 @@ face_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if s.written.ok {
+			project_model_wrote(s.written.face.written.vmdl, bones = len(face_file(FACE_TARGET).source.skeleton.bones) > 0)
+		}
 	}
+	face_follow()
 	// Fitted again once a head or a marker changed and the last finished.
 	if s.stale && s.running == nil && s.opening[0] == nil && s.opening[1] == nil && face_file(FACE_SOURCE) != nil && face_file(FACE_TARGET) != nil {
 		face_run_start()
 	}
 }
 
-// A new model's default path: beside the target, named after it.
+// A new model's default path, named after the target.
 @(private = "file")
 face_default_output :: proc(path: string) -> string {
-	stem := strings.to_lower(filepath.stem(path), context.temp_allocator)
-	return fmt.aprintf("%s/%s_face.vmdl", filepath.dir(path), stem, allocator = ui.ctx.allocator)
+	return project_output(path, fmt.tprintf("%s_face", strings.to_lower(filepath.stem(path), context.temp_allocator)), ".vmdl")
+}
+
+// The targets a model can be written of: of an s&box model its mesh file.
+@(private = "file")
+FACE_TARGETS := [?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".obj", ".dmx"}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+face_follow :: proc() {
+	s := &app.face
+	if face_busy() || !project_model_ready() {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	if face_file(FACE_TARGET) != nil {
+		project_fill(&s.output, &s.filled, face_default_output(s.paths[FACE_TARGET]))
+	} else if model := project_model(FACE_TARGETS[:], bones = false); model != "" {
+		face_open_file(FACE_TARGET, model)
+		s.offered = true
+	}
 }
 
 @(private = "file")
@@ -345,9 +396,6 @@ face_blocked :: proc() -> string {
 	case face_result() == nil:
 		return "The heads could not be fitted: see the message above the heads."
 	}
-	if target := face_file(FACE_TARGET); target.source.kind == .VMDL {
-		return "The target is an s&box model: open its mesh file (.fbx, .dmx, .glb) instead."
-	}
 	out := strings.trim_space(field_text(&s.output))
 	if out == "" {
 		return "Name the new .vmdl."
@@ -374,7 +422,7 @@ face_write_start :: proc() {
 @(private = "file")
 face_command :: proc() -> string {
 	s := &app.face
-	return presenters.face_command({source = s.paths[FACE_SOURCE], target = s.paths[FACE_TARGET], to = strings.trim_space(field_text(&s.output)), markers = face_markers_path()})
+	return presenters.face_command({source = s.paths[FACE_SOURCE], target = s.chosen[FACE_TARGET], to = strings.trim_space(field_text(&s.output)), markers = face_markers_path()})
 }
 
 // Places a marker by hand and fits the heads again.
@@ -947,7 +995,7 @@ face_head_panel :: proc(side: int) {
 	source := side == FACE_SOURCE
 	if column(SPACE_2) {
 		if s.paths[side] == "" {
-			muted(source ? "Ctrl+O · A head with blend shapes, morphs or expressions. FBX, glTF, GLB, VRM, DMX or VMDL." : "Ctrl+Shift+O · The mesh to receive the shapes. FBX, glTF, GLB, VRM, DMX or OBJ.", SIZE_SMALL)
+			muted(source ? "Ctrl+O · A head with blend shapes, morphs or expressions. FBX, glTF, GLB, VRM, DMX or VMDL." : "Ctrl+Shift+O · The mesh to receive the shapes. FBX, glTF, GLB, VRM, DMX, OBJ, or a VMDL made of one of them.", SIZE_SMALL)
 			return
 		}
 		path_line(source ? "face-path-source" : "face-path-target", s.paths[side], t.text)

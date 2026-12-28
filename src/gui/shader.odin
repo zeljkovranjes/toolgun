@@ -38,6 +38,10 @@ Shader_State :: struct {
 	started:   bool,
 	path:      Field,
 	project:   Field,
+	// The project as Toolgun filled it in, and the last one taken in
+	// (project_follow).
+	filled:    string,
+	seen:      int,
 	name:      Field,
 	output:    Field,
 	mode:      int,
@@ -203,6 +207,18 @@ shader_values :: proc(v: ^Shader_Value) -> (values: [sq.Tier]int, ok: bool) {
 	return values, true
 }
 
+// The project of a shader is the one its file is in, else the one open in
+// Toolgun.
+@(private = "file")
+shader_project_fill :: proc() {
+	s := &app.shader
+	project := ""
+	if path := strings.trim_space(field_text(&s.path)); path != "" {
+		project = usecases.project_above(app.services, app.services.files.absolute_path(path, context.temp_allocator))
+	}
+	project_fill(&s.project, &s.filled, project != "" ? project : project_directory())
+}
+
 shader_read :: proc() {
 	s := &app.shader
 	job_drop(&s.reading)
@@ -212,6 +228,7 @@ shader_read :: proc() {
 	if path == "" {
 		return
 	}
+	shader_project_fill()
 	job := job_new(.Shader_Read)
 	r := shader_request()
 	r.write, r.bench, r.materials, r.sets = false, false, false, nil
@@ -333,6 +350,12 @@ shader_poll :: proc() {
 			s.wrote_ok = true
 		}
 	}
+	// Another project was opened in Toolgun.
+	if !shader_busy() {
+		if _, changed := project_follow(&s.seen); changed {
+			shader_project_fill()
+		}
+	}
 }
 
 // The window's fields from a result: the plan's values and settings.
@@ -357,9 +380,6 @@ shader_take :: proc(q: ^usecases.Shader_Quality) {
 		field_set(&s.output, q.plan.output)
 		s.mode = int(q.plan.mode)
 		s.follow = int(q.plan.follow)
-	}
-	if strings.trim_space(field_text(&s.project)) == "" && q.project != "" {
-		field_set(&s.project, q.project)
 	}
 	shader_textures_free()
 	s.shown = 0

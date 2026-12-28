@@ -1,6 +1,7 @@
 package main
 
 import "base:runtime"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 
@@ -97,6 +98,7 @@ app_busy :: proc() -> bool {
 		app.projects.recent_job,
 		app.project.loading,
 		app.project.opening,
+		app.project.moving,
 		app.new.creating,
 		app.self_update.check,
 		app.self_update.download,
@@ -147,7 +149,9 @@ app_poll :: proc() {
 	hook_poll()
 	setup_poll()
 	toolgun_update_poll()
-	motion_look()
+	if presenters.MOTIONBRICKS {
+		motion_look()
+	}
 }
 
 app_frame :: proc() {
@@ -509,12 +513,159 @@ dialog_request :: proc(purpose: Dialog) -> ^Dialog_Request {
 	return request
 }
 
+// How long a picker may take to show. A window asks for no second one before.
+@(private = "file")
+DIALOG_WAIT_MS :: 5000
+
+// Whether a window may open a picker: a double-click, or another click while
+// the desktop is slow to show the first one, opens no second.
+@(private = "file")
+dialog_free :: proc() -> bool {
+	now := sdl.GetTicks()
+	if ui.picking != 0 && now - ui.picking < DIALOG_WAIT_MS {
+		return false
+	}
+	ui.picking = max(now, 1)
+	return true
+}
+
 dialog_open_folder :: proc(purpose: Dialog, start := "") {
-	location := start != "" ? strings.clone_to_cstring(start, context.temp_allocator) : nil
-	sdl.ShowOpenFolderDialog(dialog_done, dialog_request(purpose), ui.window, location, false)
+	if dialog_free() {
+		sdl.ShowOpenFolderDialog(dialog_done, dialog_request(purpose), ui.window, dialog_location(purpose, start), false)
+	}
+}
+
+// The folder a picker starts in. With a project open that is the current
+// path's, or the nearest above it that exists, else the project's Assets.
+@(private = "file")
+dialog_location :: proc(purpose: Dialog, start: string) -> cstring {
+	project := project_directory()
+	if project == "" {
+		return start != "" ? strings.clone_to_cstring(start, context.temp_allocator) : nil
+	}
+	at, in_assets := start, true
+	if start == "" {
+		at, in_assets = dialog_current(purpose)
+	}
+	assets := strings.concatenate({project, "/Assets"}, context.temp_allocator)
+	switch {
+	case at == "" && !in_assets:
+		return nil
+	case at == "":
+		at = assets
+	case !filepath.is_abs(at):
+		at = strings.concatenate({assets, "/", at}, context.temp_allocator)
+	}
+	for app.services.files.kind(at) != .Directory {
+		parent := filepath.dir(at)
+		if parent == at || parent == "." {
+			return nil
+		}
+		at = parent
+	}
+	// The slash says it is the folder to be in, not one to choose.
+	return strings.clone_to_cstring(strings.concatenate({strings.trim_right(at, "/\\"), "/"}, context.temp_allocator), context.temp_allocator)
+}
+
+// The path a picker would replace, and whether it falls back on the project's
+// Assets: a picker for a model or an output does.
+@(private = "file")
+dialog_current :: proc(purpose: Dialog) -> (path: string, in_assets: bool) {
+	text :: proc(f: ^Field) -> string {
+		return strings.trim_space(field_text(f))
+	}
+	in_assets = true
+	#partial switch purpose {
+	case .Retarget_Source, .Retarget_Batch:
+		path = app.retarget.rigs[.Source].path
+	case .Retarget_Target:
+		// The install's own armature is not where the user's models are.
+		path = app.retarget.target_index < 0 ? app.retarget.rigs[.Target].path : ""
+	case .Retarget_Output:
+		path = app.retarget.output_path
+	case .Retarget_Output_Folder:
+		path = text(&app.retarget.output_folder)
+	case .Retarget_Duo_File:
+		path = app.retarget.duo.asking != nil ? text(app.retarget.duo.asking) : ""
+	case .Smartport_Source:
+		path = text(&smart_port.fields[.Source])
+	case .Smartport_Graph:
+		path = text(&smart_port.fields[.Graph])
+	case .Smartport_Target:
+		path = text(&smart_port.fields[.Target])
+	case .Smartport_Folder:
+		path = text(&smart_port.fields[.Folder])
+	case .Actionmesh_Asset:
+		path = text(&actionmesh_panel.asset)
+	case .Rigger_File:
+		path = app.rigger.path
+	case .Arm_Target_Model:
+		path = app.arm.custom[.Custom_Model]
+	case .Arm_Target_Hands:
+		path = app.arm.custom[.Custom_Hands]
+	case .Arm_Output:
+		path = app.arm.existing
+	case .Weapon_File:
+		path = app.weapon.path
+	case .Ragdoll_Model:
+		path = app.ragdoll.path
+	case .Ragdoll_Output:
+		path = text(&app.ragdoll.output)
+	case .Sway_Model:
+		path = app.sway.path
+	case .Sway_Output:
+		path = text(&app.sway.output)
+	case .Lod_Model:
+		path = app.lod.path
+	case .Lod_Output:
+		path = text(&app.lod.output)
+	case .Breakable_Model:
+		path = app.breakable.path
+	case .Breakable_Output:
+		path = text(&app.breakable.output)
+	case .Converter_File:
+		path = app.converter.path
+	case .Converter_Model:
+		path = app.converter.model != "" ? app.converter.model : app.converter.path
+	case .Converter_Output:
+		path = text(&app.converter.output)
+	case .Unity_Output:
+		path = text(&app.unity.output)
+	case .Unreal_Output:
+		path = text(&app.unreal.output)
+	case .Godot_Output:
+		path = text(&app.godot.output)
+	case .Asset_Check_Project:
+		path = text(&app.asset_check.project)
+	case .Asset_Check_Model:
+		path = text(&app.asset_check.model)
+	case .Asset_Check_Contract:
+		path = text(&app.asset_check.contract)
+	case .Shader_File:
+		path = text(&app.shader.path)
+	case .Face_Source:
+		path = app.face.paths[FACE_SOURCE]
+	case .Face_Target:
+		path = app.face.paths[FACE_TARGET]
+	case .Face_Output:
+		path = text(&app.face.output)
+	case .Publish_Model:
+		path = app.publish.path
+	case .Arm_Sources, .Arm_Weapon, .Mocap_Target, .Weapon_Attachment, .Weapon_Attach_Lens, .Motion_Clip, .Motion_Model, .Motion_Prop, .Material_Output, .Rigger_Gmod_Folder, .Hold_Animation, .Hold_Model, .Send_Animation:
+	case .Mocap_Input:
+		return text(&mocap_panel.input), false
+	case .Rigger_Gmod_Source, .Rigger_Gmod_Output:
+		return app.rigger.gmod_source, false
+	case:
+		return "", false
+	}
+	return
 }
 
 dialog_open_file :: proc(purpose: Dialog, many := false) {
+	if !dialog_free() {
+		return
+	}
 	@(static) project := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
 	@(static) json := [1]sdl.DialogFileFilter{{name = "JSON", pattern = "json"}}
 	// The formats the retargeter reads, sources and custom targets alike.
@@ -636,7 +787,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	case:
 		filters = project[:]
 	}
-	sdl.ShowOpenFileDialog(dialog_done, dialog_request(purpose), ui.window, raw_data(filters), i32(len(filters)), nil, many)
+	sdl.ShowOpenFileDialog(dialog_done, dialog_request(purpose), ui.window, raw_data(filters), i32(len(filters)), dialog_location(purpose, ""), many)
 }
 
 // The Toyxyz Blender Retargeter's bone mapping files.
@@ -648,6 +799,9 @@ vmdl_filter := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
 
 // Asks where to write a new file.
 dialog_save_file :: proc(purpose: Dialog) {
+	if !dialog_free() {
+		return
+	}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Retarget_Toyxyz_Export:
@@ -662,7 +816,7 @@ dialog_save_file :: proc(purpose: Dialog) {
 		@(static) override := [1]sdl.DialogFileFilter{{name = "Garry's Mod override", pattern = "gma"}}
 		filters = override[:]
 	}
-	sdl.ShowSaveFileDialog(dialog_done, dialog_request(purpose), ui.window, raw_data(filters), i32(len(filters)), nil)
+	sdl.ShowSaveFileDialog(dialog_done, dialog_request(purpose), ui.window, raw_data(filters), i32(len(filters)), dialog_location(purpose, ""))
 }
 
 @(private = "file")
@@ -670,12 +824,9 @@ dialog_done :: proc "c" (user_data: rawptr, files: [^]cstring, filter: i32) {
 	context = runtime.default_context()
 	context.allocator = runtime.heap_allocator()
 	request := (^Dialog_Request)(user_data)
-	if files == nil || files[0] == nil {
-		free(request)
-		return
-	}
+	// Cancelled without a name. Zenity's comes as one empty name.
 	count := 0
-	for files[count] != nil {
+	for files != nil && files[count] != nil && files[count] != "" {
 		count += 1
 	}
 	request.paths = make([]string, count)
@@ -697,7 +848,10 @@ dialog_collect :: proc() {
 	for answer in answers {
 		w := &windows[answer.owner]
 		if w.id == answer.id {
-			dialog_deliver(w, answer)
+			w.picking = 0
+			if len(answer.paths) > 0 {
+				dialog_deliver(w, answer)
+			}
 		}
 		for p in answer.paths {
 			delete(p, runtime.heap_allocator())

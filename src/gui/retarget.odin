@@ -87,6 +87,10 @@ Retarget_State :: struct {
 	targets:      ^Job,
 	// The install's armature chosen as target; -1 for a custom rig.
 	target_index: int,
+	// The target is the one Toolgun starts with, not the user's choice.
+	target_default: bool,
+	// The last project taken in (project_follow).
+	seen:         int,
 	output_mode:  Retarget_Output,
 	clip_pages:   [Clip_List]int,
 	output_folder: Field,
@@ -285,6 +289,7 @@ rig_open :: proc(side: Retarget_Side, path: string, show := true) {
 	if side == .Target {
 		app.retarget.rigger_target = false
 		app.retarget.protected_target = false
+		app.retarget.target_default = false
 	}
 	rig := &app.retarget.rigs[side]
 	job_drop(&rig.loading)
@@ -326,6 +331,7 @@ retarget_dialog_answer :: proc(purpose: Dialog, path: string) {
 	case .Retarget_Output_Folder:
 		field_set(&s.output_folder, path)
 		s.folder_edited = true
+		output_default_name()
 	case .Retarget_Graph_Preset:
 		if s.model_export.browsing && model_export_ready() {
 			s.model_export.browsing = false
@@ -491,22 +497,38 @@ retarget_poll :: proc() {
 		if rig.loading != nil && job_done(rig.loading) {
 			job := rig.loading
 			rig.loading = nil
+			// The source gives its clips: it is the target that is worked on.
+			onto := &rig == &s.rigs[.Target]
 			if !job.ok {
+				if onto {
+					project_model_failed(rig.path)
+					if s.target_default && s.target_index < 0 {
+						// Nobody chose it: another one is offered in its place.
+						rig.path = ""
+						job_drop(&job)
+						continue
+					}
+				}
 				rig.error = strings.clone(job.error, ui.ctx.allocator)
 				job_drop(&job)
 				continue
 			}
 			rig_show(&rig, job)
+			if onto && len(job.source.meshes) > 0 {
+				project_model_opened(rig.path, bones = true)
+			}
 		}
 		if rig.clip_job != nil && job_done(rig.clip_job) && !rig.clip_job.ok && rig.error == "" {
 			rig.error = strings.clone(rig.clip_job.error, ui.ctx.allocator)
 		}
 	}
-	// The first armature of the install is the target until one is chosen,
-	// and what the preview shows until a source is opened.
-	if s.targets != nil && job_done(s.targets) && s.target_index < 0 && s.rigs[.Target].path == "" && len(s.targets.armatures) > 0 {
+	// The model last worked on in the project is the target until one is
+	// chosen, else the first armature of the install; and it is what the
+	// preview shows until a source is opened.
+	if s.targets != nil && job_done(s.targets) && s.target_index < 0 && s.rigs[.Target].path == "" && s.pending_character == "" && !retarget_start_target() && len(s.targets.armatures) > 0 {
 		s.target_index = 0
 		rig_open(.Target, s.targets.armatures[0].path, show = s.rigs[.Source].path == "")
+		s.target_default = true
 	}
 	if s.saving != nil && job_done(s.saving) {
 		s.save_failed = !s.saving.ok
@@ -524,6 +546,10 @@ retarget_poll :: proc() {
 		if s.writing.ok && s.writing.folder == s.output_path {
 			job_drop(&s.output)
 		}
+		if s.writing.ok {
+			project_model_wrote(s.writing.written.vmdl, bones = true)
+			output_default_name()
+		}
 	}
 	// A startup --output needs the same install check and content roots as
 	// a selection made in the file picker after discovery.
@@ -534,7 +560,45 @@ retarget_poll :: proc() {
 		retarget_job_engine(job)
 		s.output = job_go(job)
 	}
+	retarget_follow()
 	preview_update()
+}
+
+// Opens the model last worked on in the project as the target.
+@(private = "file")
+retarget_start_target :: proc() -> bool {
+	s := &app.retarget
+	model := project_model(domain.MODEL_FILES[:], bones = true)
+	if model == "" {
+		return false
+	}
+	s.target_index = -1
+	rig_open(.Target, model, show = s.rigs[.Source].path == "")
+	s.target_default = true
+	return true
+}
+
+// Another project was opened in Toolgun. A target nobody chose makes way for
+// the project's model while nothing was opened to put on it.
+@(private = "file")
+retarget_follow :: proc() {
+	s := &app.retarget
+	if retarget_busy() || !project_model_ready() || s.pending_character != "" {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	output_default_name()
+	mocap_follow()
+	actionmesh_follow()
+	onto := &s.rigs[.Target]
+	if onto.path == "" || s.target_default && !onto.edited && s.rigs[.Source].path == "" {
+		if !retarget_start_target() && s.target_index < 0 {
+			// It has none: the install's armature is the target again.
+			onto.path = ""
+		}
+	}
 }
 
 // Retargets the previewed clip onto the target whenever the clip, a rig, its
@@ -1453,9 +1517,22 @@ output_copy_defaults :: proc() {
 	if !s.folder_edited {
 		field_set(&s.output_folder, path != "" ? "models/animations" : "animations/retargeted")
 	}
-	if !s.name_edited {
-		field_set(&s.output_name, path != "" ? fmt.tprintf("%s_animated", filepath.stem(path)) : "retargeted_animations")
+	output_default_name()
+}
+
+// The new model's name until the user gives one: in a project, one no model
+// in the folder has.
+@(private = "file")
+output_default_name :: proc() {
+	s := &app.retarget
+	if s.name_edited || s.extras.shot_out != "" {
+		return
 	}
+	name := s.copy_for != "" ? fmt.tprintf("%s_animated", filepath.stem(s.copy_for)) : "retargeted_animations"
+	if folder := project_folder(strings.trim_space(field_text(&s.output_folder))); project_directory() != "" {
+		name = usecases.project_free_name(app.services, folder, name, ".vmdl", context.temp_allocator)
+	}
+	field_set(&s.output_name, name)
 }
 
 // Switch destinations without writing anything or changing the user's folder
@@ -1505,7 +1582,7 @@ output_panel :: proc() {
 				label("Target to copy", t.text, SIZE_SMALL, .Semibold, .None)
 				path_line("retarget-copy-target", onto.path, t.text)
 				muted("Convert makes a new copy with the selected clips. Choose a folder in your project's Assets and a new model name.", SIZE_SMALL)
-				if app.project.shown != nil {
+				if project_directory() != "" {
 					muted("Relative folders start in the open project's Assets.", SIZE_SMALL)
 				}
 			}
@@ -1516,6 +1593,7 @@ output_panel :: proc() {
 			}
 			if field("retarget-output-folder", &s.output_folder, "animations/retargeted", path = true) {
 				s.folder_edited = true
+				output_default_name()
 			}
 			label("Model name", t.text_muted, SIZE_SMALL, wrap = .None)
 			if field("retarget-output-name", &s.output_name, "retargeted_animations") {
@@ -1862,10 +1940,8 @@ output_vmdl_path :: proc() -> (path, problem: string) {
 		return "", "Give the model a name."
 	}
 	file := strings.has_suffix(strings.to_lower(name, context.temp_allocator), ".vmdl") ? name : fmt_tprint(name, ".vmdl")
-	if filepath.is_abs(folder) {
-		path, _ = filepath.join({folder, file}, context.temp_allocator)
-	} else if app.project.shown != nil {
-		path, _ = filepath.join({app.project.shown.project.project.directory, "Assets", folder, file}, context.temp_allocator)
+	if filepath.is_abs(folder) || project_directory() != "" {
+		path, _ = filepath.join({project_folder(folder), file}, context.temp_allocator)
 	} else if s.copy_for == "" {
 		return "", "Open a project, or give an absolute folder."
 	}

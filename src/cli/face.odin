@@ -124,7 +124,7 @@ face_transfer_command :: proc(s: usecases.Services, args: []string) -> int {
 	if source_error != "" {
 		return failure(source_error)
 	}
-	target, target_error := usecases.face_open(s, parsed.positional[1], engine_path)
+	target, target_error := usecases.face_open_target(s, parsed.positional[1], engine_path)
 	if target_error != "" {
 		return failure(target_error)
 	}

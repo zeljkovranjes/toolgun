@@ -22,6 +22,8 @@ Smart_Port :: struct {
 	mode:   int,
 	fields: [Smartport_Field]Field,
 	job:    ^Job,
+	// Whether the port's outcome was taken note of.
+	noted:  bool,
 	// Output edits revalidate the destination without reopening either model.
 	refresh:    bool,
 	model_key:  string,
@@ -98,9 +100,10 @@ smartport_start :: proc() {
 	}
 	if field_text(&p.fields[.Target]) == "" {
 		target := app.retarget.rigs[.Target].path
-		if app.retarget.target_index < 0 && target != "" {
-			field_set(&p.fields[.Target], target)
+		if app.retarget.target_index >= 0 || target == "" {
+			target = project_model(domain.MODEL_FILES[:], bones = true)
 		}
+		field_set(&p.fields[.Target], target)
 	}
 	if field_text(&p.fields[.Folder]) == "" {
 		field_set(&p.fields[.Folder], "models/smart_port")
@@ -159,8 +162,8 @@ smartport_request :: proc() -> usecases.Smartport_Request {
 	engine := app.engine.? or_else {}
 	target := strings.trim_space(field_text(&p.fields[.Target]))
 	folder := strings.trim_space(field_text(&p.fields[.Folder]))
-	if !strings.equal_fold(filepath.ext(target), ".vmdl") && app.project.shown != nil && folder != "" && !filepath.is_abs(folder) {
-		folder, _ = filepath.join({app.project.shown.project.project.directory, "Assets", folder}, context.temp_allocator)
+	if !strings.equal_fold(filepath.ext(target), ".vmdl") && folder != "" {
+		folder = project_folder(folder)
 	}
 	return {
 		source = strings.trim_space(field_text(&p.fields[.Source])),
@@ -220,7 +223,7 @@ smartport_go :: proc() {
 		dedupe = r.dedupe,
 		proportions = r.proportions,
 	}
-	p.job = job_go(job)
+	p.job, p.noted = job_go(job), false
 }
 
 // What the window shows of Smart Port, drawn over the retargeter.
@@ -231,6 +234,12 @@ smartport_frame :: proc() {
 	}
 	t := ui.theme
 	running := smartport_busy()
+	if job_done(p.job) && !p.noted {
+		p.noted = true
+		if p.job.ok {
+			project_model_wrote(p.job.smartport_result.model_file, bones = true)
+		}
+	}
 	if clay.UI(clay.ID("smart-port-overlay"))({
 		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Right}},
 		floating = {attachTo = .Root, zIndex = 50},

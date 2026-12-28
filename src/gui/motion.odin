@@ -313,22 +313,14 @@ motion_busy :: proc() -> bool {
 // The project the window works in: once connected, that of the editor, though
 // another may be shown in Toolgun by now.
 motion_project :: proc() -> string {
-	return app.motion.project != "" ? app.motion.project : motion_project_shown()
-}
-
-@(private = "file")
-motion_project_shown :: proc() -> string {
-	if shown := app.project.shown; shown != nil {
-		return shown.project.project.directory
-	}
-	return ""
+	return app.motion.project != "" ? app.motion.project : project_directory()
 }
 
 // Another project is shown in Toolgun: the window goes on with that one.
 @(private = "file")
 motion_project_follow :: proc() {
 	s := &app.motion
-	shown := motion_project_shown()
+	shown := project_directory()
 	if s.connection != .Connected || shown == "" || shown == s.project || motion_unsettled() {
 		return
 	}
@@ -384,7 +376,7 @@ motion_kept_load :: proc() {
 motion_connect :: proc() {
 	s := &app.motion
 	s.tried = sdl.GetTicks()
-	project := motion_project_shown()
+	project := project_directory()
 	engine, chosen := app.engine.?
 	// What was missing before an attempt is no reason once there is one.
 	ready := chosen && project != ""
@@ -2075,6 +2067,7 @@ motion_model_use :: proc(path: string) {
 		return
 	}
 	motion_model_ready(model)
+	project_model_opened(path, bones = true)
 	known := gui_setting(motion_setting(MODELS_SETTING))
 	listed := false
 	for one in strings.split(known, ";", context.temp_allocator) {

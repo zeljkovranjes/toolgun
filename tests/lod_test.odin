@@ -421,7 +421,7 @@ lod_model_round_trips_through_its_vmdl :: proc(t: ^testing.T) {
 		return
 	}
 	testing.expect_value(t, into.replaced_levels, len(result.levels))
-	testing.expect(t, into.replaced_shapes)
+	testing.expect_value(t, into.replaced_shapes, len(result.shapes))
 	after, _ := vmdl.lod_read(read_text(model_path))
 	testing.expect_value(t, len(after.groups), len(rebuilt.levels) + 1)
 	testing.expect_value(t, len(after.files), len(rebuilt.levels) + 1)

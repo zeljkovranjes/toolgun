@@ -50,8 +50,11 @@ Lod_State :: struct {
 	levels:          Field,
 	max_error:       Field,
 	pixel_error:     Field,
+	// The collision made, and whether the user chose it for the model shown.
 	collision:       domain.Collision_Mode,
 	collision_given: bool,
+	// The model shown is being read again, for another install.
+	reading_again:   bool,
 	hulls:           Field,
 	hull_vertices:   Field,
 	surface:         Field,
@@ -73,6 +76,10 @@ Lod_State :: struct {
 	// The model the output choice was made for: read again (another
 	// install), it keeps the user's choice.
 	output_for:      string,
+	// The output as Toolgun filled it in, and the last project taken in
+	// (project_follow).
+	filled:          string,
+	seen:            int,
 }
 
 LOD_LEVELS_TEXT :: "50, 25, 12"
@@ -114,10 +121,7 @@ lod_defaults :: proc() {
 	s := &app.lod
 	s.make_levels = true
 	s.collision_given = false
-	s.collision = .Hulls
-	if session := lod_session(); session != nil && session.skinned {
-		s.collision = .None
-	}
+	s.collision = lod_default_collision()
 	field_set(&s.levels, LOD_LEVELS_TEXT)
 	field_set(&s.max_error, LOD_MAX_ERROR_TEXT)
 	field_set(&s.pixel_error, LOD_PIXEL_ERROR_TEXT)
@@ -125,6 +129,13 @@ lod_defaults :: proc() {
 	field_set(&s.hull_vertices, fmt.tprintf("%d", domain.COLLISION_DEFAULTS.max_vertices))
 	field_set(&s.surface, "")
 	s.stale = true
+}
+
+// The collision a model starts with.
+@(private = "file")
+lod_default_collision :: proc() -> domain.Collision_Mode {
+	session := lod_session()
+	return session != nil ? usecases.lod_default_collision(session^) : .Hulls
 }
 
 // A three-quarter view from a little above, the whole model in view.
@@ -171,11 +182,14 @@ lod_result :: proc() -> ^usecases.Lod_Result {
 	return &s.built.lod.result
 }
 
-lod_open_file :: proc(path: string) {
+// Breakable Props reads the same.
+LOD_READS := [?]string{".vmdl", ".fbx", ".glb", ".gltf", ".obj", ".dmx"}
+
+lod_open_file :: proc(path: string, again := false) {
 	s := &app.lod
 	lower := strings.to_lower(path, context.temp_allocator)
 	known := false
-	for e in ([?]string{".vmdl", ".fbx", ".glb", ".gltf", ".obj", ".dmx"}) {
+	for e in LOD_READS {
 		known ||= strings.has_suffix(lower, e)
 	}
 	if !known {
@@ -188,6 +202,7 @@ lod_open_file :: proc(path: string) {
 	job.path = job_text(job, path)
 	job.engine = app.engine
 	s.engine_for = lod_engine_path()
+	s.reading_again = again
 	s.opening = job_go(job)
 	s.open_error = ""
 	windows[.Lod].again = true
@@ -236,7 +251,7 @@ lod_poll :: proc() {
 	// again with it: its s&box paths and surfaces come from it.
 	if s.path != "" && s.opening == nil && s.writing == nil {
 		if engine, ok := app.engine.?; ok && engine.path != s.engine_for {
-			lod_open_file(s.path)
+			lod_open_file(s.path, again = true)
 		}
 	}
 	if s.opening != nil && job_done(s.opening) {
@@ -247,18 +262,26 @@ lod_poll :: proc() {
 			job_drop(&s.written)
 			s.opened, s.opening = s.opening, nil
 			session := lod_session()
+			// What was chosen for one model would replace the next one's
+			// ragdoll.
+			if !s.reading_again {
+				s.collision_given = false
+			}
 			if !s.collision_given {
-				s.collision = session.skinned ? .None : .Hulls
+				s.collision = lod_default_collision()
 			}
 			s.level, s.distance, s.selected_shape = 0, 0, -1
 			s.stale = true
-			if s.output_for != s.path {
-				s.output_for = strings.clone(s.path, ui.ctx.allocator)
-				field_set(&s.output, lod_default_output(s.path, session.source.kind == .VMDL))
+			anew := s.output_for != s.path
+			project_fill(&s.output, &s.filled, lod_default_output(s.path, session.source.kind == .VMDL), anew)
+			if anew {
+				s.output_for = s.path
 				s.output_mode = session.source.kind == .VMDL ? .Into_Model : .New_Model
 			}
+			project_model_opened(s.path, bones = len(session.source.skeleton.bones) > 0)
 			lod_preview_reset()
 		} else {
+			project_model_failed(s.path)
 			s.open_error = strings.clone(s.opening.error, ui.ctx.allocator)
 			if s.opened != nil {
 				s.path = strings.clone(s.opened.path, ui.ctx.allocator)
@@ -284,7 +307,11 @@ lod_poll :: proc() {
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
+		if s.written.ok {
+			project_model_wrote(s.written.lod.written.model_file, bones = len(lod_session().source.skeleton.bones) > 0)
+		}
 	}
+	lod_follow()
 	// Made again once a setting changed and the last finished.
 	// Rebuild once at the end of a scrub, not once per mouse move.
 	if s.stale && s.building == nil && lod_session() != nil && (ui.scrubbing == 0 || !ui.down) {
@@ -294,14 +321,29 @@ lod_poll :: proc() {
 	}
 }
 
-// A new model's default path: beside the file, named after it.
+// A new model's default path, named after the file. One of an s&box model
+// pulls that in, so it stays in its project.
 @(private = "file")
 lod_default_output :: proc(path: string, vmdl_source: bool) -> string {
 	stem := strings.to_lower(filepath.stem(path), context.temp_allocator)
-	if vmdl_source {
-		return fmt.aprintf("%s/%s_lod.vmdl", filepath.dir(path), stem, allocator = ui.ctx.allocator)
+	return project_output(path, vmdl_source ? fmt.tprintf("%s_lod", stem) : stem, ".vmdl", beside = vmdl_source)
+}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+lod_follow :: proc() {
+	s := &app.lod
+	if lod_busy() || !project_model_ready() {
+		return
 	}
-	return fmt.aprintf("%s/%s.vmdl", filepath.dir(path), stem, allocator = ui.ctx.allocator)
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	if session := lod_session(); session != nil {
+		project_fill(&s.output, &s.filled, lod_default_output(s.path, session.source.kind == .VMDL))
+	} else if model := project_model(LOD_READS[:], bones = false); model != "" {
+		lod_open_file(model)
+	}
 }
 
 // The levels asked for (shares of the triangles), from the field's percents.
@@ -450,8 +492,19 @@ lod_write_start :: proc() {
 	if s.output_mode == .New_Model || lod_session().source.kind != .VMDL {
 		job.lod.request.to = job_text(job, strings.trim_space(field_text(&s.output)))
 	}
+	job.lod.request.replace_bodies = lod_replaces_bodies()
 	s.writing = job_go_reading(job, s.opened, s.built)
 	windows[.Lod].again = true
+}
+
+// Whether the user chose to write over what holds this model together, as its
+// ragdoll, seeing that it does.
+@(private = "file")
+lod_replaces_bodies :: proc() -> bool {
+	s := &app.lod
+	context.allocator = context.temp_allocator
+	session := lod_session()
+	return session != nil && s.collision_given && s.collision != .None && usecases.lod_collision_problem(session^) != ""
 }
 
 @(private = "file")
@@ -462,7 +515,8 @@ lod_command :: proc() -> string {
 		model   = s.path,
 		no_lods = !s.make_levels,
 		collision = s.collision,
-		default_collision = session != nil && session.skinned ? .None : .Hulls,
+		default_collision = lod_default_collision(),
+		replace_ragdoll = lod_replaces_bodies(),
 		surface = strings.trim_space(field_text(&s.surface)),
 	}
 	if s.output_mode == .New_Model || session != nil && session.source.kind != .VMDL {
@@ -744,7 +798,11 @@ lod_result_banner :: proc() {
 	if banner(.Success) {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Wrote the levels and collision into %s", filepath.base(written.model_file)))
+			what := written.shapes == 0 ? "levels" : written.levels == 0 ? "collision" : "levels and collision"
+			body(fmt.tprintf("Wrote the %s into %s", what, filepath.base(written.model_file)))
+			if replaced := presenters.lod_replaced_text(written); replaced != "" {
+				body(replaced)
+			}
 			for f in written.files {
 				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("lod-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
 			}
@@ -879,6 +937,18 @@ lod_collision_panel :: proc() {
 			}
 		}
 	}
+	if session := lod_session(); s.collision != .None && session != nil && session.bodies.shapes + session.bodies.joints > 0 {
+		had := presenters.plural(session.bodies.shapes, "shape", "shapes")
+		if session.bodies.joints > 0 {
+			had = fmt.tprintf("%s and %s", had, presenters.plural(session.bodies.joints, "joint", "joints"))
+		}
+		if row(SPACE_2) {
+			glyph(.Warning, SIZE_SMALL)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				label(fmt.tprintf("Replaces the model's %s.", had), ui.theme.text, SIZE_SMALL)
+			}
+		}
+	}
 	switch s.collision {
 	case .Hulls:
 		muted("Multiple convex hulls preserve openings and recesses. Near-convex meshes use one hull or a box.", SIZE_SMALL)
@@ -890,10 +960,14 @@ lod_collision_panel :: proc() {
 	case .Box, .Sphere, .Capsule:
 		muted("One shape fitted around the model.", SIZE_SMALL)
 	case .None:
-		if session := lod_session(); session != nil && session.skinned {
+		session := lod_session()
+		switch {
+		case session != nil && session.bodies.shapes > 0:
+			muted(fmt.tprintf("The model keeps its own collision (%s).", presenters.plural(session.bodies.shapes, "shape", "shapes")), SIZE_SMALL)
+		case session != nil && session.skinned:
 			muted("For skinned meshes, use Ragdoll and hitboxes.", SIZE_SMALL)
-		} else {
-			muted("The model keeps its own collision.", SIZE_SMALL)
+		case:
+			muted("No collision is made.", SIZE_SMALL)
 		}
 		return
 	}

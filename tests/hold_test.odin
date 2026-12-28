@@ -1389,7 +1389,7 @@ the_characters_of_the_open_movie_are_listed :: proc(t: ^testing.T) {
 	root := fmt.tprintf("%s/.toolgun/hold", folder)
 	testing.expect(t, os.make_directory_all(root) == nil)
 	list := fmt.tprintf("%s/characters.json", root)
-	text := `{"Version":1,"Message":null,"Characters":[{"Name":"Soldier","Id":"0af351dfbaf1","Holds":"crate","Why":null},{"Name":"human","Id":"","Holds":null,"Why":"Not yet."},{"Name":"outside","Id":"../../x","Holds":null,"Why":null}]}`
+	text := `{"Version":1,"Message":null,"Characters":[{"Name":"Soldier","Id":"0af351dfbaf1","Holds":"crate","Why":null},{"Name":"human","Id":"","Holds":null,"Why":"Not yet.","Object":"77aa"},{"Name":"outside","Id":"../../x","Holds":null,"Why":null}],"Movies":[{"Id":"51","Name":"intro","Scene":"town","Current":true},{"Id":"52","Name":"outro","Scene":"beach","Current":false},{"Name":"no id"}]}`
 	testing.expect(t, os.write_entire_file(list, transmute([]byte)text) == nil)
 	read := usecases.hold_live_text(s, folder, context.temp_allocator)
 	testing.expect_value(t, read, text)
@@ -1399,9 +1399,34 @@ the_characters_of_the_open_movie_are_listed :: proc(t: ^testing.T) {
 		return
 	}
 	testing.expect_value(t, live.characters[0].holds, "crate")
+	{
+		// Each window finds its own answer, also from a project with the button of an older version.
+		two := usecases.hold_live_parse(folder, `{"Message":"No.","Pending":true,"Answers":[{"Request":"a 1","Message":null},{"Request":"b 2 movie","Message":"No."}]}`, context.temp_allocator)
+		message, answered := usecases.hold_live_answer(&two, "a 1")
+		testing.expect(t, two.pending && answered && message == "")
+		message, answered = usecases.hold_live_answer(&two, "b 2 movie")
+		testing.expect(t, answered && message == "No.")
+		_, answered = usecases.hold_live_answer(&two, "")
+		testing.expect(t, !answered)
+		old := usecases.hold_live_parse(folder, `{"Request":"a 1","Message":"Why."}`, context.temp_allocator)
+		message, answered = usecases.hold_live_answer(&old, "a 1")
+		testing.expect(t, !old.pending && answered && message == "Why.")
+	}
 	testing.expect_value(t, live.characters[1].folder, "")
 	testing.expect_value(t, live.characters[1].why, "Not yet.")
+	{
+		request, sent := usecases.hold_ask_add(s, folder, live.characters[1].object, context.temp_allocator)
+		testing.expect(t, sent && strings.has_prefix(request, "77aa ") && strings.has_suffix(request, " add"))
+	}
 	testing.expect_value(t, live.characters[2].folder, "")
+	if testing.expect_value(t, len(live.movies), 2) {
+		testing.expect_value(t, live.movies[0], usecases.Hold_Live_Movie{"51", "intro", "town", true})
+		testing.expect(t, live.movies[1].scene == "beach" && !live.movies[1].current)
+		request, sent := usecases.hold_ask_movie(s, folder, live.movies[1].id, context.temp_allocator)
+		asked, _ := os.read_entire_file(fmt.tprintf("%s/ask.txt", root), context.temp_allocator)
+		testing.expect(t, sent && strings.has_prefix(request, "52 ") && strings.has_suffix(request, " movie"))
+		testing.expect_value(t, string(asked), request)
+	}
 	request, sent := usecases.hold_ask(s, live.characters[0].folder, context.temp_allocator)
 	testing.expect(t, sent && strings.has_prefix(request, "0af351dfbaf1 "))
 	asked, _ := os.read_entire_file(fmt.tprintf("%s/ask.txt", root), context.temp_allocator)

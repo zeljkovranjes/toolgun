@@ -101,6 +101,10 @@ Processes :: struct {
 	// The running programs of this user with their command lines (empty where
 	// the system does not give them).
 	list:        proc(allocator: runtime.Allocator) -> []Running_Program,
+	// Asks the windows of pids whose title holds title to close, as the X in
+	// the title bar does, so a program can still ask about unsaved work. asked
+	// is false when none is there (yet), able where toolgun cannot do it.
+	close_windows: proc(pids: []int, title: string) -> (asked, able: bool),
 	// Starts a program that is written to and read from line by line until it
 	// is closed. error is the system's reason.
 	converse:    proc(command: []string, working_directory: string) -> (conversation: Conversation, error: string),

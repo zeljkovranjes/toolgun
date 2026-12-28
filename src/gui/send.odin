@@ -214,6 +214,9 @@ send_job_run :: proc(job: ^Job, s: usecases.Services) {
 @(private = "file")
 send_poll :: proc() {
 	s := &app.send
+	if directory, changed := movie_project_follow(&s.link, send_busy()); changed {
+		send_project_set(directory)
+	}
 	if s.wanted != "" && (app.engine != nil || app.install.lookup == nil) {
 		job := job_new(.Send_Open)
 		job.engine = app.engine
@@ -263,10 +266,12 @@ send_poll :: proc() {
 		job_drop(&s.sending)
 	}
 	switch movie_look(&s.link, SEND_PATIENCE) {
-	case .None:
+	case .None, .Added:
+	case .Switched:
+		s.sent = false
 	case .Answered:
-		s.sent = s.live.message == ""
-		hold_put_text(&s.error, s.live.message, .Send)
+		s.sent = s.answer == ""
+		hold_put_text(&s.error, s.answer, .Send)
 	case .Silent:
 		hold_put_text(&s.error, "s&box did not answer. Check that this project is open there and that s&box is not busy. If you just added or updated Hold item, restart s&box.", .Send)
 	}
@@ -443,7 +448,7 @@ send_step :: proc() -> (text: string, level: Glyph, ready: bool) {
 	case s.live_text == "":
 		text = "Open this project in s&box."
 	case !movie_ready(&s.link):
-		text = s.live.message != "" ? s.live.message : "Put a character into the movie in s&box."
+		text = movie_first_step(&s.link)
 	case name == "":
 		text = "Click the character that gets the motion."
 	case:
@@ -488,8 +493,11 @@ send_panel :: proc() {
 			if disclosure("send-character-fold", "Character", &s.closed[.Character], remember = false) {
 				if s.root == "" {
 					muted("The characters of your movie show here once a project is chosen.", SIZE_SMALL)
-				} else if folder, _ := movie_characters_panel(&s.link, nil, s.folder, "Sending…", said = s.asked != "" ? s.live.message : text); folder != "" {
-					send_choose(folder)
+				} else {
+					movie_picker(&s.link)
+					if folder, _ := movie_characters_panel(&s.link, nil, s.folder, "Sending…", said = s.asked != "" ? s.live.message : text); folder != "" {
+						send_choose(folder)
+					}
 				}
 			}
 		}

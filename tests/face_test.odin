@@ -340,6 +340,68 @@ face_partial_transfer_keeps_other_target_shapes :: proc(t: ^testing.T) {
 	}
 }
 
+// A target is written with its mesh: of an s&box model its own mesh file is
+// opened, or it is said at once that there is not one.
+@(test)
+face_target_model_opens_its_mesh_file :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	s := adapters.os_services()
+	models := join(root, "Assets", "models", "hero")
+	head, far := face_sphere(1, {}, 8, 12), face_sphere(1, {}, 4, 6)
+	head.name, far.name = "head", "head_far"
+	skeleton := model.Skeleton{bones = {{name = "root", parent = -1, rest = model.TRANSFORM_IDENTITY}}, up_axis = .Y, unit_meters = 1}
+	put_file(t, join(models, "hero.dmx"), string(dmx.write_model(skeleton, {head, far}, {"skin"}, "hero")))
+	path := join(models, "hero.vmdl")
+	text :: proc(nodes: string) -> string {
+		return strings.concatenate({`<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:modeldoc29:version{3cec427c-1b0e-4d48-a90a-0436f33a6041} -->
+{ rootNode = { _class = "RootNode" children = [ `, nodes, ` ] } }`})
+	}
+	file :: proc(name, filename, more: string) -> string {
+		return strings.concatenate({`{ _class = "RenderMeshFile" name = "`, name, `" filename = "`, filename, `" import_scale = 2.0 `, more, ` }, `})
+	}
+	HERO :: "models/hero/hero.dmx"
+
+	// The far mesh lies in the same file, as a level of detail; the model's
+	// break piece is no part of it.
+	put_file(t, path, text(strings.concatenate({
+		`{ _class = "RenderMeshList" children = [ `,
+		file("near", HERO, `import_filter = { exclude_by_default = true exception_list = [ "head" ] }`),
+		file("far", HERO, `import_filter = { exclude_by_default = true exception_list = [ "head_far" ] }`),
+		file("spare", "models/hero/spare.dmx", "disabled = true"),
+		` ] }, { _class = "LODGroupList" children = [ { _class = "LODGroup" switch_threshold = 0.0 meshes = [ "near" ] }, { _class = "LODGroup" switch_threshold = 9.0 meshes = [ "far" ] } ] },`,
+		` { _class = "BreakPieceList" children = [ { _class = "BreakPieceEmbedded" children = [ `, file("gib", "models/hero/gib.dmx", ""), ` ] } ] }`,
+	})))
+	target, error := usecases.face_open_target(s, path, "", images = false)
+	if testing.expect_value(t, error, "") {
+		testing.expect_value(t, target.path, join(models, "hero.dmx"))
+		testing.expect(t, target.source.kind != .VMDL)
+		if testing.expect_value(t, len(target.source.meshes), 1) {
+			testing.expect_value(t, target.source.meshes[0].name, "head")
+		}
+		// Twice the size of the file, as the model is.
+		testing.expect(t, abs(domain.inch_scale(target.unit_meters) - 2) < .0001)
+	}
+
+	// Several files, none, and one that is gone.
+	Case :: struct {
+		nodes, says: string,
+	}
+	for c in ([]Case {
+		{strings.concatenate({`{ _class = "RenderMeshList" children = [ `, file("head", HERO, ""), file("body", "models/hero/body.dmx", ""), ` ] }`}), "models/hero/body.dmx"},
+		{"", "mesh file"},
+		{strings.concatenate({`{ _class = "RenderMeshList" children = [ `, file("head", "models/hero/gone.dmx", ""), ` ] }`}), "not found"},
+	}) {
+		put_file(t, path, text(c.nodes))
+		_, problem := usecases.face_open_target(s, path, "", images = false)
+		testing.expectf(t, strings.contains(problem, c.says), "%q does not say %q", problem, c.says)
+	}
+}
+
 @(test)
 face_vowels_resolve_to_the_original_mesh_controls :: proc(t: ^testing.T) {
 	mesh := model.Mesh{morphs = {{name = "lowerLip"}, {name = "jaw"}}}

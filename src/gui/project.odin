@@ -3,9 +3,13 @@ package main
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
+
+import sdl "vendor:sdl3"
 
 import "../domain"
 import "../presenters"
+import "../usecases"
 import clay "../vendor/clay"
 
 Project_State :: struct {
@@ -17,6 +21,19 @@ Project_State :: struct {
 	command: string,
 	message: string,
 	failed:  bool,
+	// Counts the projects opened, so that a tool's window sees that another
+	// one was (project_follow).
+	opened:  int,
+	// Of the last one counted: its folder, .sbproj and title.
+	directory, file, title: string,
+	// The list of the bar at the top, and whether the project comes from it.
+	switching: Choice_Menu,
+	switch_open, switched: bool,
+	// The editor going from the last project to this one, and why it did not.
+	moving:  ^Job,
+	unmoved: string,
+	// The model each window failed to read last: not offered there again.
+	refused:   [Window]string,
 }
 
 // Shows a project and checks it at once (rule PC1). A project opened from a
@@ -49,8 +66,31 @@ project_poll :: proc() {
 		s.shown, s.loading = s.loading, nil
 		if s.shown.ok {
 			s.path = strings.clone(s.shown.project.path, ui.ctx.allocator)
+			// One that cannot be read is no other project: s&box and the tools stay.
+			if directory := s.shown.project.project.directory; s.shown.project.error != "" {
+				if s.switched {
+					go(.Project)
+				}
+			} else if directory != s.directory && !app.services.files.same(directory, s.directory) {
+				project_move_editor(directory)
+				s.directory, s.file = strings.clone(directory, ui.ctx.allocator), strings.clone(s.path, ui.ctx.allocator)
+				s.title = strings.clone(project_title(s.shown.project), ui.ctx.allocator)
+				s.opened += 1
+				for &w in windows {
+					w.again = true
+				}
+			}
 			projects_recent()
+		} else if s.switched {
+			// It says there why it could not be opened.
+			go(.Project)
 		}
+		s.switched = false
+		ui.again = true
+	}
+	if job_done(s.moving) {
+		s.unmoved = strings.clone(s.moving.error, ui.ctx.allocator)
+		job_drop(&s.moving)
 		ui.again = true
 	}
 	if job_done(s.opening) {
@@ -62,6 +102,261 @@ project_poll :: proc() {
 		projects_recent()
 		ui.again = true
 	}
+}
+
+// The folder of the project open in Toolgun; "" when none is. One that cannot
+// be read leaves the one before.
+project_directory :: proc() -> string {
+	return app.project.directory
+}
+
+// The project a tool starts with: the one open in Toolgun, else the one it
+// worked in last (setting).
+project_for_tool :: proc(setting: string) -> string {
+	open := project_directory()
+	return open != "" ? open : gui_setting(setting)
+}
+
+// Whether another project was opened in Toolgun since a tool's window last
+// asked, and its folder. Ask only when the window can take it: it is said once.
+project_follow :: proc(seen: ^int) -> (directory: string, changed: bool) {
+	if seen^ == app.project.opened {
+		return "", false
+	}
+	seen^ = app.project.opened
+	return project_directory(), true
+}
+
+// The s&box editor follows: the one with the last project closes and this one
+// opens. s.directory is still the last one's.
+@(private = "file")
+project_move_editor :: proc(directory: string) {
+	s := &app.project
+	from, title, asked := s.directory, s.title, false
+	if s.moving != nil {
+		// Still on its way out of the one before, which may have been asked to close.
+		from, title = strings.clone(s.moving.folder, context.temp_allocator), strings.clone(s.moving.title, context.temp_allocator)
+		asked = usecases.progress_count(&s.moving.switching) > 0
+	}
+	job_drop(&s.moving)
+	s.unmoved = ""
+	if from == "" || from == directory && !asked || app.engine == nil {
+		return
+	}
+	job := job_new(.Switch_Editor)
+	job.path = job_text(job, s.path)
+	job.folder = job_text(job, from)
+	job.title = job_text(job, title)
+	job.on = asked
+	job.engine = app.engine
+	s.moving = job_go(job)
+}
+
+// No project is open any more. The tools keep the one they have.
+project_close :: proc() {
+	s := &app.project
+	job_drop(&s.shown)
+	job_drop(&s.loading)
+	job_drop(&s.opening)
+	job_drop(&s.moving)
+	s.path, s.directory, s.file, s.title, s.message, s.command, s.unmoved = "", "", "", "", "", "", ""
+	if app.screen == .Project {
+		go(.Home)
+	}
+	ui.again = true
+}
+
+PROJECT_BAR_HEIGHT :: 30
+
+// The bar over everything in the main window while a project is open: its
+// name, which leads to its page, and the way to another one.
+project_bar :: proc() {
+	s := &app.project
+	t := ui.theme
+	if s.path == "" {
+		return
+	}
+	name := s.shown != nil && s.shown.ok ? project_title(s.shown.project) : filepath.stem(s.path)
+	menu := min(f32(240), ui.width / ui.scale * 0.4)
+	failed := s.shown != nil && (!s.shown.ok || s.shown.project.error != "")
+	note, action := "", ""
+	held := s.moving != nil && sync.atomic_load(&s.moving.switching.held)
+	switch {
+	case held:
+		note, action = "Movie Maker has a change that is not applied.", "Close anyway"
+	case s.moving != nil && job_slow(s.moving, 500):
+		note, action = fmt_tprint("Closing ", s.moving.title, " in s&box…"), "Leave it open"
+		if s.moving.folder == project_directory() {
+			note, action = fmt_tprint("Opening ", s.moving.title, " again once s&box has closed…"), "Do not open"
+		}
+	case s.moving == nil:
+		note = s.unmoved
+	}
+	room := max(ui.width / ui.scale - menu - 150, 0)
+	if clay.UI(clay.ID("project-bar"))({
+		layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT)}, padding = {pxu(SPACE_3), pxu(SPACE_2), 0, 0}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = t.accent,
+	}) {
+		id := clay.ID("project-bar-name")
+		focused := focusable(id)
+		if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+			focus_on(id)
+			go(.Project)
+		}
+		if clay.UI(id)({
+			layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT - 6)}, padding = pad(SPACE_1, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}},
+			backgroundColor = hovered(id) ? t.accent_hover : t.accent,
+			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+			border = action_focus(focused),
+			clip = {horizontal = true},
+		}) {
+			label(failed ? "Could not open:" : "Current project:", t.on_accent, SIZE_BODY, wrap = .None)
+			label(elide(name, .Semibold, pxu(SIZE_BODY), px(note != "" ? room * 0.4 : room)), t.on_accent, SIZE_BODY, .Semibold, .None)
+			if hovered(id) {
+				tooltip(s.path)
+			}
+		}
+		if note != "" {
+			note_id := clay.ID("project-bar-note")
+			if clay.UI(note_id)({}) {
+				label(elide(note, .Regular, pxu(SIZE_SMALL), px(max(room * 0.6 - (action != "" ? 110 : 0), 60))), t.on_accent, SIZE_SMALL, wrap = .None)
+				if hovered(note_id) {
+					tooltip(note, .Regular)
+				}
+			}
+			if action != "" && button("project-bar-stay", action) {
+				if held {
+					sync.atomic_store(&s.moving.switching.anyway, true)
+				} else {
+					job_drop(&s.moving)
+				}
+			}
+		}
+		project_switcher(menu)
+	}
+}
+
+// The recent projects, one from a file and none at all.
+@(private = "file")
+project_switcher :: proc(width: f32) {
+	s := &app.project
+	names := make([dynamic]string, context.temp_allocator)
+	folders := make([dynamic]string, context.temp_allocator)
+	paths := make([dynamic]string, context.temp_allocator)
+	if recent := app.projects.recent; recent != nil {
+		for r in recent.rows {
+			if r.path != s.path && r.error == "" {
+				append(&names, project_title(r))
+				append(&folders, filepath.base(filepath.dir(r.path)))
+				append(&paths, r.path)
+			}
+		}
+	}
+	append(&names, "Open another project…", "Close this project")
+	picked := -1
+	if !choice_menu(&s.switching, "project-switch", &s.switch_open, names[:], &picked, width, folders[:], "Switch project") {
+		return
+	}
+	switch picked {
+	case len(paths):
+		dialog_open_file(.Open_Project)
+	case len(paths) + 1:
+		project_close()
+	case:
+		s.switched = true
+		project_load(paths[picked], remember = true)
+	}
+}
+
+// The .sbproj open in Toolgun; "" when none is.
+project_file :: proc() -> string {
+	return app.project.file
+}
+
+// Puts a text Toolgun works out into a field. What the user typed there stays,
+// unless anew says the text is for something else now, such as another model.
+project_fill :: proc(f: ^Field, filled: ^string, value: string, anew := false) -> (changed: bool) {
+	current := strings.trim_space(field_text(f))
+	if !anew && current != "" && current != filled^ {
+		return false
+	}
+	if filled^ != value {
+		filled^ = strings.clone(value)
+	}
+	if current == value {
+		return false
+	}
+	field_set(f, value)
+	return true
+}
+
+// A folder as typed: one that is not absolute is in the open project's Assets.
+project_folder :: proc(folder: string) -> string {
+	project := project_directory()
+	if project == "" || filepath.is_abs(folder) {
+		return folder
+	}
+	path, _ := filepath.join({project, "Assets", folder}, context.temp_allocator)
+	return path
+}
+
+// Where a tool's new file goes (usecases.project_output_path), in the frame's
+// memory.
+project_output :: proc(source, name, extension: string, beside := false, own: usecases.Own_Output = nil) -> string {
+	return usecases.project_output_path(app.services, project_directory(), source, name, extension, beside, own, context.temp_allocator)
+}
+
+// Whether a tool can open a model by itself. Models are read with the
+// install's content, so not while it is looked for.
+project_model_ready :: proc() -> bool {
+	return app.engine != nil || app.install.lookup == nil
+}
+
+@(private = "file")
+project_model_setting :: proc(project: string) -> string {
+	return strings.concatenate({"project_model:", project}, context.temp_allocator)
+}
+
+// The model an empty window starts with: the one last worked on in the open
+// project, in any tool, if this one reads such files. "" for none. A shot
+// shows only what it is told to.
+project_model :: proc(reads: []string, bones: bool) -> string {
+	project := project_directory()
+	if project == "" || shot.path != "" {
+		return ""
+	}
+	path := usecases.project_model_for(app.services, project, gui_setting(project_model_setting(project)), reads, bones)
+	return path == app.project.refused[ui.kind] ? "" : path
+}
+
+// A model this window opened: the other tools start with it from now on.
+project_model_opened :: proc(path: string, bones: bool) {
+	project := project_directory()
+	model := domain.Project_Model{path, !bones}
+	if project == "" || shot.path != "" || !domain.project_model_fits(model, domain.MODEL_FILES[:], false) || !usecases.project_holds(app.services, project, path) {
+		return
+	}
+	if app.project.refused[ui.kind] == path {
+		app.project.refused[ui.kind] = ""
+	}
+	key, text := project_model_setting(project), domain.project_model_text(model, context.temp_allocator)
+	if gui_setting(key) != text {
+		gui_set(key, text)
+	}
+}
+
+// A model this window wrote. One that could not be read may be by now.
+project_model_wrote :: proc(path: string, bones: bool) {
+	for &refused in app.project.refused {
+		if refused == path {
+			refused = ""
+		}
+	}
+	project_model_opened(path, bones)
+}
+
+project_model_failed :: proc(path: string) {
+	app.project.refused[ui.kind] = strings.clone(path, windows[.Main].ctx.allocator)
 }
 
 project_screen :: proc() {
@@ -248,5 +543,5 @@ project_start_editor :: proc(path: string) {
 	job.path = job_text(job, path)
 	job.engine = app.engine
 	s.opening = job_go(job)
-	s.message = ""
+	s.message, s.unmoved = "", ""
 }

@@ -74,6 +74,9 @@ lod_read :: proc(text: string, allocator := context.allocator) -> (result: Lod_M
 	pieces := make([dynamic]Lod_Render_File)
 	groups := make([dynamic]Lod_Group)
 	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+		if is_disabled(child) {
+			continue
+		}
 		switch kv3.get_string(child, "_class") {
 		case "RenderMeshList":
 			result.has_render_list = true
@@ -83,7 +86,7 @@ lod_read :: proc(text: string, allocator := context.allocator) -> (result: Lod_M
 		case "LODGroupList":
 			result.has_group_list = true
 			for g in kv3.get_array(child, "children") {
-				if kv3.get_string(g, "_class") != "LODGroup" {
+				if kv3.get_string(g, "_class") != "LODGroup" || is_disabled(g) {
 					continue
 				}
 				meshes := make([dynamic]string)
@@ -108,6 +111,9 @@ lod_read :: proc(text: string, allocator := context.allocator) -> (result: Lod_M
 
 @(private = "file")
 read_render_files :: proc(node: kv3.Value, item: int, out: ^[dynamic]Lod_Render_File) {
+	if is_disabled(node) {
+		return
+	}
 	switch kv3.get_string(node, "_class") {
 	case "Folder":
 		for c in kv3.get_array(node, "children") {
@@ -142,6 +148,9 @@ read_render_files :: proc(node: kv3.Value, item: int, out: ^[dynamic]Lod_Render_
 @(private = "file")
 read_piece_files :: proc(node: kv3.Value, out: ^[dynamic]Lod_Render_File) {
 	for c in kv3.get_array(node, "children") {
+		if is_disabled(c) {
+			continue
+		}
 		if kv3.get_string(c, "_class") == "RenderMeshFile" {
 			read_render_files(c, -1, out)
 		} else {
@@ -189,6 +198,9 @@ splice_lods :: proc(text: string, model: Lod_Model, s: Lod_Splice, allocator := 
 	edits := make([dynamic]Edit, context.temp_allocator)
 	render_at, group_at := -1, -1
 	for item, i in list_items {
+		if is_disabled(item) {
+			continue
+		}
 		switch kv3.get_string(item, "_class") {
 		case "RenderMeshList":
 			render_at = i
