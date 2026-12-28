@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:testing"
 
@@ -406,4 +407,34 @@ two_weapons_with_one_file_name_keep_apart :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, os.exists(join(project, "Assets/guns/pistol.weapon.json")) && os.exists(join(project, "Assets/guns/pistol/pistol.weapon.json")))
 	testing.expect(t, !os.exists(join(project, "Assets/guns/pistol_2.weapon.json")) && !os.exists(join(project, "Assets/guns/pistol/pistol")))
+}
+
+// A folder typed the Windows way is written with forward slashes in every
+// file of the weapon.
+@(test)
+a_weapon_folder_typed_with_backslashes_works :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	project := temp_folder(t)
+	defer os.remove_all(project)
+	_ = os.make_directory_all(join(project, "Assets"))
+	s := adapters.os_services()
+	file := join(project, "pistol.glb")
+	put_file(t, file, string(boxes_glb({{{-0.02, 0, -0.1}, {0.02, 0.07, 0.2}}, {{-0.014, -0.1, -0.08}, {0.014, 0, -0.04}}})))
+	folder := `guns\mine`
+	session, error := usecases.weapon_open(s, {path = file, project = project, folder = folder, type = .Pistol})
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	baked, bake_error := usecases.weapon_bake(s, session, {project = project, folder = folder})
+	testing.expect_value(t, bake_error, "")
+	testing.expect(t, os.exists(join(project, "Assets", "guns", "mine", "pistol.weapon.json")))
+	for f in baked.files {
+		switch filepath.ext(f) {
+		case ".vmdl", ".vmat", ".prefab", ".sound", ".vanmgrph":
+			testing.expectf(t, !strings.contains(read_text(f), `guns\`), "%s has a backslash path", f)
+		}
+	}
 }
