@@ -51,9 +51,12 @@ Sway_State :: struct {
 	name:       Field,
 	name_for:   int,
 	// The bone its end is to be fastened to, as typed; choosing while the next
-	// click on the model says which.
+	// click on the model says which, as long as the panel offers it.
 	end:        Field,
 	choosing:   bool,
+	can_choose: bool,
+	// What is to be said of the sway the model has, until it is written.
+	outdated:   string,
 	closed:     struct {
 		chain, chains, preview, output, model: bool,
 	},
@@ -310,6 +313,7 @@ sway_poll :: proc() {
 			job_drop(&s.written)
 			sway_play_reset()
 			sway_detect(false)
+			s.outdated = usecases.sway_outdated(s.opened.sway.session)
 			project_fill(&s.output, &s.filled, sway_default_output(s.path), anew = s.output_for != s.path)
 			s.output_for = s.path
 			project_model_opened(s.path, bones = true)
@@ -326,7 +330,7 @@ sway_poll :: proc() {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
 		if session := sway_session(); session != nil && s.written.ok {
-			session.existing.unscaled = false
+			s.outdated = ""
 		}
 		if s.written.ok {
 			project_model_wrote(s.written.sway.result.model_file, bones = true)
@@ -648,6 +652,7 @@ sway_end_editor :: proc(index: int) {
 			sway_fasten_to(bone)
 		}
 	}
+	s.can_choose = true
 	if link("sway-end-choose", s.choosing ? "Click a bone in the preview, or here to stop" : "Choose it in the preview", size = SIZE_SMALL) {
 		s.cursor = index
 		s.choosing = !s.choosing
@@ -692,6 +697,8 @@ sway_preview_input :: proc(canvas: clay.ElementId) {
 // ---- the window -------------------------------------------------------------------------------
 
 sway_frame :: proc() {
+	app.sway.choosing &&= app.sway.can_choose
+	app.sway.can_choose = false
 	sway_poll()
 	sway_shot_drive()
 	if !ui.dragging && len(ui.drops) > 0 {
@@ -1037,6 +1044,7 @@ sway_chains_panel :: proc(docked: bool) {
 			if clicked(id) {
 				focus_on(list)
 				mods := sdl.GetModState()
+				s.choosing = false
 				switch {
 				case mods & CTRL != {}:
 					s.picked[i] = !s.picked[i]
@@ -1423,7 +1431,10 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 			x.hold.loose = h.loose
 		}
 		if h.axis != c.hold.axis {
-			x.hold.axis, x.hold.way = h.axis, h.axis == .Width ? x.out : {}
+			// Only a flat chain opens and shuts.
+			if h.axis != .Width || x.out != {} {
+				domain.sway_turn_axis(x, sway_session().source.skeleton, h.axis)
+			}
 		}
 		if h.swing != c.hold.swing {
 			x.hold.swing = h.swing
@@ -1449,10 +1460,8 @@ sway_output_panel :: proc() {
 	t := ui.theme
 	session := sway_session()
 	if column(SPACE_2) {
-		if session != nil {
-			if note := usecases.sway_outdated(session^); note != "" {
-				label(note, t.warning, SIZE_SMALL)
-			}
+		if session != nil && s.outdated != "" {
+			label(s.outdated, t.warning, SIZE_SMALL)
 		}
 		if session == nil || session.source.kind == .VMDL {
 			muted("Backs up the model, then writes a body and a joint for each swayed bone into a \"Loose_bones\" folder of its physics lists. A ragdoll beside them stays as it is.", SIZE_SMALL)

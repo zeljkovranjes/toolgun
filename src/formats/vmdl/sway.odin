@@ -77,7 +77,68 @@ sway_is_folder :: proc(node: kv3.Value) -> bool {
 }
 
 sway_empty :: proc(sway: Sway) -> bool {
-	return len(sway.anchors) == 0 && len(sway.anchor_joints) == 0 && len(sway.groups) == 0
+	return len(sway.anchors) == 0 && len(sway.anchor_joints) == 0 && len(sway.groups) == 0 && len(sway.anchor_markups) == 0
+}
+
+// The nodes beside a ragdoll that has bodies on these bones: the chains as they
+// are, and of the tool's own bodies those on other bones. Each of these hangs
+// from one body of the ragdoll; one a chain lies on that touched more of them
+// goes too, as it would come between them.
+sway_beside :: proc(sway: Sway, bodies: []string, allocator := context.allocator) -> (out: Sway) {
+	context.allocator = allocator
+	has := make(map[string]bool, context.temp_allocator)
+	for bone in bodies {
+		has[bone] = true
+	}
+	held := make(map[string]string, context.temp_allocator)
+	crowded := make(map[string]bool, context.temp_allocator)
+	for j in sway.anchor_joints {
+		own, body := j.child, j.parent
+		if has[own] {
+			own, body = body, own
+		}
+		if has[own] || !has[body] {
+			continue
+		}
+		if at, already := held[own]; already && at != body {
+			crowded[own] = true
+		} else {
+			held[own] = body
+		}
+	}
+	out = sway
+	anchors := make([dynamic]Physics_Shape)
+	stays := make(map[string]bool, context.temp_allocator)
+	for s in sway.anchors {
+		if !has[s.bone] && !(crowded[s.bone] && s.class == .Capsule) {
+			append(&anchors, s)
+			stays[s.bone] = true
+		}
+	}
+	joints := make([dynamic]Physics_Joint)
+	linked := make(map[string]bool, context.temp_allocator)
+	for j in sway.anchor_joints {
+		if stays[j.parent] && stays[j.child] {
+			a, b := held[j.parent], held[j.child]
+			if a == "" || b == "" || a == b {
+				append(&joints, j)
+			}
+			continue
+		}
+		own := stays[j.child] ? j.child : j.parent
+		if stays[own] && (has[j.child] || has[j.parent]) && !linked[own] {
+			linked[own] = true
+			append(&joints, j)
+		}
+	}
+	markups := make([dynamic]Body_Markup)
+	for m in sway.anchor_markups {
+		if stays[m.body] && !crowded[m.body] {
+			append(&markups, m)
+		}
+	}
+	out.anchors, out.anchor_joints, out.anchor_markups = anchors[:], joints[:], markups[:]
+	return
 }
 
 // The loose-bone nodes a model's own text has (not those its prefabs bring).

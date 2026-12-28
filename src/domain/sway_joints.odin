@@ -184,6 +184,28 @@ sway_joint_line :: proc(rig: Rig, h: Sway_Hold, chain_along, bone_along: [3]f32)
 	return linalg.length(line) > 1e-4 ? linalg.normalize(line) : bone_along
 }
 
+// Has a chain's hinge or slider move another way. Its limits stay on their
+// sides: where the new way points against the old one they change places.
+sway_turn_axis :: proc(c: ^Sway_Chain, skeleton: Skeleton, axis: Sway_Axis) {
+	h := &c.hold
+	rig := analyze(skeleton, context.temp_allocator)
+	along := sway_along(c^, rig.position)
+	_, before := sway_way(rig, along, h.axis, h.way)
+	h.axis, h.way = axis, axis == .Width ? c.out : {}
+	if _, after := sway_way(rig, along, h.axis, h.way); linalg.dot(before, after) < -1e-4 {
+		h.low, h.high = -h.high, -h.low
+	}
+}
+
+// How fast a spring's end moves a step later: pulled to where the animation has
+// it and slowed against the animation's own speed there (carried). pace is in
+// radians a second. The slowing is worked out from the speed it leaves, so that
+// no stiffness and damping throw the end about.
+sway_spring_speed :: proc(at, speed, goal, carried: [3]f32, pace, damping, step: f32) -> [3]f32 {
+	slowed := 2 * damping * pace * step
+	return (speed + (goal - at) * pace * pace * step + carried * slowed) / (1 + slowed)
+}
+
 // A bone's joints: the one that limits it, if any, and the weld beside it.
 // parent is the body it hangs from, bone_along the bone's own way, strength
 // what sway_strength says of it.

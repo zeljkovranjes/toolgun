@@ -449,6 +449,12 @@ sway_fasten :: proc(chain: ^Sway_Chain, skeleton: Skeleton, bone: int, height, u
 	return ""
 }
 
+// The bone a chain's far end is held to; "" for none, as with a chain nothing
+// holds.
+sway_end_name :: proc(c: Sway_Chain) -> string {
+	return c.hold.joint != .Null ? c.end.name : ""
+}
+
 // A stretch of the body for loose chains to lie on: a leg bone for flaps and
 // skirts, or one side of a torso bone for what hangs on the back or chest.
 Sway_Part :: struct {
@@ -460,18 +466,39 @@ Sway_Part :: struct {
 
 // The body's thighs, shins and torso, by the mapping or by their own names. A
 // leg's thickness is the s&box Human's for one this long, as a skirt's own skin
-// says nothing of the leg in it.
-sway_parts :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping, allocator := context.allocator) -> []Sway_Part {
+// says nothing of the leg in it. No bone of a chain is one of them.
+sway_parts :: proc(skeleton: Skeleton, meshes: []Mesh, chains: []Sway_Chain, mapping: Bone_Mapping, allocator := context.allocator) -> []Sway_Part {
 	rig := analyze(skeleton, context.temp_allocator)
 	parts := make([dynamic]Sway_Part, 0, 16, allocator)
+	loose := make([]bool, len(skeleton.bones), context.temp_allocator)
+	for c in chains {
+		for b in c.bones {
+			loose[b] = true
+		}
+	}
+	// A shin hangs below its thigh, and a foot below its shin.
+	below :: proc(skeleton: Skeleton, bone, above: int) -> bool {
+		at := skeleton.bones[bone].parent
+		for at >= 0 && at != above {
+			at = skeleton.bones[at].parent
+		}
+		return at >= 0
+	}
 	kinds := [3]Role_Kind{.Thigh, .Calf, .Foot}
 	for roles, side in ([2][3]Role{{.Thigh_L, .Calf_L, .Foot_L}, {.Thigh_R, .Calf_R, .Foot_R}}) {
 		bones := [3]int{-1, -1, -1}
 		for role, k in roles {
-			bones[k] = mapping.bones[role]
+			if k > 0 && bones[k - 1] < 0 {
+				break
+			}
+			if b := mapping.bones[role]; b >= 0 && !loose[b] && (k == 0 || below(skeleton, b, bones[k - 1])) {
+				bones[k] = b
+				continue
+			}
 			for name, i in rig.names {
-				if bones[k] < 0 && !name.helper && name.kind == kinds[k] && name.side == (side == 0 ? Side.Left : .Right) {
+				if !name.helper && !loose[i] && name.kind == kinds[k] && name.side == (side == 0 ? Side.Left : .Right) && (k == 0 || below(skeleton, i, bones[k - 1])) {
 					bones[k] = i
+					break
 				}
 			}
 		}
@@ -1178,6 +1205,7 @@ sway_apply_existing :: proc(chains: ^[dynamic]Sway_Chain, sway: vmdl.Sway, skele
 			}
 			sway_measure(&off, position)
 			off.settings, off.custom, off.edited = {}, false, true
+			off.hold = sway_preset_hold(off, off.preset)
 			append(&out, off)
 		}
 	}
@@ -1257,7 +1285,7 @@ sway_modeldoc :: proc(chains: []Sway_Chain, skeleton: Skeleton, height, node_sca
 		joints := make([dynamic]vmdl.Physics_Joint, 0, len(c.bones) * (c.hold.joint == .Weld ? 1 : 2) + 1)
 		along := sway_along(c, rig.position)
 		count := len(c.bones)
-		fastened := c.end.name != "" && c.hold.joint != .Null
+		fastened := sway_end_name(c) != ""
 		for above, end in ([2]int{c.attach, fastened ? c.end.bone : c.attach}) {
 			if has_body[above] {
 				continue
