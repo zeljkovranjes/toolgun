@@ -1514,12 +1514,30 @@ rigger_shown_path :: proc() -> string {
 // bone and binding changed by hand.
 rigger_list_changes :: proc() -> string {
 	s := &app.rigger
-	return fmt.tprintf("%d %d %d", len(s.undo), len(s.bone_edits), len(s.fixes.undo))
+	if s.wizard == nil {
+		return ""
+	}
+	// As the command has them: the undo list is emptied by steps that keep
+	// the points where they were put.
+	anatomy := s.wizard.anatomy
+	c := presenters.Rig_Command {
+		path          = "FILE",
+		creature      = s.wizard.creature,
+		template_path = s.loaded_template,
+		bone_edits    = s.bone_edits[:],
+		fingers       = s.fingers,
+		points        = anatomy.points[:],
+		attachments   = s.fixes.bindings,
+	}
+	if anatomy.centerline_corrected {
+		c.centerline = anatomy.symmetry_plane_x
+	}
+	return presenters.rig_command(c)
 }
 
-rigger_list_jobs :: proc() -> [2]rawptr {
+rigger_list_jobs :: proc() -> domain.Hand_Edits_At {
 	s := &app.rigger
-	return {len(s.kept) > 0 ? s.kept[0] : nil, s.saved}
+	return model_list_at(len(s.kept) > 0 ? s.kept[0] : nil, s.saving, s.saved)
 }
 
 @(private = "file")

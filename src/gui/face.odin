@@ -276,8 +276,9 @@ face_poll :: proc() {
 			if side == FACE_TARGET {
 				// The model's mesh file, when a model was chosen.
 				s.paths[side] = strings.clone(job.face.file.path, ui.ctx.allocator)
-				project_fill(&s.output, &s.filled, face_default_output(s.paths[side]), anew = s.output_for != s.paths[side])
-				s.output_for = s.paths[side]
+				named := face_named_after()
+				project_fill(&s.output, &s.filled, face_default_output(named), anew = s.output_for != named)
+				s.output_for = strings.clone(named, ui.ctx.allocator)
 				project_model_opened(job.path, bones = len(job.face.file.source.skeleton.bones) > 0)
 			}
 			s.stale = true
@@ -320,6 +321,15 @@ face_poll :: proc() {
 	}
 }
 
+// What the new model is named after: the model chosen, as several can be made
+// of one mesh file, else the target's file.
+@(private = "file")
+face_named_after :: proc() -> string {
+	s := &app.face
+	chosen := s.chosen[FACE_TARGET]
+	return strings.equal_fold(filepath.ext(chosen), ".vmdl") ? chosen : s.paths[FACE_TARGET]
+}
+
 // A new model's default path, named after the target.
 @(private = "file")
 face_default_output :: proc(path: string) -> string {
@@ -341,7 +351,7 @@ face_follow :: proc() {
 		return
 	}
 	if face_file(FACE_TARGET) != nil {
-		project_fill(&s.output, &s.filled, face_default_output(s.paths[FACE_TARGET]))
+		project_fill(&s.output, &s.filled, face_default_output(face_named_after()))
 	} else if model := project_model(FACE_TARGETS[:], bones = false); model != "" {
 		face_open_file(FACE_TARGET, model)
 		s.offered = true
@@ -488,7 +498,7 @@ face_frame :: proc() {
 		face_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			docked := face_result() != nil && workspace_width() >= 1040
-			if row, shown := model_list_dock(face_list(s.listed), s.paths[s.listed], face_none()); shown {
+			if row, shown := model_list_dock(face_list(s.listed), face_shown_path(s.listed), face_none()); shown {
 				docked = false
 				face_pick(s.listed, row)
 			}
@@ -588,7 +598,7 @@ face_main :: proc() {
 			}
 			return
 		}
-		if row, shown := model_list_main(face_list(s.listed), s.paths[s.listed], false); shown {
+		if row, shown := model_list_main(face_list(s.listed), face_shown_path(s.listed), false); shown {
 			face_pick(s.listed, row)
 			return
 		}
@@ -636,8 +646,9 @@ face_main :: proc() {
 face_view :: proc(side: int) {
 	s := &app.face
 	t := ui.theme
-	if s.opened[side] == nil && s.opening[side] == nil {
-		// The other head is chosen from the project where it will be.
+	if s.opened[side] == nil && s.opening[side] == nil && !(side == s.listed && model_list_docked(face_list(side))) {
+		// The other head is chosen from the project where it will be, unless
+		// the list for it is in the dock.
 		if row, shown := model_list_main(face_list(side), "", true); shown {
 			face_pick(side, row)
 			return
@@ -746,11 +757,18 @@ face_list :: proc(side: int) -> Model_List_Id {
 	return side == FACE_SOURCE ? .Face_Source : .Face_Target
 }
 
-// A target is opened as its mesh file: only of that a model can be written.
+// What a head was opened by: of a model that is not its mesh file, which the
+// window shows.
+@(private = "file")
+face_shown_path :: proc(side: int) -> string {
+	s := &app.face
+	return s.opening[side] == nil && s.chosen[side] != "" ? s.chosen[side] : s.paths[side]
+}
+
 @(private = "file")
 face_pick :: proc(side: int, row: ^domain.Project_Model_Row) {
 	if row != nil {
-		face_open_file(side, side == FACE_TARGET ? row.mesh : row.path)
+		face_open_file(side, row.path)
 		app.face.listed = side == FACE_SOURCE && face_file(FACE_TARGET) == nil ? FACE_TARGET : side
 	}
 }
@@ -822,13 +840,14 @@ face_list_head :: proc(side: int) {
 	}
 }
 
-// What another head would lose, for the project's lists: markers by hand.
-face_list_changes :: proc() -> string {
-	return fmt.tprint(app.face.markers)
+// What another head would lose, for the project's lists: the markers placed
+// by hand on it. Those on the other head stay.
+face_list_changes :: proc(side: int) -> string {
+	return fmt.tprint(app.face.markers[side])
 }
 
-face_list_jobs :: proc() -> [2]rawptr {
-	return {app.face.opened[FACE_TARGET] != nil ? app.face.opened[FACE_TARGET] : app.face.opened[FACE_SOURCE], app.face.written}
+face_list_jobs :: proc(side: int) -> domain.Hand_Edits_At {
+	return model_list_at(app.face.opened[side], app.face.writing, app.face.written)
 }
 
 @(private = "file")

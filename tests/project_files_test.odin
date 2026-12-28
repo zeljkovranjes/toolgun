@@ -171,3 +171,27 @@ the_rigger_saves_into_the_open_project :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.directory, root)
 	testing.expect_value(t, r.file_name, "hero_rigged")
 }
+
+// A dialog on Windows gives the same file with other slashes and letters.
+@(test)
+two_paths_can_name_one_file :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Case :: struct {
+		a, b:     string,
+		any_case: bool,
+		same:     bool,
+	}
+	for c in ([]Case {
+		{"/games/my_game/crate.vmdl", "/games/my_game/crate.vmdl", false, true},
+		{`C:\Games\Crate.vmdl`, "c:/games/crate.vmdl", true, true},
+		{`C:\Games\crate.vmdl`, "C:/Games/crates.vmdl", true, false},
+		{"/games/./my_game//crate.vmdl", "/games/my_game/crate.vmdl", false, true},
+		// Linux keeps the two apart.
+		{"/games/Crate.vmdl", "/games/crate.vmdl", false, false},
+		// No path is no file, also not the same one.
+		{"", "", true, false},
+		{"", "/games/crate.vmdl", true, false},
+	}) {
+		testing.expectf(t, domain.same_path(c.a, c.b, c.any_case) == c.same, "%q and %q (any case %v): not %v", c.a, c.b, c.any_case, c.same)
+	}
+}

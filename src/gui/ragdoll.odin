@@ -361,8 +361,8 @@ ragdoll_list_changes :: proc() -> string {
 	return presenters.ragdoll_command({edits = app.ragdoll.edits[:]})
 }
 
-ragdoll_list_jobs :: proc() -> [2]rawptr {
-	return {app.ragdoll.opened, app.ragdoll.written}
+ragdoll_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.ragdoll.opened, app.ragdoll.writing, app.ragdoll.written)
 }
 
 @(private = "file")

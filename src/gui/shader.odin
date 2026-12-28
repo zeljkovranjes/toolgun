@@ -7,6 +7,7 @@ import "core:strings"
 
 import sdl "vendor:sdl3"
 
+import "../domain"
 import sq "../domain/shaderq"
 import "../presenters"
 import "../usecases"
@@ -396,8 +397,8 @@ shader_list_changes :: proc() -> string {
 	return fmt.tprint(shader_sets())
 }
 
-shader_list_jobs :: proc() -> [2]rawptr {
-	return {app.shader.read, nil}
+shader_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.shader.read, nil, nil)
 }
 
 @(private = "file")

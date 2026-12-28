@@ -389,8 +389,8 @@ arm_list_changes :: proc() -> string {
 	return arm_edit_unsaved(app.arm.target_edit) ? "edited" : ""
 }
 
-arm_list_jobs :: proc() -> [2]rawptr {
-	return {app.arm.target, nil}
+arm_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.arm.target, nil, nil)
 }
 
 arm_choose_target :: proc(choice: presenters.Arm_Target_Choice) {

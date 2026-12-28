@@ -980,9 +980,11 @@ MENU_LAYER :: 60
 // A drop-down: the choice on a button, the choices in a list under it while
 // open, each with a note beside it (a team's ident) when notes has one. A
 // long list scrolls with the wheel or by dragging it. Reports a new choice.
-choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string, selected: ^int, width: f32, notes: []string = nil, face := "") -> (changed: bool) {
+// The list is as wide as the button, or at_least when that is more.
+choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string, selected: ^int, width: f32, notes: []string = nil, face := "", at_least: f32 = 0) -> (changed: bool) {
 	t := ui.theme
 	opener := clay.ID(id)
+	list_width := max(width, at_least)
 	shown := selected^ >= 0 && selected^ < len(choices) ? choices[selected^] : face
 	if dropdown_button(opener, elide(shown, .Regular, pxu(SIZE_SMALL), px(width - 36)), width) {
 		open^ = !open^
@@ -1025,9 +1027,14 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 	if !ui.down {
 		drag^ = {}
 	}
+	// Under the button's other end where it would leave the window.
+	attachment := clay.FloatingAttachPoints{element = .LeftTop, parent = .LeftBottom}
+	if clay.GetElementData(opener).boundingBox.x + px(list_width) > ui.width {
+		attachment = {element = .RightTop, parent = .RightBottom}
+	}
 	if clay.UI()({
-		layout = {sizing = {fixed(width), fit()}, padding = pad(0, SPACE_1)},
-		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = {element = .LeftTop, parent = .LeftBottom}, offset = {0, px(2)}, zIndex = MENU_LAYER},
+		layout = {sizing = {fixed(list_width), fit()}, padding = pad(0, SPACE_1)},
+		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = attachment, offset = {0, px(2)}, zIndex = MENU_LAYER},
 		backgroundColor = t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = t.border_strong, width = clay.BorderOutside(1)},
@@ -1047,12 +1054,12 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 				if clay.UI(item)(list_row(item, i == selected^)) {
 					// Shortened, not clipped: a clipped part takes the wheel from the
 					// list.
-					room := px(width - 2 * SPACE_2 - 12)
+					room := px(list_width - 2 * SPACE_2 - 12)
 					if note == choice {
 						note = ""
 					}
 					if note != "" {
-						note = elide(note, .Mono, pxu(SIZE_SMALL), px(width * 0.4))
+						note = elide(note, .Mono, pxu(SIZE_SMALL), px(list_width * 0.4))
 						room -= text_width(note, .Mono, pxu(SIZE_SMALL)) + px(GAP)
 					}
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
@@ -1080,6 +1087,17 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 		}
 	}
 	return
+}
+
+// What another model would lose, for the project's list: what was typed for
+// this one. The licence and the picture stay as they are chosen.
+publish_list_changes :: proc() -> string {
+	s := &app.publish
+	return fmt.tprintf("%q %q %q", field_text(&s.title), field_text(&s.ident), field_text(&s.note))
+}
+
+publish_list_jobs :: proc() -> domain.Hand_Edits_At {
+	return model_list_at(app.publish.opened, app.publish.sending, app.publish.sent)
 }
 
 @(private = "file")

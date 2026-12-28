@@ -20,6 +20,19 @@ path_inside :: proc(path, folder: string, any_case := ODIN_OS != .Linux) -> bool
 	return any_case ? strings.equal_fold(head, outer) : head == outer
 }
 
+// Whether two paths name one file, by the names alone: a dialog on Windows
+// gives them with other slashes than a project's list has.
+same_path :: proc(a, b: string, any_case := ODIN_OS != .Linux) -> bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	one, other := plain_path(a), plain_path(b)
+	return any_case ? strings.equal_fold(one, other) : one == other
+}
+
 @(private = "file")
 plain_path :: proc(path: string) -> string {
 	slashed, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)

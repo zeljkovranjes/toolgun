@@ -443,6 +443,8 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		model_index_focus()
 	case .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
 		measure_window(w)
+		// What depends on an element's width has the old one in the next frame.
+		w.again = true
 	}
 	return true
 }
@@ -544,6 +546,7 @@ window_frame :: proc(w: ^Ui) {
 }
 
 window_content :: proc() {
+	model_lists_watch()
 	switch ui.kind {
 	case .Main:
 		app_frame()
