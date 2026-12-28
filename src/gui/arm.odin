@@ -88,9 +88,15 @@ Arm_State :: struct {
 	custom:       [presenters.Arm_Target_Choice]string,
 	target:       ^Job,
 	target_path:  string,
+	// The target read last whose outcome was taken note of.
+	target_noted: ^Job,
 	target_edit:  Arm_Edit,
 	output_mode:  Arm_Output_Mode,
 	project:      Field,
+	// The project as Toolgun filled it in, and the last one taken in
+	// (project_follow).
+	filled:       string,
+	seen:         int,
 	model:        Field,
 	existing:     string,
 	options:      usecases.Arm_Convert_Request,
@@ -128,11 +134,7 @@ arm_open_window :: proc() {
 	field_set(&s.fps, "30")
 	model := gui_setting(ARM_MODEL_SETTING)
 	field_set(&s.model, model != "" ? model : usecases.ARM_DEFAULT_OUTPUT)
-	project := gui_setting(ARM_PROJECT_SETTING)
-	if project == "" && app.project.shown != nil {
-		project = app.project.shown.project.project.directory
-	}
-	field_set(&s.project, project)
+	project_fill(&s.project, &s.filled, project_for_tool(ARM_PROJECT_SETTING))
 	arm_stock_start()
 }
 
@@ -385,6 +387,9 @@ arm_target_reopen :: proc() {
 arm_choose_target :: proc(choice: presenters.Arm_Target_Choice) {
 	s := &app.arm
 	s.target_choice = choice
+	if choice == .Custom_Model && s.custom[choice] == "" {
+		s.custom[choice] = strings.clone(project_model({".vmdl"}, bones = true), ui.ctx.allocator)
+	}
 	if (choice == .Custom_Model || choice == .Custom_Hands) && s.custom[choice] == "" {
 		dialog_open_file(choice == .Custom_Model ? .Arm_Target_Model : .Arm_Target_Hands)
 	}
@@ -455,12 +460,25 @@ arm_poll :: proc() {
 	if s.stock != nil && job_done(s.stock) {
 		arm_target_reopen()
 	}
+	if s.target != s.target_noted && (s.target == nil || job_done(s.target)) {
+		s.target_noted = s.target
+		switch {
+		case s.target == nil:
+		case s.target.ok:
+			project_model_opened(s.target_path, bones = true)
+		case:
+			project_model_failed(s.target_path)
+		}
+	}
 	for &f, i in s.files {
 		if f.removed || s.rows_of[i] || f.job == nil || !job_done(f.job) {
 			continue
 		}
 		s.rows_of[i] = true
 		if f.job.ok {
+			if f.job.arm.source.is_model {
+				project_model_opened(f.path, bones = true)
+			}
 			// In the order the files were added, whichever is read first.
 			at := len(s.rows)
 			for row, r in s.rows {
@@ -478,6 +496,15 @@ arm_poll :: proc() {
 	if s.converting != nil && job_done(s.converting) {
 		job_drop(&s.converted)
 		s.converted, s.converting = s.converting, nil
+		if a := &s.converted.arm; s.converted.ok {
+			project_model_wrote(fmt.tprintf("%s/%s", a.request.assets, a.result.output_model), bones = true)
+		}
+	}
+	// Another project was opened in Toolgun.
+	if !arm_busy() {
+		if _, changed := project_follow(&s.seen); changed {
+			project_fill(&s.project, &s.filled, project_for_tool(ARM_PROJECT_SETTING))
+		}
 	}
 }
 

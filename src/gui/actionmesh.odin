@@ -53,6 +53,8 @@ Actionmesh_Panel :: struct {
 	log_unpinned:  bool,
 	setup_closed:  bool,
 	job:           ^Job,
+	// Whether the outcome of the job was taken note of.
+	noted:         bool,
 }
 
 ACTIONMESH_DEMO_URL :: "https://huggingface.co/spaces/facebook/ActionMeshV2"
@@ -181,6 +183,16 @@ actionmesh_set_input :: proc(path: string, update_field := true) {
 	ui.again = true
 }
 
+// Another project was opened in Toolgun.
+actionmesh_follow :: proc() {
+	p := &actionmesh_panel
+	if input := strings.trim_space(field_text(&p.input)); input != "" && !p.output_edited {
+		field_set(&p.output, actionmesh_default_output(input))
+	}
+}
+
+// A new folder beside the input, or in the open project's models for one from
+// outside it.
 @(private = "file")
 actionmesh_default_output :: proc(input: string) -> string {
 	clean := strings.trim_right(strings.trim_space(input), "/\\")
@@ -188,6 +200,9 @@ actionmesh_default_output :: proc(input: string) -> string {
 		return ""
 	}
 	dir := filepath.dir(clean)
+	if project := project_directory(); project != "" && !usecases.project_holds(app.services, project, clean) {
+		dir = project_folder("models")
+	}
 	stem := ""
 	if app.services.files.kind(clean) == .Directory {
 		stem = filepath.base(clean)
@@ -270,7 +285,7 @@ actionmesh_start :: proc(r: usecases.Actionmesh_Request) {
 	job.actionmesh.models = job_text(job, r.models)
 	job.actionmesh.python = job_text(job, r.python)
 	job.actionmesh.blender = job_text(job, r.blender)
-	p.job = job_go(job)
+	p.job, p.noted = job_go(job), false
 }
 
 @(private = "file")
@@ -359,6 +374,12 @@ actionmesh_frame :: proc() {
 		return
 	}
 	actionmesh_take_drops()
+	if job_done(p.job) && !p.noted {
+		p.noted = true
+		if r := p.job.actionmesh; p.job.ok && !r.install && (r.standard || r.mesh) {
+			project_model_wrote(fmt.tprintf("%s/%s", r.output, r.standard ? "standard.fbx" : "mesh.fbx"), bones = true)
+		}
+	}
 	t := ui.theme
 	running := actionmesh_busy()
 	width := min(f32(520), workspace_width())

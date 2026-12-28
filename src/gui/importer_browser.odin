@@ -71,6 +71,10 @@ Import_Workspace :: struct {
 	error:         string,
 	using browser: Browser,
 	output:        Field,
+	// The output as Toolgun filled it in, and the last project taken in
+	// (project_follow).
+	filled:        string,
+	seen:          int,
 
 	hide_asset, hide_destination, hide_source, hide_options, hide_engine, hide_notes: bool,
 }
@@ -310,6 +314,12 @@ import_blocked :: proc(w: ^Import_Workspace) -> string {
 import_frame :: proc(w: ^Import_Workspace, view: Import_View) {
 	b := &w.browser
 	loaded := view.catalog != nil
+	// Another project was opened in Toolgun.
+	if !jobs_busy(w.opening, w.thumbing, w.importing) {
+		if _, changed := project_follow(&w.seen); changed {
+			project_fill(&w.output, &w.filled, project_file())
+		}
+	}
 	if !ui.dragging && len(ui.drops) > 0 {
 		view.open(ui.drops[0])
 		clear(&ui.drops)

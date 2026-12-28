@@ -111,11 +111,11 @@ plan_available :: proc(s: Services, plan: domain.Rig_Export_Plan) -> (error: str
 	return "", .None
 }
 
-// ExportRequest.Default: the character's name made safe, in
-// <Assets>/humanoid_rigger, numbered until nothing it writes exists.
-rig_export_default :: proc(s: Services, character: ^domain.Rig_Character, assets_root: string, allocator := context.allocator) -> domain.Rig_Export_Request {
+// ExportRequest.Default: the character's name made safe, in a folder of the
+// project's Assets, numbered until nothing it writes exists.
+@(private)
+rig_export_default :: proc(s: Services, character: ^domain.Rig_Character, assets_root, folder: string, allocator := context.allocator) -> domain.Rig_Export_Request {
 	name := domain.rig_export_default_name(character.name, allocator)
-	folder, _ := filepath.join({assets_root, domain.RIG_EXPORT_FOLDER}, allocator)
 	if s.files.kind(folder) == .File {
 		return {name, folder, domain.RIG_EXPORT_DEFAULT_FORMATS}
 	}

@@ -54,6 +54,11 @@ Sway_State :: struct {
 		chain, chains, preview, output, model: bool,
 	},
 	output:     Field,
+	// The output as Toolgun filled it in, and the file it was for.
+	filled:     string,
+	output_for: string,
+	// The last project taken in (project_follow).
+	seen:       int,
 	writing:    ^Job,
 	written:    ^Job,
 	camera:     Camera,
@@ -124,11 +129,14 @@ sway_session :: proc() -> ^usecases.Sway_Session {
 	return &s.opened.sway.session
 }
 
+@(private = "file")
+SWAY_READS := [?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".dmx"}
+
 sway_open_file :: proc(path: string) {
 	s := &app.sway
 	lower := strings.to_lower(path, context.temp_allocator)
 	known := false
-	for e in ([?]string{".vmdl", ".fbx", ".glb", ".gltf", ".vrm", ".dmx"}) {
+	for e in SWAY_READS {
 		known ||= strings.has_suffix(lower, e)
 	}
 	if !known {
@@ -298,10 +306,11 @@ sway_poll :: proc() {
 			job_drop(&s.written)
 			sway_play_reset()
 			sway_detect(false)
-			if field_text(&s.output) == "" || s.opened.sway.session.source.kind != .VMDL {
-				field_set(&s.output, sway_default_output(s.path))
-			}
+			project_fill(&s.output, &s.filled, sway_default_output(s.path), anew = s.output_for != s.path)
+			s.output_for = s.path
+			project_model_opened(s.path, bones = true)
 		} else {
+			project_model_failed(s.path)
 			s.error = strings.clone(s.opening.error, ui.ctx.allocator)
 			if s.opened != nil {
 				s.path = strings.clone(s.opened.path, ui.ctx.allocator)
@@ -315,7 +324,11 @@ sway_poll :: proc() {
 		if session := sway_session(); session != nil && s.written.ok {
 			session.existing.unscaled = false
 		}
+		if s.written.ok {
+			project_model_wrote(s.written.sway.result.model_file, bones = true)
+		}
 	}
+	sway_follow()
 	session := sway_session()
 	if session == nil {
 		return
@@ -333,11 +346,27 @@ sway_poll :: proc() {
 	}
 }
 
-// A new model's default path: beside the file, named after it.
+// A new model's default path, named after the file.
 @(private = "file")
 sway_default_output :: proc(path: string) -> string {
-	stem := filepath.stem(path)
-	return fmt.aprintf("%s/%s_sway.vmdl", filepath.dir(path), strings.to_lower(stem, context.temp_allocator), allocator = ui.ctx.allocator)
+	return project_output(path, fmt.tprintf("%s_sway", strings.to_lower(filepath.stem(path), context.temp_allocator)), ".vmdl")
+}
+
+// Another project was opened in Toolgun.
+@(private = "file")
+sway_follow :: proc() {
+	s := &app.sway
+	if sway_busy() || !project_model_ready() {
+		return
+	}
+	if _, changed := project_follow(&s.seen); !changed {
+		return
+	}
+	if sway_session() != nil {
+		project_fill(&s.output, &s.filled, sway_default_output(s.path))
+	} else if model := project_model(SWAY_READS[:], bones = true); model != "" {
+		sway_open_file(model)
+	}
 }
 
 @(private = "file")

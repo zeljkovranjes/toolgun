@@ -64,7 +64,10 @@ asset_check_shot_start :: proc() {
 	} else if check_shot.project != "" {
 		field_set(&s.project, check_shot.project)
 		asset_check_scan()
-	} else if s.scanning == nil {
+	} else if shot.project != "" {
+		field_set(&s.project, shot.project)
+		asset_check_scan()
+	} else {
 		check_shot.phase = 5
 	}
 }

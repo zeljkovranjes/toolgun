@@ -607,6 +607,10 @@ frac_shape :: proc(solids: []Frac_Solid, list: []int) -> (pane: bool, thin, long
 		best = size
 		a := e.x <= e.y && e.x <= e.z ? 0 : e.y <= e.z ? 1 : 2
 		b := e.x >= e.y && e.x >= e.z ? 0 : e.y >= e.z ? 1 : 2
+		if a == b {
+			// A cube: any two axes do.
+			b = 2
+		}
 		thin = {frame[0, a], frame[1, a], frame[2, a]}
 		long = {frame[0, b], frame[1, b], frame[2, b]}
 		pane = e[a] < 0.2 * e[3 - a - b]

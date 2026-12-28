@@ -35,7 +35,12 @@ Asset_Check_Job :: struct {
 Asset_Check_State :: struct {
 	started:        bool,
 	project:        Field,
+	// The project as Toolgun filled it in, and the last one taken in
+	// (project_follow).
+	filled:         string,
+	seen:           int,
 	model, contract: Field,
+	model_filled:   string,
 	model_mode:     bool,
 	scanning:       ^Job,
 	scanned:        ^Job,
@@ -90,11 +95,6 @@ asset_check_open_window :: proc() {
 	s.browser.name = "check"
 	s.finding = -1
 	s.changes_closed = true
-	context.allocator = windows[.Asset_Check].ctx.allocator
-	if project := app.project.path; project != "" {
-		field_set(&s.project, project)
-		asset_check_scan()
-	}
 }
 
 asset_check_window_closed :: proc() {
@@ -160,6 +160,15 @@ asset_check_mode :: proc(model_mode: bool) {
 	s.error = ""
 	job_drop(&s.fixed)
 	job_drop(&s.undone)
+	if model_mode {
+		asset_check_model_fill()
+	}
+}
+
+@(private = "file")
+asset_check_model_fill :: proc() {
+	s := &app.asset_check
+	project_fill(&s.model, &s.model_filled, project_model({".vmdl"}, bones = false))
 }
 
 // Checks the project or model in the fields again.
@@ -273,6 +282,16 @@ asset_check_poll :: proc() {
 		job_drop(&s.fixed)
 		s.undone, s.undoing = s.undoing, nil
 		asset_check_scan()
+	}
+	// Another project was opened in Toolgun: it is checked, unless fixes to
+	// the last one wait for a yes.
+	if !asset_check_busy() && len(s.confirm) == 0 {
+		if _, changed := project_follow(&s.seen); changed {
+			asset_check_model_fill()
+			if project_fill(&s.project, &s.filled, project_file()) && !s.model_mode {
+				asset_check_scan()
+			}
+		}
 	}
 	report := asset_check_report()
 	if report == nil {

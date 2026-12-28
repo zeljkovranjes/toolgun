@@ -97,6 +97,10 @@ Weapon_State :: struct {
 	hold:       int,
 	name:       Field,
 	project:    Field,
+	// The project as Toolgun filled it in, and the last one taken in
+	// (project_follow).
+	filled:     string,
+	seen:       int,
 	folder:     Field,
 	page:       int,
 	clip_filter: Field,
@@ -168,11 +172,7 @@ weapon_open_window :: proc() {
 	}
 	context.allocator = windows[.Weapon].ctx.allocator
 	s.started = true
-	project := gui_setting(WEAPON_PROJECT_SETTING)
-	if project == "" && app.project.shown != nil {
-		project = app.project.shown.project.project.directory
-	}
-	field_set(&s.project, project)
+	project_fill(&s.project, &s.filled, project_for_tool(WEAPON_PROJECT_SETTING))
 	field_set(&s.eye[.Fov], "90")
 }
 
@@ -352,6 +352,7 @@ weapon_poll :: proc() {
 			if s.listing_edited {
 				session.setup.thumbnail, session.setup.category = s.thumbnail, s.category
 			}
+			project_model_opened(s.path, bones = len(session.asset.skeleton.bones) > 0)
 		}
 	}
 	if s.path != "" && s.opening == nil && (s.shown == nil || weapon_key() != s.shown_key) {
@@ -384,6 +385,13 @@ weapon_poll :: proc() {
 	if s.baking != nil && job_done(s.baking) {
 		job_drop(&s.baked)
 		s.baked, s.baking = s.baking, nil
+		if w := &s.baked.weapon; s.baked.ok {
+			project := w.bake.project
+			if strings.equal_fold(filepath.ext(project), ".sbproj") {
+				project = filepath.dir(project)
+			}
+			project_model_wrote(fmt.tprintf("%s/Assets/%s", project, w.baked.model), bones = true)
+		}
 	}
 	if s.stocking != nil && job_done(s.stocking) {
 		job := s.stocking
@@ -396,6 +404,12 @@ weapon_poll :: proc() {
 			s.stock_note = strings.clone(job.error, ui.ctx.allocator)
 		}
 		job_drop(&job)
+	}
+	// Another project was opened in Toolgun.
+	if !weapon_busy() {
+		if _, changed := project_follow(&s.seen); changed {
+			project_fill(&s.project, &s.filled, project_for_tool(WEAPON_PROJECT_SETTING))
+		}
 	}
 }
 
