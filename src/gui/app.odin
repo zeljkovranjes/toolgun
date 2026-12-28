@@ -511,8 +511,26 @@ dialog_request :: proc(purpose: Dialog) -> ^Dialog_Request {
 	return request
 }
 
+// How long a picker may take to show. A window asks for no second one before.
+@(private = "file")
+DIALOG_WAIT_MS :: 5000
+
+// Whether a window may open a picker: a double-click, or another click while
+// the desktop is slow to show the first one, opens no second.
+@(private = "file")
+dialog_free :: proc() -> bool {
+	now := sdl.GetTicks()
+	if ui.picking != 0 && now - ui.picking < DIALOG_WAIT_MS {
+		return false
+	}
+	ui.picking = max(now, 1)
+	return true
+}
+
 dialog_open_folder :: proc(purpose: Dialog, start := "") {
-	sdl.ShowOpenFolderDialog(dialog_done, dialog_request(purpose), ui.window, dialog_location(purpose, start), false)
+	if dialog_free() {
+		sdl.ShowOpenFolderDialog(dialog_done, dialog_request(purpose), ui.window, dialog_location(purpose, start), false)
+	}
 }
 
 // The folder a picker starts in. With a project open that is the current
@@ -643,6 +661,9 @@ dialog_current :: proc(purpose: Dialog) -> (path: string, in_assets: bool) {
 }
 
 dialog_open_file :: proc(purpose: Dialog, many := false) {
+	if !dialog_free() {
+		return
+	}
 	@(static) project := [1]sdl.DialogFileFilter{{name = "s&box project", pattern = "sbproj"}}
 	@(static) json := [1]sdl.DialogFileFilter{{name = "JSON", pattern = "json"}}
 	// The formats the retargeter reads, sources and custom targets alike.
@@ -776,6 +797,9 @@ vmdl_filter := [1]sdl.DialogFileFilter{{name = "s&box model", pattern = "vmdl"}}
 
 // Asks where to write a new file.
 dialog_save_file :: proc(purpose: Dialog) {
+	if !dialog_free() {
+		return
+	}
 	filters: []sdl.DialogFileFilter
 	#partial switch purpose {
 	case .Retarget_Toyxyz_Export:
@@ -798,13 +822,9 @@ dialog_done :: proc "c" (user_data: rawptr, files: [^]cstring, filter: i32) {
 	context = runtime.default_context()
 	context.allocator = runtime.heap_allocator()
 	request := (^Dialog_Request)(user_data)
-	// Cancelled. Zenity's comes as one empty name.
-	if files == nil || files[0] == nil || files[0] == "" {
-		free(request)
-		return
-	}
+	// Cancelled without a name. Zenity's comes as one empty name.
 	count := 0
-	for files[count] != nil {
+	for files != nil && files[count] != nil && files[count] != "" {
 		count += 1
 	}
 	request.paths = make([]string, count)
@@ -826,7 +846,10 @@ dialog_collect :: proc() {
 	for answer in answers {
 		w := &windows[answer.owner]
 		if w.id == answer.id {
-			dialog_deliver(w, answer)
+			w.picking = 0
+			if len(answer.paths) > 0 {
+				dialog_deliver(w, answer)
+			}
 		}
 		for p in answer.paths {
 			delete(p, runtime.heap_allocator())

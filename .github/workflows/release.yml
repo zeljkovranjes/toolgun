@@ -131,7 +131,7 @@ jobs:
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/publish-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.publish_worker_distinguishes_startup_warnings_from_asset_errors,tests.a_compiled_model_is_found_under_its_lowercase_name,tests.a_prop_gets_collision_once
+            -define:ODIN_TEST_NAMES=tests.publish_worker_distinguishes_startup_warnings_from_asset_errors,tests.a_compiled_model_is_found_under_its_lowercase_name,tests.a_prop_gets_collision_once,tests.publish_sees_every_kind_of_collision
 
       - name: Check Source character imports and chibi landmarks
         run: |
@@ -188,7 +188,7 @@ jobs:
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/breakable-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.breakable_pieces_add_up_to_the_model,tests.breakable_seed_decides_the_pieces,tests.breakable_mends_open_thin_and_inverted_parts,tests.breakable_follows_the_impact_and_breaks_twice,tests.breakable_reads_what_a_model_is_made_of,tests.breakable_model_is_written_and_replaced,tests.breakable_leaves_the_rest_of_a_model_alone,tests.breakable_settings_read_back,tests.breakable_cuts_a_cube
+            -define:ODIN_TEST_NAMES=tests.breakable_pieces_add_up_to_the_model,tests.breakable_seed_decides_the_pieces,tests.breakable_mends_open_thin_and_inverted_parts,tests.breakable_follows_the_impact_and_breaks_twice,tests.breakable_reads_what_a_model_is_made_of,tests.breakable_model_is_written_and_replaced,tests.breakable_leaves_the_rest_of_a_model_alone,tests.breakable_settings_read_back,tests.breakable_cuts_a_cube,tests.breakable_keeps_the_collision_a_model_has
 
       - name: Check that files convert to every format and back
         run: |
@@ -196,6 +196,13 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/convert-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.a_converted_scene_stands_and_moves_as_it_did,tests.a_bvh_puts_the_joints_where_they_were,tests.files_convert_to_every_format_and_back,tests.what_a_format_cannot_hold_is_said,tests.an_animation_converts_without_its_mesh
+
+      - name: Check that tools leave ragdolls alone and read models as s&box does
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/bodies-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.lods_leave_a_ragdoll_alone,tests.collision_on_moving_bones_is_not_replaced,tests.lod_model_round_trips_through_its_vmdl,tests.asset_check_makes_no_collision_over_a_ragdoll,tests.asset_check_shows_the_editors_pictures,tests.ragdoll_shapes_alone_leave_sway_its_bodies,tests.disabled_nodes_are_not_in_the_model,tests.face_target_model_opens_its_mesh_file,tests.one_click_is_one_click_on_x11
 
       - name: Check where tools write in a project and which model they start with
         run: |

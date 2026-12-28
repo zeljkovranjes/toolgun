@@ -148,6 +148,9 @@ lod_json :: proc(session: usecases.Lod_Session, result: usecases.Lod_Result, wri
 	}
 	jsondoc.set(&root, "files", files)
 	jsondoc.set(&root, "written", written.written)
+	jsondoc.set(&root, "replaced_levels", num(f64(written.replaced_levels)))
+	jsondoc.set(&root, "replaced_shapes", num(f64(written.replaced_shapes)))
+	jsondoc.set(&root, "replaced_joints", num(f64(written.replaced_joints)))
 	notes := make(jsondoc.Array)
 	for n in session.notes {
 		append(&notes, n)
@@ -169,6 +172,26 @@ lod_json :: proc(session: usecases.Lod_Session, result: usecases.Lod_Result, wri
 	return jsondoc.to_string(root, allocator)
 }
 
+// What a write took the place of in the model, "" for nothing.
+lod_replaced_text :: proc(written: usecases.Lod_Write_Result, allocator := context.temp_allocator) -> string {
+	parts := make([dynamic]string, context.temp_allocator)
+	if n := written.replaced_levels; n > 0 {
+		append(&parts, plural(n, "level of detail", "levels of detail"))
+	}
+	if n := written.replaced_shapes; n > 0 {
+		append(&parts, plural(n, "collision shape", "collision shapes"))
+	}
+	if n := written.replaced_joints; n > 0 {
+		append(&parts, plural(n, "joint", "joints"))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	last := pop(&parts)
+	list := len(parts) > 0 ? fmt.tprintf("%s and %s", strings.join(parts[:], ", ", context.temp_allocator), last) : last
+	return fmt.aprintf("%s %s the model had.", written.written ? "Replaced" : "Would replace", list, allocator = allocator)
+}
+
 // The CLI command that writes what the window would; empty fields are left
 // to their defaults.
 Lod_Command :: struct {
@@ -180,9 +203,10 @@ Lod_Command :: struct {
 	pixel_error:   f32,
 	no_lods:       bool,
 	collision:     domain.Collision_Mode,
-	// Written only when it differs from the model's default (hulls, or none
-	// for a skinned model).
+	// Written only when it differs from the model's default
+	// (usecases.lod_default_collision).
 	default_collision: domain.Collision_Mode,
+	replace_ragdoll:   bool,
 	hulls:         int,
 	hull_vertices: int,
 	resolution:    int,
@@ -236,6 +260,9 @@ lod_command :: proc(c: Lod_Command, allocator := context.temp_allocator) -> stri
 	}
 	if c.surface != "" && c.collision != .None {
 		fmt.sbprintf(&b, " --surface %s", shell_word(c.surface))
+	}
+	if c.replace_ragdoll && c.collision != .None {
+		strings.write_string(&b, " --replace-ragdoll")
 	}
 	return strings.to_string(b)
 }

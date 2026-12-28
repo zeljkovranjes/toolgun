@@ -171,7 +171,8 @@ Usage:
                           [--max-error PERCENT] [--pixel-error PX] [--no-lods]
                           [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
-                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+                          [--replace-ragdoll] [--no-backup] [--dry-run] [--json]
+                          [--timing] [--engine DIR]
   toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR]
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
                           [--animation-only] [--overwrite] [--dry-run] [--json]
@@ -472,7 +473,9 @@ model's size (2; 0 for no limit), and a level that saves under a tenth of the
 triangles of the one before is left out. Collision (--collision) is convex hulls
 split by V-HACD 4 (at most --hulls, 16, of --hull-vertices, 32, each; a model that
 fills its convex hull to within 10% gets that one hull, or a box), one hull,
-a box, a sphere or a capsule; a skinned model gets none unless asked. Each
+a box, a sphere or a capsule. A model that has collision keeps it unless one is
+asked for; one with a ragdoll, joints or a skin keeps it even then, unless
+--replace-ragdoll says to write over it. Each
 shape's surface is guessed from the materials it covers (--surface sets one for
 all). The levels are written as DMX files beside the model and listed in its
 LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
@@ -537,7 +540,8 @@ the pieces of the last time. A mesh file needs --to.
 face copies facial expressions, visemes and blend shapes from a head that has
 them (SOURCE: FBX, glTF/GLB, VRM, DMX, an s&box model, or citizen for the
 install's Citizen) onto one that has not (TARGET: a head, or a whole character,
-as FBX, glTF/GLB, VRM or DMX), by deformation transfer (Sumner and Popovic 2004).
+as FBX, glTF/GLB, VRM or DMX, or an s&box model made of one such file, which is
+read instead), by deformation transfer (Sumner and Popovic 2004).
 The heads are matched by markers found on their geometry (eye corners, nose tip,
 mouth corners, lips, chin, ears), or placed by hand in a --markers file
 (--save-markers writes the ones used, to edit), then the source is fitted onto

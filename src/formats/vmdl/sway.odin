@@ -89,15 +89,18 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 	anchors.joints = make([dynamic]Physics_Joint)
 	for list in kv3.get_array(kv3.get(root, "rootNode"), "children") {
 		class := kv3.get_string(list, "_class")
-		if class != PHYSICS_LIST_CLASS[.Shapes] && class != PHYSICS_LIST_CLASS[.Joints] {
+		if class != PHYSICS_LIST_CLASS[.Shapes] && class != PHYSICS_LIST_CLASS[.Joints] || is_disabled(list) {
 			continue
 		}
 		for folder in kv3.get_array(list, "children") {
-			if !sway_is_folder(folder) {
+			if !sway_is_folder(folder) || is_disabled(folder) {
 				continue
 			}
 			sway.unscaled ||= kv3.get_string(folder, "name") == SWAY_FOLDER_OLD
 			for node in kv3.get_array(folder, "children") {
+				if is_disabled(node) {
+					continue
+				}
 				if kv3.get_string(node, "_class") != "Folder" {
 					read_physics_node(&anchors, node, kv3.get_string(node, "_class"))
 					continue
@@ -116,7 +119,9 @@ read_sway :: proc(text: string, allocator := context.allocator) -> (sway: Sway, 
 				half.r.shapes = make([dynamic]Physics_Shape)
 				half.r.joints = make([dynamic]Physics_Joint)
 				for inner in kv3.get_array(node, "children") {
-					read_physics_node(&half.r, inner, kv3.get_string(inner, "_class"))
+					if !is_disabled(inner) {
+						read_physics_node(&half.r, inner, kv3.get_string(inner, "_class"))
+					}
 				}
 				append(&halves, half)
 			}
