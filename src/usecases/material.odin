@@ -1119,32 +1119,20 @@ decode_extra :: proc(data: []byte, name: string, allocator: runtime.Allocator) -
 	return texture.decode_more(data, name, allocator)
 }
 
-// Converts the planned materials: every texture job on its own thread (a
-// decoded image shared by the jobs that read it), then the material files
-// and, when asked, a model per source model with its materials remapped.
-material_convert :: proc(s: Services, session: ^Material_Session, request: Material_Request, progress: ^Progress = nil, allocator := context.allocator) -> (result: Material_Result, error: string) {
-	context.allocator = allocator
-	start := time.tick_now()
+// Makes and writes a batch's textures, each on its own thread (a decoded image
+// shared by the jobs that read it). A job's result says what became of it; its
+// error is the heap's.
+@(private)
+material_run_jobs :: proc(s: Services, session: ^Material_Session, batch: ^mat.Batch, format: mat.Image_Format, threads: int, dry_run: bool, progress: ^Progress) {
 	mat.init_tables()
-	result.files = make([dynamic]string)
-	result.models = make([dynamic]string)
-	result.notes = make([dynamic]string)
-	result.errors = make([dynamic]string)
-	batch, folder, asset_folder, assets, plan_error := material_plan(s, session, request)
-	if plan_error != "" {
-		return result, plan_error
-	}
-	result.batch = batch
-	result.assets = assets
-	result.folder = folder
 	r := Run {
 		s        = s,
 		session  = session,
-		batch    = &result.batch,
+		batch    = batch,
 		cache    = make(map[string]^Decoded, 64),
 		progress = progress,
-		format   = request.options.format,
-		dry_run  = request.dry_run,
+		format   = format,
+		dry_run  = dry_run,
 	}
 	// Jobs reading the same file run near each other.
 	order := make([]int, len(batch.jobs))
@@ -1158,7 +1146,7 @@ material_convert :: proc(s: Services, session: ^Material_Session, request: Mater
 		return jobs[a].inputs[0] < jobs[b].inputs[0]
 	})
 	r.order = order
-	for &j in result.batch.jobs {
+	for &j in batch.jobs {
 		for k in 0 ..< 3 {
 			f := j.inputs[k]
 			if f == "" {
@@ -1172,7 +1160,7 @@ material_convert :: proc(s: Services, session: ^Material_Session, request: Mater
 			d.refs += 1
 		}
 	}
-	threads := request.threads
+	threads := threads
 	if threads <= 0 {
 		threads = max(1, s.system.threads != nil ? s.system.threads() : 4)
 		// Each worker holds a few full-size images (four 4K layers are
@@ -1208,6 +1196,25 @@ material_convert :: proc(s: Services, session: ^Material_Session, request: Mater
 		}
 		free(d, runtime.heap_allocator())
 	}
+}
+
+// Converts the planned materials: their textures, then the material files
+// and, when asked, a model per source model with its materials remapped.
+material_convert :: proc(s: Services, session: ^Material_Session, request: Material_Request, progress: ^Progress = nil, allocator := context.allocator) -> (result: Material_Result, error: string) {
+	context.allocator = allocator
+	start := time.tick_now()
+	result.files = make([dynamic]string)
+	result.models = make([dynamic]string)
+	result.notes = make([dynamic]string)
+	result.errors = make([dynamic]string)
+	batch, folder, asset_folder, assets, plan_error := material_plan(s, session, request)
+	if plan_error != "" {
+		return result, plan_error
+	}
+	result.batch = batch
+	result.assets = assets
+	result.folder = folder
+	material_run_jobs(s, session, &result.batch, request.options.format, request.threads, request.dry_run, progress)
 	for &j in result.batch.jobs {
 		if !j.result.done {
 			continue

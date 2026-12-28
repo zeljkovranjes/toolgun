@@ -439,7 +439,7 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 	unassigned: []string
 	if source.kind != .VMDL {
 		mesh_folder := join({folder, stem}, context.temp_allocator)
-		planned := plan_materials(s, source, mesh_folder, sbox_path({layout.prefix, stem}, context.temp_allocator), keep_colors = true)
+		planned := plan_materials(s, source, mesh_folder, sbox_path({layout.prefix, stem}, context.temp_allocator), keep_colors = true, names_only = true)
 		copy(names, planned.names)
 		unassigned = planned.unassigned
 		if !exists {
@@ -818,10 +818,12 @@ EMPTY_MODEL :: "{ rootNode = { _class = \"RootNode\" children = [ ] } }"
 @(private = "file")
 breakable_inside_text :: proc(at: string, look: domain.Fracture_Look) -> string {
 	return fmt.tprintf(
-		"// Written by toolgun: the inside of a breakable prop.\nLayer0\n{{\n\tshader \"shaders/complex.shader\"\n\tg_flModelTintAmount \"0.000000\"\n\tTextureColor \"%s_color.png\"\n\tTextureNormal \"%s_normal.png\"\n\tTextureMetalness \"[%.3f 0 0 1]\"\n\tTextureRoughness \"[%.3f 0 0 1]\"\n}}\n",
+		"// Written by toolgun: the inside of a breakable prop.\nLayer0\n{{\n\tshader \"shaders/complex.shader\"\n\tg_flModelTintAmount \"0.000000\"\n\tTextureColor \"%s_color.png\"\n\tTextureNormal \"%s_normal.png\"\n\tg_flMetalness \"%.3f\"\n\tTextureRoughness \"[%.3f %.3f %.3f 0]\"\n}}\n",
 		at,
 		at,
 		look.metal,
+		look.rough,
+		look.rough,
 		look.rough,
 	)
 }

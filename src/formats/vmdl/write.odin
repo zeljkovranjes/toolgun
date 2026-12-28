@@ -672,6 +672,17 @@ Material_Spec :: struct {
 	// Linear, as a model file states it.
 	tint:         [3]f32,
 	metal_rough:  Maybe([2]f32),
+	// The other maps, s&box paths. Where metalness or roughness has none its
+	// number in metal_rough counts.
+	normal:       string,
+	roughness:    string,
+	metalness:    string,
+	occlusion:    string,
+	// The glow: a map ("" for the whole surface), its sRGB tint and its
+	// brightness in stops. A black tint is no glow.
+	glow:         string,
+	glow_tint:    [3]f32,
+	glow_stops:   f32,
 	alpha_test:   bool,
 	cutoff:       f32,
 	translucent:  bool,
@@ -714,6 +725,13 @@ write_material :: proc(m: Material_Spec, allocator := context.allocator) -> stri
 	if m.double_sided {
 		strings.write_string(&b, "\tF_RENDER_BACKFACES 1\n")
 	}
+	if m.metalness != "" {
+		strings.write_string(&b, "\tF_METALNESS_TEXTURE 1\n")
+	}
+	glows := m.glow_tint != {}
+	if glows {
+		strings.write_string(&b, "\tF_SELF_ILLUM 1\n")
+	}
 	if m.color != "" {
 		strings.write_string(&b, "\tTextureColor \"")
 		strings.write_string(&b, m.color)
@@ -736,17 +754,46 @@ write_material :: proc(m: Material_Spec, allocator := context.allocator) -> stri
 		strings.write_string(&b, m.translucency)
 		strings.write_string(&b, "\"\n")
 	}
-	strings.write_string(&b, "\tTextureNormal \"materials/default/default_normal.tga\"\n")
-	if factors, ok := m.metal_rough.?; ok {
-		for field, i in ([2]string{"TextureMetalness", "TextureRoughness"}) {
-			strings.write_string(&b, "\t")
-			strings.write_string(&b, field)
-			strings.write_string(&b, " \"[")
-			strings.write_string(&b, format_number(buffer[:], factors[i]))
-			strings.write_string(&b, " 0 0 1]\"\n")
+	texture_line :: proc(b: ^strings.Builder, field, path: string) {
+		strings.write_byte(b, '\t')
+		strings.write_string(b, field)
+		strings.write_string(b, " \"")
+		strings.write_string(b, path)
+		strings.write_string(b, "\"\n")
+	}
+	texture_line(&b, "TextureNormal", m.normal != "" ? m.normal : "materials/default/default_normal.tga")
+	factors, constant := m.metal_rough.?
+	if m.metalness != "" {
+		texture_line(&b, "TextureMetalness", m.metalness)
+	} else if constant {
+		// Without F_METALNESS_TEXTURE s&box reads this number, not a texture.
+		strings.write_string(&b, "\tg_flMetalness \"")
+		strings.write_string(&b, format_number(buffer[:], factors[0]))
+		strings.write_string(&b, "\"\n")
+	}
+	if m.roughness == "" && constant {
+		strings.write_string(&b, "\tTextureRoughness \"[")
+		for _ in 0 ..< 3 {
+			strings.write_string(&b, format_number(buffer[:], factors[1]))
+			strings.write_byte(&b, ' ')
 		}
+		strings.write_string(&b, "0]\"\n")
 	} else {
-		strings.write_string(&b, "\tTextureRoughness \"materials/default/default_rough.tga\"\n")
+		texture_line(&b, "TextureRoughness", m.roughness != "" ? m.roughness : "materials/default/default_rough.tga")
+	}
+	if m.occlusion != "" {
+		texture_line(&b, "TextureAmbientOcclusion", m.occlusion)
+	}
+	if glows {
+		strings.write_string(&b, "\tg_flSelfIllumAlbedoFactor \"0\"\n\tg_flSelfIllumScale \"1\"\n\tg_flSelfIllumBrightness \"")
+		strings.write_string(&b, format_number(buffer[:], m.glow_stops))
+		strings.write_string(&b, "\"\n\tg_vSelfIllumTint \"[")
+		for c in m.glow_tint {
+			strings.write_string(&b, format_number(buffer[:], c))
+			strings.write_byte(&b, ' ')
+		}
+		strings.write_string(&b, "1]\"\n")
+		texture_line(&b, "TextureSelfIllumMask", m.glow != "" ? m.glow : "[1 1 1 0]")
 	}
 	strings.write_string(&b, "}\n")
 	return strings.to_string(b)

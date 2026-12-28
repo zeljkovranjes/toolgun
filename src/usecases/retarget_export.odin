@@ -4,6 +4,7 @@
 // what is in it, the way humanoid-retargeter writes them.
 package usecases
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
@@ -13,6 +14,7 @@ import "core:crypto"
 import "core:time"
 
 import "../domain"
+import mat "../domain/material"
 import "../formats/dmx"
 import "../formats/model"
 import "../formats/texture"
@@ -1083,6 +1085,52 @@ Planned_Materials :: struct {
 	vmats:      []string,
 	textures:   []Planned_Texture,
 	files:      []Output_File,
+	// The maps besides the colour, made by the Material converter's rules.
+	maps:       mat.Batch,
+	session:    Material_Session,
+}
+
+// The model file's own materials with all their maps, one per material of
+// source: nil where the file's reader has the whole of it.
+@(private = "file")
+materials_with_maps :: proc(s: Services, source: Retarget_Source) -> (session: Material_Session, found: []^mat.Material) {
+	found = make([]^mat.Material, len(source.materials), context.temp_allocator)
+	#partial switch source.kind {
+	case .FBX, .GLTF, .OBJ:
+	case:
+		return
+	}
+	if len(source.materials) == 0 {
+		return
+	}
+	error: string
+	session, error = material_scan(s, {source.path})
+	if error != "" || len(session.models) == 0 {
+		return
+	}
+	scanned := session.models[0]
+	for m, i in source.materials {
+		at := -1
+		if len(scanned.names) == len(source.materials) && (m.name == "" || scanned.names[i] == m.name) {
+			at = i
+		} else {
+			for name, k in scanned.names {
+				if name == m.name {
+					at = k
+					break
+				}
+			}
+		}
+		if at < 0 {
+			continue
+		}
+		full := &session.materials[scanned.materials[at]]
+		glows := mat.has(full.emissive) || full.format == .Gltf && full.emissive_color != {} && full.emissive_strength > 0
+		if mat.has(full.normal) || mat.has(full.roughness) || mat.has(full.metalness) || mat.has(full.occlusion) || glows || full.spec_gloss {
+			found[i] = full
+		}
+	}
+	return
 }
 
 // s&box takes red for blue in a JPEG of 16 pixels (one of 32 is right): a
@@ -1090,8 +1138,9 @@ Planned_Materials :: struct {
 @(private)
 JPEG_SMALLEST :: 32
 
+// names_only leaves the maps besides the colour out, for one who writes no material.
 @(private)
-plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: string, keep_colors := false, overrides: []string = nil) -> (p: Planned_Materials) {
+plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: string, keep_colors := false, overrides: []string = nil, names_only := false) -> (p: Planned_Materials) {
 	n := len(source.materials)
 	bindings := make([]vmdl.Material_Remap, n, context.temp_allocator)
 	p.specs = make([]vmdl.Material_Spec, n)
@@ -1100,6 +1149,11 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 	files := make([dynamic]Output_File)
 	taken := make([dynamic]string, context.temp_allocator)
 	texture_names := make([dynamic]string, context.temp_allocator)
+	p.maps = mat.batch_make()
+	full := make([]^mat.Material, n, context.temp_allocator)
+	if !names_only {
+		p.session, full = materials_with_maps(s, source)
+	}
 	for m, i in source.materials {
 		bindings[i].from = m.name
 		if len(overrides) > 0 && overrides[i] != "" {
@@ -1107,7 +1161,7 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 			continue
 		}
 		textured := m.texture >= 0 && m.texture < len(source.images) && len(source.images[m.texture].pixels) > 0
-		if !textured && !keep_colors && m.alpha != .Blend && domain.material_blank(m.base_color.rgb) {
+		if !textured && !keep_colors && full[i] == nil && m.alpha != .Blend && domain.material_blank(m.base_color.rgb) {
 			continue
 		}
 		safe, _ := domain.unique_name(strings.to_lower(domain.sanitize_clip_name(m.name != "" ? m.name : "material", context.temp_allocator)), taken[:])
@@ -1129,7 +1183,10 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 			spec.tint = m.base_color.xyz
 			spec.metal_rough = m.metal_rough
 		}
-		if textured {
+		if full[i] != nil {
+			plan_maps(s, &p, full[i]^, folder, prefix, &spec, &files)
+		}
+		if textured && spec.color == "" {
 			// One file per image and treatment, shared by the materials using
 			// it, also where two of the file's textures name the same picture.
 			file := ""
@@ -1193,6 +1250,55 @@ plan_materials :: proc(s: Services, source: Retarget_Source, folder, prefix: str
 	return
 }
 
+// A material's maps besides its colour, into its folder's textures: what the
+// Material converter makes of them. A specular-glossiness material's colour is
+// made here too, as its metal parts have theirs in the specular map.
+@(private = "file")
+plan_maps :: proc(s: Services, p: ^Planned_Materials, full: mat.Material, folder, prefix: string, spec: ^vmdl.Material_Spec, files: ^[dynamic]Output_File) {
+	m := full
+	if !m.spec_gloss {
+		m.color, m.opacity = {}, {}
+	}
+	size_of :: proc(data: rawptr, file: string) -> (int, int) {
+		s := (^Services)(data)
+		head, _, ok := s.files.read_from(file, 0, 65536, context.temp_allocator)
+		if !ok {
+			return 0, 0
+		}
+		w, h, _ := texture.image_size(head)
+		return w, h
+	}
+	s := s
+	before := len(p.maps.jobs)
+	mat.add_material(&p.maps, m, {}, {target = .Complex}, join({folder, "materials"}, context.temp_allocator), "", size_of, &s)
+	plan := p.maps.plans[len(p.maps.plans) - 1]
+	for j in p.maps.jobs[before:] {
+		append(files, Output_File{path = j.file, kind = .Texture, note = fmt.aprintf("%s map", strings.to_lower(mat.SLOT_NAMES[j.slot], context.temp_allocator))})
+	}
+	asset :: proc(p: ^Planned_Materials, plan: mat.Plan, slot: mat.Slot, prefix: string) -> string {
+		at := plan.jobs[slot]
+		return at < 0 ? "" : sbox_path({prefix, "materials", "textures", filepath.base(p.maps.jobs[at].file)})
+	}
+	spec.normal = asset(p, plan, .Normal, prefix)
+	spec.roughness = asset(p, plan, .Roughness, prefix)
+	spec.metalness = asset(p, plan, .Metalness, prefix)
+	spec.occlusion = asset(p, plan, .Occlusion, prefix)
+	spec.glow = asset(p, plan, .Emissive, prefix)
+	// An FBX file's shininess says little of its roughness: only glTF's
+	// numbers count.
+	if m.format == .Gltf {
+		spec.metal_rough = [2]f32{m.metalness_factor, m.roughness_factor}
+	}
+	if spec.glow != "" || m.format == .Gltf {
+		spec.glow_tint, spec.glow_stops = mat.material_emission(m, spec.glow != "")
+	}
+	if m.spec_gloss {
+		spec.color = asset(p, plan, .Color, prefix)
+		spec.translucency = asset(p, plan, .Translucency, prefix)
+		spec.tint = m.color_factor.rgb
+	}
+}
+
 @(private)
 write_materials :: proc(s: Services, source: Retarget_Source, p: Planned_Materials) -> (error: string) {
 	scratch: virtual.Arena
@@ -1200,6 +1306,22 @@ write_materials :: proc(s: Services, source: Retarget_Source, p: Planned_Materia
 		return "out of memory"
 	}
 	defer virtual.arena_destroy(&scratch)
+	if len(p.maps.jobs) > 0 {
+		batch, session := p.maps, p.session
+		material_run_jobs(s, &session, &batch, .Png, 0, false, nil)
+		for &j in batch.jobs {
+			if j.result.error != "" {
+				if error == "" {
+					error = strings.clone(j.result.error)
+				}
+				delete(j.result.error, runtime.heap_allocator())
+				j.result.error = ""
+			}
+		}
+		if error != "" {
+			return
+		}
+	}
 	for t in p.textures {
 		context.temp_allocator = virtual.arena_allocator(&scratch)
 		defer free_all(context.temp_allocator)
