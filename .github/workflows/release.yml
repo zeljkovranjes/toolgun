@@ -216,7 +216,7 @@ jobs:
           flags=()
           if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
           odin test tests -out:build/maps-tests -vet -strict-style "${flags[@]}" \
-            -define:ODIN_TEST_NAMES=tests.a_new_model_keeps_every_map,tests.lods_and_breakables_keep_every_map,tests.maps_that_are_not_there_are_not_made_up,tests.a_map_that_cannot_be_read_leaves_the_rest,tests.dead_links_take_no_other_models_maps,tests.materials_without_names_keep_their_own_maps,tests.specular_glossiness_is_tinted_once,tests.asset_check_undo_puts_compiled_files_back,tests.a_weapon_folder_typed_with_backslashes_works,tests.unreal_import_writes_a_chosen_texture
+            -define:ODIN_TEST_NAMES=tests.a_new_model_keeps_every_map,tests.lods_and_breakables_keep_every_map,tests.maps_that_are_not_there_are_not_made_up,tests.a_map_that_cannot_be_read_leaves_the_rest,tests.dead_links_take_no_other_models_maps,tests.a_missing_glow_picture_does_not_light_the_model,tests.materials_without_names_keep_their_own_maps,tests.specular_glossiness_is_tinted_once,tests.asset_check_undo_puts_compiled_files_back,tests.a_weapon_folder_typed_with_backslashes_works,tests.unreal_import_writes_a_chosen_texture
 
       - name: Check where tools write in a project and which model they start with
         run: |

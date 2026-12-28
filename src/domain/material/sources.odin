@@ -172,6 +172,10 @@ from_gltf :: proc(info: gltf.Material_Info, source: string, file: proc(data: raw
 	}
 	if info.emissive_texture.present {
 		m.emissive = map_of(file(data, info.emissive_texture))
+		// The factor is the picture's: without it the whole surface would glow.
+		if !has(m.emissive) {
+			m.emissive_color = {}
+		}
 	}
 	if m.transmission > 0 {
 		m.hint = .Glass
