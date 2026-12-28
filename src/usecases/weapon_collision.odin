@@ -79,7 +79,7 @@ weapon_collision_add :: proc(b: ^Bake, rig: ^weapon.Export_Rig, text: string) ->
 	for &s in physics.shapes {
 		s.bone = bone
 	}
-	physics.markups = []vmdl.Body_Markup{{bone, WEAPON_MASS[b.session.setup.type]}}
+	physics.markups = []vmdl.Body_Markup{{body = bone, mass = WEAPON_MASS[b.session.setup.type]}}
 	out, error := vmdl.splice_physics(text, physics, {.Shapes, .Markups})
 	if error != "" {
 		append(&b.result.notes, fmt.aprintf("The weapon has no collision: %s", error))

@@ -50,6 +50,10 @@ Sway_State :: struct {
 	// The picked chain's name as typed, and the chain it is of (-1 for none).
 	name:       Field,
 	name_for:   int,
+	// The bone its end is to be fastened to, as typed; choosing while the next
+	// click on the model says which.
+	end:        Field,
+	choosing:   bool,
 	closed:     struct {
 		chain, chains, preview, output, model: bool,
 	},
@@ -213,7 +217,7 @@ sway_pick_none :: proc() {
 	for &p in s.picked {
 		p = false
 	}
-	s.cursor, s.name_for = -1, -1
+	s.cursor, s.name_for, s.choosing = -1, -1, false
 }
 
 sway_pick_only :: proc(index: int) {
@@ -267,7 +271,7 @@ sway_add_bone :: proc(name: string) -> string {
 		s.reveal = true
 		return ""
 	}
-	chain, ok := domain.sway_chain_from(session.source.skeleton, s.chains[:], bone, virtual.arena_allocator(&s.arena))
+	chain, ok := domain.sway_chain_from(session.source.skeleton, session.source.meshes, s.chains[:], bone, s.height, virtual.arena_allocator(&s.arena))
 	if !ok {
 		return "Choose a non-control bone with a parent to hang from."
 	}
@@ -442,6 +446,10 @@ sway_color :: proc(c: domain.Sway_Chain) -> clay.Color {
 		return {146, 163, 252, 255}
 	case .Tentacle:
 		return {224, 108, 176, 255}
+	case .Flap:
+		return {214, 186, 128, 255}
+	case .Wire:
+		return {132, 176, 196, 255}
 	}
 	return t.accent_text
 }
@@ -533,6 +541,91 @@ sway_pick :: proc(box: clay.BoundingBox) -> int {
 	return best_d <= px(8) ? best : -1
 }
 
+// The bone whose joint is nearest the pointer on screen, within a few pixels;
+// -1 for none. Bones that carry no skin are not drawn, so not found either.
+@(private = "file")
+sway_bone_at :: proc(box: clay.BoundingBox) -> int {
+	s := &app.sway
+	view := &s.view
+	session := sway_session()
+	if session == nil || view.source == nil {
+		return -1
+	}
+	rows := camera_rows(view, s.camera)
+	origin, scale := camera_fit(view, s.camera, box)
+	best, best_d := -1, px(14)
+	for _, i in session.source.skeleton.bones {
+		if at, _ := sway_chain_of(i); at >= 0 || !view.weighted[i] {
+			continue
+		}
+		p, _ := project(rows, origin, scale, view.look, view.joints[i])
+		if d := linalg.length(ui.pointer - p); d < best_d {
+			best, best_d = i, d
+		}
+	}
+	return best
+}
+
+// Fastens the picked chain's end to a bone; no bone leaves it choosing.
+@(private = "file")
+sway_fasten_to :: proc(bone: int) {
+	s := &app.sway
+	session := sway_session()
+	if session == nil || bone < 0 || s.cursor < 0 || s.cursor >= len(s.chains) {
+		return
+	}
+	problem := domain.sway_fasten(&s.chains[s.cursor], session.source.skeleton, bone, s.height, session.unit_meters)
+	s.error = strings.clone(problem, ui.ctx.allocator)
+	s.chains[s.cursor].edited = true
+	s.choosing = false
+	if problem == "" {
+		field_set(&s.end, "")
+		s.posed = true
+	}
+}
+
+// Where the picked chain's far end is held besides.
+@(private = "file")
+sway_end_editor :: proc(index: int) {
+	s := &app.sway
+	t := ui.theme
+	c := s.chains[index]
+	if c.end.name != "" {
+		if row() {
+			label(fmt.tprintf("Its end is fastened to %s", elide(c.end.name, .Regular, pxu(SIZE_SMALL), px(120))), t.text, SIZE_SMALL, wrap = .None)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if link("sway-end-off", "Let go", size = SIZE_SMALL) {
+				s.chains[index].end = {}
+				s.chains[index].edited = true
+			}
+		}
+		return
+	}
+	label("Fasten the end to", t.text_muted, SIZE_SMALL, wrap = .None)
+	if row() {
+		_ = field("sway-end", &s.end, "A bone, by name", path = true)
+		if button("sway-end-go", "Fasten", enabled = strings.trim_space(field_text(&s.end)) != "") {
+			s.cursor = index
+			name := strings.trim_space(field_text(&s.end))
+			bone := -1
+			for b, i in sway_session().source.skeleton.bones {
+				if strings.equal_fold(b.name, name) {
+					bone = i
+				}
+			}
+			if bone < 0 {
+				s.error = fmt.aprintf("The model has no bone named %s.", name, allocator = ui.ctx.allocator)
+			}
+			sway_fasten_to(bone)
+		}
+	}
+	if link("sway-end-choose", s.choosing ? "Click a bone in the preview, or here to stop" : "Choose it in the preview", size = SIZE_SMALL) {
+		s.cursor = index
+		s.choosing = !s.choosing
+		s.camera.show_bones = true
+	}
+}
+
 // Orbit by dragging, zoom with the wheel, click a chain to pick it (Ctrl adds
 // to what is picked).
 @(private = "file")
@@ -542,6 +635,11 @@ sway_preview_input :: proc(canvas: clay.ElementId) {
 	if ui.released && s.camera.dragging {
 		if !s.camera.moved {
 			if data := clay.GetElementData(canvas); data.found {
+				if s.choosing {
+					sway_fasten_to(sway_bone_at(data.boundingBox))
+					s.camera.dragging, s.camera.moved = false, false
+					return
+				}
 				hit := sway_pick(data.boundingBox)
 				if sdl.GetModState() & CTRL != {} {
 					if hit >= 0 {
@@ -1093,6 +1191,9 @@ sway_chain_editor :: proc() {
 		if count != 1 {
 			return
 		}
+		if c.settings.on && c.hold.joint != .Null {
+			sway_end_editor(first)
+		}
 		if other := domain.sway_continuation(s.chains[:], session.source.skeleton, first); other >= 0 {
 			if button("sway-merge", fmt.tprintf("Join with %s", elide(s.chains[other].name, .Regular, pxu(SIZE_BODY), px(150)))) {
 				if domain.sway_merge(&s.chains, session.source.skeleton, first, virtual.arena_allocator(&s.arena)) {
@@ -1192,7 +1293,7 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 	}
 	joint := shared ? int(h.joint) : -1
 	if sway_choice("Joint", "sway-joint", names[:], &joint, "Mixed") && (!shared || joint != int(h.joint)) {
-		h = domain.SWAY_HOLDS[domain.Sway_Joint(joint)]
+		h = domain.sway_joint_hold(c, domain.Sway_Joint(joint))
 		changed, chosen = true, true
 	}
 	if !shared && !changed {
@@ -1210,14 +1311,27 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		along := domain.sway_along(c, rig.position)
 		axes: [domain.Sway_Axis]string
 		for &name, axis in axes {
+			if axis == .Width && c.face != .Width && h.axis != .Width {
+				// Its width lies along one of the body's own ways.
+				continue
+			}
 			way, _ := domain.sway_way(rig, along, axis)
 			name = way == .Bone && h.joint == .Prismatic ? "In and out" : presenters.SWAY_WAY_NAMES[way]
 		}
-		if row(SPACE_1) {
-			for name, axis in axes {
-				if button("sway-axis", name, h.axis == axis ? .Primary : .Normal, index = u32(axis)) && h.axis != axis {
-					h.axis = axis
-					changed = true
+		// The body's own ways, and below them a slanted flap's.
+		for own in ([2]bool{true, false}) {
+			if !own && axes[.Width] == "" {
+				continue
+			}
+			if row(SPACE_1) {
+				for name, axis in axes {
+					if own != (axis != .Width) {
+						continue
+					}
+					if button("sway-axis", name, h.axis == axis ? .Primary : .Normal, index = u32(axis)) && h.axis != axis {
+						h.axis, h.way = axis, axis == .Width ? c.out : {}
+						changed = true
+					}
 				}
 			}
 		}
@@ -1234,6 +1348,8 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 			if h.joint == .Prismatic {
 				low, high = "Furthest in", "Furthest out"
 			}
+		case .Width:
+			low, high = "Furthest shut", "Furthest open"
 		}
 		unit := h.joint == .Prismatic ? "cm" : "degrees"
 		step: f32 = h.joint == .Prismatic ? 0.5 : 1
@@ -1265,7 +1381,7 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		}
 		x := &s.chains[i]
 		if x.hold.joint != h.joint {
-			x.hold, x.edited = h, true
+			x.hold, x.edited = domain.sway_joint_hold(x^, h.joint), true
 			continue
 		}
 		if chosen {
@@ -1278,7 +1394,7 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 			x.hold.loose = h.loose
 		}
 		if h.axis != c.hold.axis {
-			x.hold.axis = h.axis
+			x.hold.axis, x.hold.way = h.axis, h.axis == .Width ? x.out : {}
 		}
 		if h.swing != c.hold.swing {
 			x.hold.swing = h.swing
@@ -1304,8 +1420,10 @@ sway_output_panel :: proc() {
 	t := ui.theme
 	session := sway_session()
 	if column(SPACE_2) {
-		if session != nil && usecases.sway_unscaled(session^) {
-			label(usecases.SWAY_UNSCALED_NOTE, t.warning, SIZE_SMALL)
+		if session != nil {
+			if note := usecases.sway_outdated(session^); note != "" {
+				label(note, t.warning, SIZE_SMALL)
+			}
 		}
 		if session == nil || session.source.kind == .VMDL {
 			muted("Backs up the model, then writes a body and a joint for each swayed bone into a \"Loose_bones\" folder of its physics lists. A ragdoll beside them stays as it is.", SIZE_SMALL)

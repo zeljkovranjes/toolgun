@@ -131,7 +131,7 @@ export_physics :: proc(s: Services, source: Retarget_Source, options: Export_Opt
 		mapping, _ := retarget_detect(s, source.skeleton, retarget_presets(s, context.temp_allocator))
 		chains, height := sway_chains({source = source, mapping = mapping, node_scale = 1}, context.temp_allocator)
 		if count, bones := domain.sway_counts(chains[:]); bones > 0 {
-			sway = domain.sway_modeldoc(chains[:], source.skeleton, height, 1, nil, context.temp_allocator)
+			sway = domain.sway_modeldoc(chains[:], source.skeleton, height, 1, nil, context.temp_allocator, domain.sway_legs(source.skeleton, mapping, context.temp_allocator))
 			append(notes, fmt.aprintf("Sway: %d loose chains, %d bones. %s", count, bones, SWAY_RUNTIME_NOTE))
 		} else {
 			append(notes, "Sway: no loose chains detected. Use the Sway tool to choose bones manually.")

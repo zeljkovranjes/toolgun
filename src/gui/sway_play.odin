@@ -457,6 +457,59 @@ sway_step :: proc(local, posed, rest: []domain.Transform, chain, place: []int, w
 		turn := linalg.quaternion_between_two_vector3_f32(home, way)
 		posed[i].rotation = turn * target.rotation
 	}
+	for c in s.chains {
+		if c.settings.on && c.end.name != "" && c.hold.joint != .Null && c.hold.joint != .Prismatic {
+			sway_reach_end(c, posed, rest, step)
+		}
+	}
+}
+
+// Brings a chain's far end back to the bone it is fastened to: from there and
+// from its root in turn, each bone keeping its length.
+@(private = "file")
+sway_reach_end :: proc(c: domain.Sway_Chain, posed, rest: []domain.Transform, step: f32) {
+	p := &app.sway.play
+	count := len(c.bones)
+	at := make([][3]f32, count + 1, context.temp_allocator)
+	length := make([]f32, count, context.temp_allocator)
+	last := c.bones[count - 1]
+	for b, k in c.bones {
+		at[k] = posed[b].translation
+		at[k + 1] = p.tips[b].live ? p.tips[b].at : posed[b].translation
+		length[k] = linalg.length(at[k + 1] - at[k])
+	}
+	from := make([][3]f32, count + 1, context.temp_allocator)
+	copy(from, at)
+	hook := rest[c.end.bone]
+	held := posed[c.end.bone]
+	goal := held.translation + model.rotate(held.rotation, model.rotate(linalg.quaternion_inverse(hook.rotation), rest[last].translation + c.tip_way * c.tip - hook.translation))
+	for _ in 0 ..< 12 {
+		at[count] = goal
+		for k := count - 1; k >= 0; k -= 1 {
+			if way := at[k] - at[k + 1]; linalg.length(way) > 1e-6 {
+				at[k] = at[k + 1] + linalg.normalize(way) * length[k]
+			}
+		}
+		at[0] = from[0]
+		for k in 0 ..< count {
+			if way := at[k + 1] - at[k]; linalg.length(way) > 1e-6 {
+				at[k + 1] = at[k] + linalg.normalize(way) * length[k]
+			}
+		}
+	}
+	for b, k in c.bones {
+		if length[k] < 1e-6 {
+			continue
+		}
+		turn := linalg.quaternion_between_two_vector3_f32(linalg.normalize(from[k + 1] - from[k]), linalg.normalize(at[k + 1] - at[k]))
+		posed[b].translation, posed[b].rotation = at[k], turn * posed[b].rotation
+		tip := &p.tips[b]
+		if step > 0 {
+			tip.speed += (at[k + 1] - tip.at) / step
+		}
+		tip.at = at[k + 1]
+		tip.root = at[k]
+	}
 }
 
 // The line a hinge turns about, in the model at rest; none for one about the
