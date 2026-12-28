@@ -168,10 +168,11 @@ switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string
 	if len(editors_with_project(s, filepath.dir(sbproj))) > 0 || progress_cancelled(progress) {
 		return nil, "", true
 	}
+	// Said before: one that is picked meanwhile waits for this one.
+	sync.atomic_store(&progress.held, false)
+	sync.atomic_store(&progress.started, true)
 	command, error, ok = open_in_editor(s, engine, sbproj, allocator = allocator)
 	if ok {
-		sync.atomic_store(&progress.held, false)
-		sync.atomic_store(&progress.started, true)
 		editor_seen(s, filepath.dir(sbproj), progress, patience.start, &look)
 	}
 	return

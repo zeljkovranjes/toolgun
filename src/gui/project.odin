@@ -79,9 +79,12 @@ project_poll :: proc() {
 					go(.Project)
 				}
 			} else {
-				if directory != s.directory && !app.services.files.same(directory, s.directory) {
+				other := directory != s.directory && !app.services.files.same(directory, s.directory)
+				if other {
 					project_move_editor(directory)
 					s.directory = strings.clone(directory, ui.ctx.allocator)
+				}
+				if other || s.path != s.file {
 					s.opened += 1
 					for &w in windows {
 						w.again = true
