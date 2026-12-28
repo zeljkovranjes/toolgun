@@ -502,6 +502,12 @@ retarget_poll :: proc() {
 			if !job.ok {
 				if onto {
 					project_model_failed(rig.path)
+					if s.target_default && s.target_index < 0 {
+						// Nobody chose it: another one is offered in its place.
+						rig.path = ""
+						job_drop(&job)
+						continue
+					}
 				}
 				rig.error = strings.clone(job.error, ui.ctx.allocator)
 				job_drop(&job)
@@ -568,6 +574,7 @@ retarget_start_target :: proc() -> bool {
 	}
 	s.target_index = -1
 	rig_open(.Target, model, show = s.rigs[.Source].path == "")
+	s.target_default = true
 	return true
 }
 
@@ -587,7 +594,10 @@ retarget_follow :: proc() {
 	actionmesh_follow()
 	onto := &s.rigs[.Target]
 	if onto.path == "" || s.target_default && !onto.edited && s.rigs[.Source].path == "" {
-		retarget_start_target()
+		if !retarget_start_target() && s.target_index < 0 {
+			// It has none: the install's armature is the target again.
+			onto.path = ""
+		}
 	}
 }
 

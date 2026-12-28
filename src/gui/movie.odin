@@ -93,7 +93,17 @@ movie_project_follow :: proc(m: ^Movie_Link, busy: bool) -> (directory: string, 
 // Reports whether it is a project.
 movie_project_set :: proc(m: ^Movie_Link, path: string) -> bool {
 	field_set(&m.project, path)
-	hold_put_text(&m.root, usecases.hold_project(app.services, path, context.temp_allocator), m.window)
+	root := usecases.hold_project(app.services, path, context.temp_allocator)
+	if root != m.root {
+		// What was asked for was in the other project.
+		if m.request != "" {
+			usecases.hold_ask_back(app.services, m.root, m.request)
+		}
+		for text in ([]^string{&m.request, &m.asked, &m.movie}) {
+			hold_put_text(text, "", m.window)
+		}
+	}
+	hold_put_text(&m.root, root, m.window)
 	hold_put_text(&m.note, "", m.window)
 	if m.root == "" {
 		return false
@@ -146,8 +156,13 @@ movie_look :: proc(m: ^Movie_Link, patience: u64) -> Movie_Answer {
 		m.live = usecases.hold_live_parse(m.root, text, allocator)
 		ui.again = true
 	}
+	message, answered := usecases.hold_live_answer(&m.live, m.request)
+	if answered && message != m.live.message {
+		// Another window was answered after this one.
+		hold_put_text(&m.live.message, message, m.window)
+	}
 	switch {
-	case m.movie != "" && m.live.request == m.request:
+	case m.movie != "" && answered:
 		hold_put_text(&m.movie, "", m.window)
 		hold_put_text(&m.request, "", m.window)
 		ui.again = true
@@ -156,10 +171,11 @@ movie_look :: proc(m: ^Movie_Link, patience: u64) -> Movie_Answer {
 		if now - m.asked_at > MOVIE_SWITCH_PATIENCE {
 			usecases.hold_ask_back(app.services, m.root, m.request)
 			hold_put_text(&m.movie, "", m.window)
+			hold_put_text(&m.request, "", m.window)
 			hold_put_text(&m.note, "s&box did not answer. Look whether it is busy or closed.", m.window)
 			ui.again = true
 		}
-	case m.request != "" && m.live.request == m.request:
+	case answered:
 		hold_put_text(&m.asked, "", m.window)
 		hold_put_text(&m.request, "", m.window)
 		ui.again = true

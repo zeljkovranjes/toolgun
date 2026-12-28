@@ -120,8 +120,13 @@ public sealed class HoldMovie
 	{
 		if ( Open() is not { } session )
 			return false;
-		session.GetOrCreateTrack( renderer );
-		session.TrackList.Update();
+		// As one dragged in: a step to undo, and a change to save.
+		using ( (IDisposable)session.History.Push( "Create New Track(s)" ) )
+		{
+			session.GetOrCreateTrack( renderer );
+			session.TrackList.Update();
+			Call( (object)session, "ClipModified" );
+		}
 		return true;
 	} );
 

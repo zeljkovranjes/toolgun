@@ -79,6 +79,9 @@ Hold_State :: struct {
 	using link: Movie_Link,
 	entries:   []usecases.Hold_Entry,
 	folder:    string,
+	// When the character of the project was shown last, as it was when an
+	// animation from a file stayed open: only a later one takes its place.
+	passed:    i64,
 	// A motion read with its character; the last result; the item's shape.
 	opening:   ^Job,
 	shown:     ^Job,
@@ -835,6 +838,7 @@ hold_poll :: proc() {
 		if session != nil && usecases.hold_from_file(session) {
 			// An animation from a file stays open: only what it is for changes.
 			_ = movie_project_set(&s.link, directory)
+			s.passed = usecases.hold_shown_at(app.services, s.root)
 			hold_entries_read()
 		} else {
 			hold_project_set(directory)
@@ -869,7 +873,8 @@ hold_poll :: proc() {
 	}
 	// What Movie Maker did meanwhile: another character, another motion,
 	// something set there.
-	if folder := usecases.hold_shown(app.services, s.root, context.temp_allocator); folder != "" && folder != s.folder && s.opening == nil {
+	if folder := usecases.hold_shown(app.services, s.root, context.temp_allocator); folder != "" && folder != s.folder && s.opening == nil && (s.passed == 0 || usecases.hold_shown_at(app.services, s.root) != s.passed) {
+		s.passed = 0
 		hold_entries_read()
 		hold_open(folder)
 		return

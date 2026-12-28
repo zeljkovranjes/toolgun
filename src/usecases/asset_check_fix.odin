@@ -271,24 +271,47 @@ editors_with_project :: proc(s: Services, project_dir: string) -> []int {
 		}
 		line := forward(p.command_line)
 		lower := strings.to_lower(line, context.temp_allocator)
-		if names_folder(line, folder) || names_folder(lower, windows) || ODIN_OS == .Windows && names_folder(lower, strings.to_lower(folder, context.temp_allocator)) {
+		if names_folder(line, folder) || names_folder(lower, windows) || ODIN_OS == .Windows && names_folder(lower, strings.to_lower(folder, context.temp_allocator)) || s.files.same != nil && s.files.same(project_named(line), folder) {
 			append(&pids, p.pid)
 		}
 	}
 	return pids[:]
 }
 
+// The folder of the project a command line names, which may be written through a
+// link; "" without one.
+@(private = "file")
+project_named :: proc(line: string) -> string {
+	FLAG :: "-project"
+	at := strings.index(line, FLAG)
+	if at < 0 {
+		return ""
+	}
+	path := strings.trim_left(line[at + len(FLAG):], " =\"")
+	end := strings.index(path, domain.PROJECT_EXTENSION)
+	return end < 0 ? "" : filepath.dir(path[:end])
+}
+
 // Whether a command line has a path to folder or into it: my_game is not in
-// my_game2.
+// my_game2, "my game 2" or backup/my_game.
 @(private = "file")
 names_folder :: proc(line, folder: string) -> bool {
-	for rest := line; folder != ""; {
-		at := strings.index(rest, folder)
+	for from := 0; folder != ""; {
+		at := strings.index(line[from:], folder)
 		if at < 0 {
 			return false
 		}
-		rest = rest[at + len(folder):]
-		if rest == "" || rest[0] == '/' || rest[0] == '"' || rest[0] == ' ' {
+		at += from
+		from = at + len(folder)
+		if at > 0 && !strings.contains_rune(" \"'=", rune(line[at - 1])) {
+			continue
+		}
+		rest := line[from:]
+		if rest == "" || rest[0] == '/' || rest[0] == '"' {
+			return true
+		}
+		// A space ends it only before the next option.
+		if next := strings.trim_left(rest, " "); len(next) < len(rest) && (next == "" || next[0] == '-' || next[0] == '+') {
 			return true
 		}
 	}

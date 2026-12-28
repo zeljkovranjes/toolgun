@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 import "../src/domain"
 import "../src/usecases"
@@ -69,7 +70,7 @@ the_editor_follows_the_project :: proc(t: ^testing.T) {
 	sync.mutex_guard(&desk_lock)
 	engine := domain.Engine{path = "/sbox/game", executable = "sbox"}
 	go :: proc(s: usecases.Services, engine: domain.Engine) -> (string, bool) {
-		_, error, ok := usecases.switch_editor(s, engine, "/work/my_game", "/work/film/film.sbproj", nil, context.temp_allocator)
+		_, error, ok := usecases.switch_editor(s, engine, "/work/my_game", "/work/film/film.sbproj", nil, allocator = context.temp_allocator)
 		return error, ok
 	}
 	// Asked once, though its window comes late and the user takes a while.
@@ -79,8 +80,8 @@ the_editor_follows_the_project :: proc(t: ^testing.T) {
 	testing.expect(t, ok && error == "")
 	testing.expect_value(t, desk.closed, 1)
 	testing.expect_value(t, desk.started, "/sbox/game/sbox-dev -project /work/film/film.sbproj")
-	// No editor has it, or only one with a project whose name starts the same.
-	for other in ([?]string{"", `/sbox/game/sbox-dev -project /work/my_game2/my_game2.sbproj`}) {
+	// No editor has it, or only one with a project whose folder starts or ends the same.
+	for other in ([?]string{"", `/sbox/game/sbox-dev -project /work/my_game2/my_game2.sbproj`, `/sbox/game/sbox-dev -project /work/my_game 2/my_game.sbproj`, `/sbox/game/sbox-dev -project "/work/my_game 2/my_game.sbproj"`, `/sbox/game/sbox-dev -project /mnt/backup/work/my_game/my_game.sbproj`}) {
 		s = other == "" ? desk_services() : desk_services(other)
 		_, ok = go(s, engine)
 		testing.expect(t, ok)
@@ -93,11 +94,40 @@ the_editor_follows_the_project :: proc(t: ^testing.T) {
 	error, ok = go(s, engine)
 	testing.expect(t, !ok && error != "")
 	testing.expect_value(t, desk.started, "")
+	// It is found by its folder alone, before another option, under Proton, and through a link.
+	for line in ([?]string{`/sbox/game/sbox-dev -project /work/my_game -novid`, `/sbox/game/sbox-dev -novid -project "/work/my_game"`, `Z:\sbox\sbox-dev.exe -project Z:\work\my_game\my_game.sbproj`, `/sbox/game/sbox-dev -project /link/to it/my_game.sbproj`}) {
+		s = desk_services(line)
+		s.files.same = proc(a, b: string) -> bool {return a == "/link/to it" && b == "/work/my_game"}
+		_, ok = go(s, engine)
+		testing.expect(t, ok)
+		testing.expect_value(t, desk.closed, 1)
+	}
+	SOON :: usecases.Editor_Patience{400 * time.Millisecond, 400 * time.Millisecond}
+	// No window of it can be found, or it stays open: that ends with a word, not never.
+	for never in 0 ..< 2 {
+		s = desk_services(`/sbox/game/sbox-dev -project /work/my_game/my_game.sbproj`)
+		desk.starting, desk.thinking = never == 0 ? 1000 : 0, 1000
+		_, error, ok = usecases.switch_editor(s, engine, "/work/my_game", "/work/film/film.sbproj", nil, patience = SOON, allocator = context.temp_allocator)
+		testing.expect(t, !ok && error != "")
+		testing.expect_value(t, desk.started, "")
+	}
+	// Back to the project whose editor is closing: it opens again and is not asked twice.
+	s = desk_services(`/sbox/game/sbox-dev -project /work/my_game/my_game.sbproj`)
+	desk.closed, desk.thinking = 1, 3
+	_, _, ok = usecases.switch_editor(s, engine, "/work/my_game", "/work/my_game/my_game.sbproj", nil, again = true, allocator = context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, desk.closed, 1)
+	testing.expect_value(t, desk.started, "/sbox/game/sbox-dev -project /work/my_game/my_game.sbproj")
+	// On to a third one while the first is gone already.
+	s = desk_services()
+	_, _, ok = usecases.switch_editor(s, engine, "/work/my_game", "/work/film/film.sbproj", nil, again = true, allocator = context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, desk.started, "/sbox/game/sbox-dev -project /work/film/film.sbproj")
 	// The user keeps it open.
 	s = desk_services(`/sbox/game/sbox-dev -project /work/my_game/my_game.sbproj`)
 	desk.thinking = 1000
 	progress := usecases.Progress{cancelled = true}
-	_, _, ok = usecases.switch_editor(s, engine, "/work/my_game", "/work/film/film.sbproj", &progress, context.temp_allocator)
+	_, _, ok = usecases.switch_editor(s, engine, "/work/my_game", "/work/film/film.sbproj", &progress, allocator = context.temp_allocator)
 	testing.expect(t, ok)
 	testing.expect_value(t, desk.started, "")
 }

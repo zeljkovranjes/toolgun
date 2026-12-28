@@ -31,6 +31,11 @@ Project_State :: struct {
 	// The editor going from the last project to this one, and why it did not.
 	moving:  ^Job,
 	unmoved: string,
+	// The project it goes from, and what is not saved there: until that is
+	// done, or it is to close anyway, nothing closes.
+	leaving, leaving_title: string,
+	held:    string,
+	held_at: u64,
 	// The model each window failed to read last: not offered there again.
 	refused:   [Window]string,
 }
@@ -65,7 +70,12 @@ project_poll :: proc() {
 		s.shown, s.loading = s.loading, nil
 		if s.shown.ok {
 			s.path = strings.clone(s.shown.project.path, ui.ctx.allocator)
-			if directory := project_directory(); directory != s.directory {
+			// One that cannot be read is no other project: s&box and the tools stay.
+			if directory := project_directory(); s.shown.project.error != "" {
+				if s.switched {
+					go(.Project)
+				}
+			} else if directory != s.directory && !app.services.files.same(directory, s.directory) {
 				project_move_editor()
 				s.directory = strings.clone(directory, ui.ctx.allocator)
 				s.title = strings.clone(project_title(s.shown.project), ui.ctx.allocator)
@@ -81,6 +91,12 @@ project_poll :: proc() {
 		}
 		s.switched = false
 		ui.again = true
+	}
+	if now := sdl.GetTicks(); s.held != "" && now - s.held_at > 1000 {
+		s.held_at = now
+		if project_unsaved(s.leaving) == "" {
+			project_close_editor()
+		}
 	}
 	if job_done(s.moving) {
 		s.unmoved = strings.clone(s.moving.error, ui.ctx.allocator)
@@ -126,22 +142,55 @@ project_follow :: proc(seen: ^int) -> (directory: string, changed: bool) {
 @(private = "file")
 project_move_editor :: proc() {
 	s := &app.project
-	from, title := s.directory, s.title
-	if s.moving != nil {
-		// Still on its way out of the one before.
-		from, title = strings.clone(s.moving.folder, context.temp_allocator), strings.clone(s.moving.title, context.temp_allocator)
+	asked := false
+	switch {
+	case s.moving != nil:
+		// Still on its way out of the one before, which may have been asked to close.
+		s.leaving, s.leaving_title = strings.clone(s.moving.folder, ui.ctx.allocator), strings.clone(s.moving.title, ui.ctx.allocator)
+		asked = usecases.progress_count(&s.moving.progress) > 0
+	case s.held == "":
+		s.leaving, s.leaving_title = s.directory, s.title
 	}
 	job_drop(&s.moving)
-	s.unmoved = ""
-	if from == "" || from == project_directory() || app.engine == nil {
+	s.unmoved, s.held = "", ""
+	if s.leaving == "" || s.leaving == project_directory() && !asked || app.engine == nil {
 		return
 	}
+	if !asked {
+		s.held = strings.clone(project_unsaved(s.leaving), ui.ctx.allocator)
+		s.held_at = sdl.GetTicks()
+	}
+	if s.held == "" {
+		project_close_editor(asked)
+	}
+}
+
+@(private = "file")
+project_close_editor :: proc(asked := false) {
+	s := &app.project
 	job := job_new(.Switch_Editor)
 	job.path = job_text(job, s.path)
-	job.folder = job_text(job, from)
-	job.title = job_text(job, title)
+	job.folder = job_text(job, s.leaving)
+	job.title = job_text(job, s.leaving_title)
+	job.on = asked
 	job.engine = app.engine
+	s.held = ""
 	s.moving = job_go(job)
+}
+
+// What would be lost with the s&box editor of a project because s&box does not
+// ask about it when it closes, or "".
+@(private = "file")
+project_unsaved :: proc(directory: string) -> string {
+	switch {
+	case !usecases.editor_running(app.services):
+		return ""
+	case motion_unsaved(directory):
+		return "MotionBricks has changes that are not saved."
+	case usecases.hold_pending(app.services, directory):
+		return "Movie Maker has a change that is not applied."
+	}
+	return ""
 }
 
 // No project is open any more. The tools keep the one they have.
@@ -151,7 +200,7 @@ project_close :: proc() {
 	job_drop(&s.loading)
 	job_drop(&s.opening)
 	job_drop(&s.moving)
-	s.path, s.directory, s.title, s.message, s.command, s.unmoved = "", "", "", "", "", ""
+	s.path, s.directory, s.title, s.message, s.command, s.unmoved, s.held = "", "", "", "", "", "", ""
 	if app.screen == .Project {
 		go(.Home)
 	}
@@ -170,6 +219,20 @@ project_bar :: proc() {
 	}
 	name := s.shown != nil && s.shown.ok ? project_title(s.shown.project) : filepath.stem(s.path)
 	menu := min(f32(240), ui.width / ui.scale * 0.4)
+	failed := s.shown != nil && (!s.shown.ok || s.shown.project.error != "")
+	note, action := "", ""
+	switch {
+	case s.held != "":
+		note, action = s.held, "Close anyway"
+	case s.moving != nil && job_slow(s.moving, 500):
+		note, action = fmt_tprint("Closing ", s.moving.title, " in s&box…"), "Leave it open"
+		if s.moving.folder == project_directory() {
+			note, action = fmt_tprint("Opening ", s.moving.title, " again once s&box has closed…"), "Do not open"
+		}
+	case s.moving == nil:
+		note = s.unmoved
+	}
+	room := max(ui.width / ui.scale - menu - 150, 0)
 	if clay.UI(clay.ID("project-bar"))({
 		layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT)}, padding = {pxu(SPACE_3), pxu(SPACE_2), 0, 0}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 		backgroundColor = t.accent,
@@ -187,20 +250,27 @@ project_bar :: proc() {
 			border = action_focus(focused),
 			clip = {horizontal = true},
 		}) {
-			label("Current project:", t.on_accent, SIZE_BODY, wrap = .None)
-			room := ui.width / ui.scale - menu - 150
-			label(elide(name, .Semibold, pxu(SIZE_BODY), px(room)), t.on_accent, SIZE_BODY, .Semibold, .None)
+			label(failed ? "Could not open:" : "Current project:", t.on_accent, SIZE_BODY, wrap = .None)
+			label(elide(name, .Semibold, pxu(SIZE_BODY), px(note != "" ? room * 0.4 : room)), t.on_accent, SIZE_BODY, .Semibold, .None)
 			if hovered(id) {
 				tooltip(s.path)
 			}
 		}
-		if s.moving != nil && job_slow(s.moving, 500) {
-			label(fmt_tprint("Closing ", s.moving.title, " in s&box…"), t.on_accent, SIZE_SMALL, wrap = .None)
-			if button("project-bar-stay", "Leave it open") {
-				job_drop(&s.moving)
+		if note != "" {
+			note_id := clay.ID("project-bar-note")
+			if clay.UI(note_id)({}) {
+				label(elide(note, .Regular, pxu(SIZE_SMALL), px(max(room * 0.6 - (action != "" ? 110 : 0), 60))), t.on_accent, SIZE_SMALL, wrap = .None)
+				if hovered(note_id) {
+					tooltip(note, .Regular)
+				}
 			}
-		} else if s.unmoved != "" {
-			label(s.unmoved, t.on_accent, SIZE_SMALL, wrap = .None)
+			if action != "" && button("project-bar-stay", action) {
+				if s.held != "" {
+					project_close_editor()
+				} else {
+					job_drop(&s.moving)
+				}
+			}
 		}
 		project_switcher(menu)
 	}
@@ -513,5 +583,5 @@ project_start_editor :: proc(path: string) {
 	job.path = job_text(job, path)
 	job.engine = app.engine
 	s.opening = job_go(job)
-	s.message = ""
+	s.message, s.unmoved = "", ""
 }

@@ -1399,6 +1399,19 @@ the_characters_of_the_open_movie_are_listed :: proc(t: ^testing.T) {
 		return
 	}
 	testing.expect_value(t, live.characters[0].holds, "crate")
+	{
+		// Each window finds its own answer, also from a project with the button of an older version.
+		two := usecases.hold_live_parse(folder, `{"Message":"No.","Pending":true,"Answers":[{"Request":"a 1","Message":null},{"Request":"b 2 movie","Message":"No."}]}`, context.temp_allocator)
+		message, answered := usecases.hold_live_answer(&two, "a 1")
+		testing.expect(t, two.pending && answered && message == "")
+		message, answered = usecases.hold_live_answer(&two, "b 2 movie")
+		testing.expect(t, answered && message == "No.")
+		_, answered = usecases.hold_live_answer(&two, "")
+		testing.expect(t, !answered)
+		old := usecases.hold_live_parse(folder, `{"Request":"a 1","Message":"Why."}`, context.temp_allocator)
+		message, answered = usecases.hold_live_answer(&old, "a 1")
+		testing.expect(t, !old.pending && answered && message == "Why.")
+	}
 	testing.expect_value(t, live.characters[1].folder, "")
 	testing.expect_value(t, live.characters[1].why, "Not yet.")
 	{

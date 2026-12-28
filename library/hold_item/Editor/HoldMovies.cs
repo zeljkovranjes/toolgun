@@ -32,12 +32,29 @@ public static class HoldMovies
 	private static Found _wanted;
 	private static Action<string> _done;
 	private static RealTimeSince _since;
+	private static bool _ready;
+
+	/// <summary>A change waits in Movie Maker to be applied or cancelled.</summary>
+	public static bool Pending => Ask( () => HoldMovie.Unapplied );
+
+	/// <summary>Without an answer where Movie Maker is not the one this was made for: the list goes on.</summary>
+	private static T Ask<T>( Func<T> what )
+	{
+		try
+		{
+			return what();
+		}
+		catch ( MovieMakerChanged )
+		{
+			return default;
+		}
+	}
 
 	/// <summary>The movies as they are now, the ones in the scene in front first.</summary>
 	public static IReadOnlyList<Row> List()
 	{
 		Read();
-		var playing = HoldMovie.Player;
+		var playing = Ask( () => HoldMovie.Player );
 		var front = SceneEditorSession.Active;
 		var all = new List<(Found Movie, bool Front, bool Current)>();
 		var open = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
@@ -79,18 +96,19 @@ public static class HoldMovies
 			done( "This movie is not in the project any more." );
 		else if ( Game.IsPlaying )
 			done( "Stop playing in s&box first." );
-		else if ( HoldMovie.Unapplied )
+		else if ( Pending )
 			done( "Apply or cancel the change that is pending in Movie Maker first." );
 		else
 		{
-			var session = Sessions.FirstOrDefault( s => SceneOf( s ) == movie.Scene ) ?? OpenScene( movie.Scene );
+			var session = Sessions.Where( s => SceneOf( s ) == movie.Scene ).OrderByDescending( s => Players( s.Scene ).Any( p => p.Id == movie.Player ) ).FirstOrDefault() ?? OpenScene( movie.Scene );
 			if ( session is null )
 			{
 				done( $"{Path.GetFileName( movie.Scene )} could not be opened." );
 				return;
 			}
 			session.MakeActive();
-			(_wanted, _done, _since) = (movie, done, 0f);
+			_done?.Invoke( "Another movie was opened." );
+			(_wanted, _done, _since, _ready) = (movie, done, 0f, false);
 		}
 	}
 
@@ -134,6 +152,12 @@ public static class HoldMovies
 		{
 			var session = SceneEditorSession.Active;
 			var ready = session is { Scene: { IsLoading: false } scene } && SceneOf( session ) == movie.Scene;
+			if ( ready && !_ready )
+			{
+				// Loading it took what it took: Movie Maker has its time from here.
+				_ready = true;
+				_since = 0f;
+			}
 			if ( ready && Players( session.Scene ).FirstOrDefault( p => p.Id == movie.Player ) is { } player )
 			{
 				if ( HoldMovie.Player is { } shown && shown.Scene == session.Scene )
@@ -173,10 +197,12 @@ public static class HoldMovies
 			return;
 		_looked = 0f;
 		var assets = Project.Current.GetAssetsPath();
+		if ( !Directory.Exists( assets ) )
+			return;
 		_reading = Task.Run( () =>
 		{
 			var there = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
-			foreach ( var file in new DirectoryInfo( assets ).EnumerateFiles( "*.scene", SearchOption.AllDirectories ) )
+			foreach ( var file in new DirectoryInfo( assets ).EnumerateFiles( "*.scene", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true } ) )
 			{
 				var scene = Path.GetRelativePath( assets, file.FullName ).Replace( '\\', '/' ).ToLowerInvariant();
 				there.Add( scene );
@@ -185,7 +211,9 @@ public static class HoldMovies
 					if ( _files.TryGetValue( scene, out var before ) && before.Written == file.LastWriteTimeUtc )
 						continue;
 				}
-				var movies = MoviesIn( scene, file.FullName );
+				// One that is being written is looked at again the next time.
+				if ( MoviesIn( scene, file.FullName ) is not { } movies )
+					continue;
 				lock ( _files )
 					_files[scene] = (file.LastWriteTimeUtc, file.FullName, movies);
 			}
@@ -204,7 +232,7 @@ public static class HoldMovies
 			var text = File.ReadAllText( path );
 			if ( !text.Contains( PlayerType, StringComparison.Ordinal ) )
 				return Array.Empty<Found>();
-			using var json = JsonDocument.Parse( text );
+			using var json = JsonDocument.Parse( text, new JsonDocumentOptions { MaxDepth = 512 } );
 			var found = new List<Found>();
 			Collect( json.RootElement, "GameObjects" );
 			return found.ToArray();
@@ -227,9 +255,13 @@ public static class HoldMovies
 				}
 			}
 		}
-		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException )
+		catch ( IOException )
 		{
-			// Being written, or not a scene: it is read again once it changes.
+			return null;
+		}
+		catch ( Exception e ) when ( e is UnauthorizedAccessException or JsonException or InvalidOperationException )
+		{
+			// Not a scene: it is read again once it changes.
 			return Array.Empty<Found>();
 		}
 	}

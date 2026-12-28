@@ -513,7 +513,7 @@ job_run :: proc(job: ^Job) {
 		job.command, job.error, job.ok = usecases.open_in_editor(s, engine, job.path)
 	case .Switch_Editor:
 		engine := job.engine.? or_else {}
-		job.command, job.error, job.ok = usecases.switch_editor(s, engine, job.folder, job.path, &job.progress)
+		job.command, job.error, job.ok = usecases.switch_editor(s, engine, job.folder, job.path, &job.progress, job.on)
 	case .Templates:
 		engine := job.engine.? or_else {}
 		job.templates = usecases.list_templates(s, engine.path)

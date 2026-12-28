@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 import "../domain"
@@ -86,13 +87,28 @@ engine_missing :: proc(s: Services, engine: domain.Engine) -> string {
 @(private = "file")
 EDITOR_TITLE :: "s&box editor"
 
+// How long an editor that starts may take to show its window, and the user to
+// answer what it asks.
+Editor_Patience :: struct {
+	window, answer: time.Duration,
+}
+EDITOR_PATIENCE :: Editor_Patience{time.Minute, 10 * time.Minute}
+
 // The editor that has the project in folder open closes, which asks about
 // unsaved work itself, and the project sbproj opens in its place. Without such
-// an editor nothing happens. Waits as long as the user takes to answer, until
-// progress is cancelled.
-switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string, progress: ^Progress, allocator := context.allocator) -> (command: []string, error: string, ok: bool) {
-	asked := false
-	for first := true;; first = false {
+// an editor nothing happens. Waits for the user to answer, until progress is
+// cancelled; it counts once the editor was asked. again is for one that an
+// earlier switch asked: it may be gone already, and when it had this very
+// project it is only waited for.
+switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string, progress: ^Progress, again := false, patience := EDITOR_PATIENCE, allocator := context.allocator) -> (command: []string, error: string, ok: bool) {
+	CLOSE_IT :: "Close s&box yourself, then click Open in s&box."
+	back := again && folder == filepath.dir(sbproj)
+	asked := back
+	if asked && progress != nil {
+		sync.atomic_add(&progress.count, 1)
+	}
+	since := time.tick_now()
+	for first := !again;; first = false {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		pids := editors_with_project(s, folder)
 		if len(pids) == 0 {
@@ -107,9 +123,18 @@ switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string
 			if s.processes.close_windows != nil {
 				asked, able = s.processes.close_windows(pids, EDITOR_TITLE)
 			}
-			if !able {
-				return nil, strings.clone("Close s&box yourself, then click Open in s&box.", allocator), false
+			if !able || !asked && time.tick_since(since) > patience.window {
+				return nil, strings.clone(CLOSE_IT, allocator), false
 			}
+			if asked {
+				since = time.tick_now()
+				if progress != nil {
+					sync.atomic_add(&progress.count, 1)
+				}
+			}
+		} else if time.tick_since(since) > patience.answer {
+			// The user kept it open, or a question that was open there took the request.
+			return nil, back ? "" : strings.clone(CLOSE_IT, allocator), back
 		}
 		time.sleep(300 * time.Millisecond)
 		if progress_cancelled(progress) {
