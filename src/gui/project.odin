@@ -17,6 +17,11 @@ Project_State :: struct {
 	command: string,
 	message: string,
 	failed:  bool,
+	// Counts the projects opened, so that a tool's window sees that another
+	// one was (project_follow).
+	opened:  int,
+	// Of the last one counted.
+	directory: string,
 }
 
 // Shows a project and checks it at once (rule PC1). A project opened from a
@@ -49,6 +54,13 @@ project_poll :: proc() {
 		s.shown, s.loading = s.loading, nil
 		if s.shown.ok {
 			s.path = strings.clone(s.shown.project.path, ui.ctx.allocator)
+			if directory := project_directory(); directory != s.directory {
+				s.directory = strings.clone(directory, ui.ctx.allocator)
+				s.opened += 1
+				for &w in windows {
+					w.again = true
+				}
+			}
 			projects_recent()
 		}
 		ui.again = true
@@ -62,6 +74,29 @@ project_poll :: proc() {
 		projects_recent()
 		ui.again = true
 	}
+}
+
+// The folder of the project open in Toolgun; "" when none is.
+project_directory :: proc() -> string {
+	shown := app.project.shown
+	return shown != nil && shown.ok ? shown.project.project.directory : ""
+}
+
+// The project a tool starts with: the one open in Toolgun, else the one it
+// worked in last (setting).
+project_for_tool :: proc(setting: string) -> string {
+	open := project_directory()
+	return open != "" ? open : gui_setting(setting)
+}
+
+// Whether another project was opened in Toolgun since a tool's window last
+// asked, and its folder. Ask only when the window can take it: it is said once.
+project_follow :: proc(seen: ^int) -> (directory: string, changed: bool) {
+	if seen^ == app.project.opened {
+		return "", false
+	}
+	seen^ = app.project.opened
+	return project_directory(), true
 }
 
 project_screen :: proc() {
