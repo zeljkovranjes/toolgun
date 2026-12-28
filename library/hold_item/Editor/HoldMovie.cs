@@ -112,6 +112,19 @@ public sealed class HoldMovie
 		return null;
 	} );
 
+	/// <summary>The player whose movie Movie Maker shows, or null.</summary>
+	public static MoviePlayer Player => Try( () => (MoviePlayer)Open()?.Player );
+
+	/// <summary>Whether a change waits in Movie Maker to be applied or cancelled.</summary>
+	public static bool Unapplied => Try( () =>
+	{
+		object mode = Open()?.EditMode;
+		return mode?.GetType().Name == "MotionEditMode" && (bool)((dynamic)mode).HasChanges;
+	} );
+
+	/// <summary>Shows another movie of the scene. The one before stays as it is.</summary>
+	public static void Show( MoviePlayer player ) => Try( () => { Open().Editor.Switch( player ); } );
+
 	private HoldMovie( dynamic session, dynamic mode, MovieTimeRange? usual, float? seconds )
 	{
 		(_session, _mode) = ((object)session, (object)mode);

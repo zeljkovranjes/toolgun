@@ -33,6 +33,12 @@ Movie_Link :: struct {
 	asked_at:  u64,
 	// Kept when nothing came in time: a late answer still counts.
 	request:   string,
+	// The movie s&box was asked to open, and the list of the project's movies.
+	movie:      string,
+	movie_open: bool,
+	movie_list: Choice_Menu,
+	// The projects opened in Toolgun that were seen.
+	followed:  int,
 	search:    Field,
 	// Whether the ones that are not in the movie are listed.
 	outside:   bool,
@@ -46,10 +52,13 @@ Movie_Answer :: enum {
 	// Done, or refused in live.message.
 	Answered,
 	Silent,
+	// The movie asked for is open: its characters are listed now.
+	Switched,
 }
 
 movie_open :: proc(m: ^Movie_Link, window: Window) {
 	m.window = window
+	m.followed = app.project.opened
 	// Movie Maker writes at any time.
 	m.timer = sdl.AddTimer(300, proc "c" (data: rawptr, id: sdl.TimerID, interval: u32) -> u32 {
 		wake()
@@ -63,13 +72,18 @@ movie_close :: proc(m: ^Movie_Link) {
 	}
 }
 
-// The project worked on last, or the one shown in the main window.
+// The project open in Toolgun, else the one worked on last.
 movie_project_known :: proc() -> string {
-	project := gui_setting(HOLD_PROJECT_SETTING)
-	if project == "" && app.project.shown != nil {
-		project = app.project.shown.project.project.directory
+	return project_for_tool(HOLD_PROJECT_SETTING)
+}
+
+// Another project was opened in Toolgun while the window was open and idle.
+movie_project_follow :: proc(m: ^Movie_Link, busy: bool) -> (directory: string, changed: bool) {
+	if busy || m.asked != "" || m.movie != "" {
+		return "", false
 	}
-	return project
+	directory, changed = project_follow(&m.followed)
+	return directory, changed && directory != "" && usecases.hold_project(app.services, directory, context.temp_allocator) != m.root
 }
 
 // Reports whether it is a project.
@@ -91,8 +105,24 @@ movie_ask :: proc(m: ^Movie_Link, folder: string, send := false) -> bool {
 	hold_put_text(&m.request, ok ? request : "", m.window)
 	hold_put_text(&m.asked, ok ? folder : "", m.window)
 	m.asked_at = sdl.GetTicks()
+	hold_put_text(&m.movie, "", m.window)
 	return ok
 }
+
+// Asks s&box to open another movie of the project.
+@(private = "file")
+movie_switch :: proc(m: ^Movie_Link, id: string) {
+	request, ok := usecases.hold_ask_movie(app.services, m.root, id, context.temp_allocator)
+	hold_put_text(&m.request, ok ? request : "", m.window)
+	hold_put_text(&m.movie, ok ? id : "", m.window)
+	hold_put_text(&m.asked, "", m.window)
+	m.asked_at = sdl.GetTicks()
+	hold_put_text(&m.note, ok ? "" : "Cannot write into the project folder.", m.window)
+}
+
+// A scene can take a while to load.
+@(private = "file")
+MOVIE_SWITCH_PATIENCE :: 90_000
 
 // Reads what s&box says, and whether it answered; Silent is said once, when it
 // has not for patience milliseconds.
@@ -110,6 +140,18 @@ movie_look :: proc(m: ^Movie_Link, patience: u64) -> Movie_Answer {
 		ui.again = true
 	}
 	switch {
+	case m.movie != "" && m.live.request == m.request:
+		hold_put_text(&m.movie, "", m.window)
+		hold_put_text(&m.request, "", m.window)
+		ui.again = true
+		return m.live.message == "" ? .Switched : .None
+	case m.movie != "":
+		if now - m.asked_at > MOVIE_SWITCH_PATIENCE {
+			usecases.hold_ask_back(app.services, m.root, m.request)
+			hold_put_text(&m.movie, "", m.window)
+			hold_put_text(&m.note, "s&box did not open the movie. Look whether it is busy or closed.", m.window)
+			ui.again = true
+		}
 	case m.request != "" && m.live.request == m.request:
 		hold_put_text(&m.asked, "", m.window)
 		hold_put_text(&m.request, "", m.window)
@@ -180,9 +222,9 @@ movie_panel_scroll :: proc(m: ^Movie_Link) {
 	}
 	if ui.wheel.y != 0 && data.scrollPosition.y == m.scrolled && hovered(id) {
 		inner := false
-		for name in ([4]string{"hold-list", "hold-clips", "hold-outside-list", "hold-moves"}) {
-			list := clay.GetScrollContainerData(clay.ID(name))
-			inner ||= list.found && hovered(clay.ID(name)) && list.contentDimensions.height > list.scrollContainerDimensions.height + 1
+		for inside in ([5]clay.ElementId{clay.ID("hold-list"), clay.ID("hold-clips"), clay.ID("hold-outside-list"), clay.ID("hold-moves"), clay.ID("hold-movies", 1)}) {
+			list := clay.GetScrollContainerData(inside)
+			inner ||= list.found && hovered(inside) && list.contentDimensions.height > list.scrollContainerDimensions.height + 1
 		}
 		if !inner {
 			room := max(data.contentDimensions.height - data.scrollContainerDimensions.height, 0)
@@ -290,6 +332,36 @@ movie_clip_list :: proc(names: []string, chosen: int, search: ^Field = nil) -> (
 	return
 }
 
+// The movie s&box shows, on a drop-down of all movies of the project with their
+// scenes; choosing one opens it there. Nothing is shown while there is only one.
+// Every Movie Maker tool has it above its characters.
+movie_picker :: proc(m: ^Movie_Link) {
+	movies := m.live.movies
+	if len(movies) == 0 || len(movies) == 1 && movies[0].current {
+		return
+	}
+	names := make([]string, len(movies), context.temp_allocator)
+	scenes := make([]string, len(movies), context.temp_allocator)
+	at := -1
+	for movie, i in movies {
+		names[i], scenes[i] = movie.name, movie.scene
+		if m.movie != "" ? movie.id == m.movie : movie.current {
+			at = i
+		}
+	}
+	section_label("Movie")
+	before := at
+	if choice_menu(&m.movie_list, "hold-movies", &m.movie_open, names, &at, MOVIE_PANEL_WIDTH - 2 * SPACE_3, scenes, "Choose a movie") && at != before && m.movie == "" && m.asked == "" {
+		movie_switch(m, movies[at].id)
+	}
+	switch {
+	case m.movie != "":
+		muted("Opening it in s&box…", SIZE_SMALL)
+	case at >= 0:
+		muted(fmt.tprintf("In the scene %s. %d movies in this project.", scenes[at], len(movies)), SIZE_SMALL)
+	}
+}
+
 // The characters of the movie in s&box, then the entries that are only here.
 // chosen is marked, and the asked one says waiting. Gives the folder that was
 // clicked and whether it is in the movie. said is not said here again.
@@ -338,7 +410,7 @@ movie_characters_panel :: proc(m: ^Movie_Link, entries: []usecases.Hold_Entry, c
 				}
 				row_id := clay.ID("hold-character", u32(i))
 				// Rows scrolled out of the panel are not under the pointer.
-				if clicked(row_id) && hovered(clay.ID("hold-panel")) && m.asked == "" && (r.live || r.folder != chosen) {
+				if clicked(row_id) && hovered(clay.ID("hold-panel")) && m.asked == "" && m.movie == "" && !m.movie_open && (r.live || r.folder != chosen) {
 					picked, in_movie = r.folder, r.live
 				}
 				if clay.UI(row_id)(list_row(row_id, r.folder == chosen)) {

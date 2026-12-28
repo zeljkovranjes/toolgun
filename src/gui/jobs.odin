@@ -28,6 +28,8 @@ Job_Kind :: enum {
 	Recent_Projects,
 	Create_Project,
 	Open_In_Editor,
+	// Closes the editor with the project in folder, then opens path in one.
+	Switch_Editor,
 	Templates,
 	Toolgun_Check,
 	Toolgun_Download,
@@ -509,6 +511,9 @@ job_run :: proc(job: ^Job) {
 	case .Open_In_Editor:
 		engine := job.engine.? or_else {}
 		job.command, job.error, job.ok = usecases.open_in_editor(s, engine, job.path)
+	case .Switch_Editor:
+		engine := job.engine.? or_else {}
+		job.command, job.error, job.ok = usecases.switch_editor(s, engine, job.folder, job.path, &job.progress)
 	case .Templates:
 		engine := job.engine.? or_else {}
 		job.templates = usecases.list_templates(s, engine.path)

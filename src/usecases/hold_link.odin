@@ -341,6 +341,14 @@ Hold_Live :: struct {
 	request:    string,
 	message:    string,
 	characters: []Hold_Live_Character,
+	movies:     []Hold_Live_Movie,
+}
+
+// A movie of the project: one player in one scene. current is the one that
+// Movie Maker shows.
+Hold_Live_Movie :: struct {
+	id, name, scene: string,
+	current:         bool,
 }
 
 // The editor touches its list every few seconds.
@@ -379,6 +387,15 @@ hold_live_parse :: proc(project, text: string, allocator := context.allocator) -
 		append(&list, c)
 	}
 	live.characters = list[:]
+	movies := make([dynamic]Hold_Live_Movie, allocator)
+	found, _ := jsondoc.get(o, "Movies")
+	for v in found.(jsondoc.Array) or_else nil {
+		if row, is := v.(jsondoc.Object); is && text_of(row, "Id") != "" {
+			current, _ := jsondoc.get(row, "Current")
+			append(&movies, Hold_Live_Movie{strings.clone(text_of(row, "Id"), allocator), strings.clone(text_of(row, "Name"), allocator), strings.clone(text_of(row, "Scene"), allocator), current.(bool) or_else false})
+		}
+	}
+	live.movies = movies[:]
 	return
 }
 
@@ -390,6 +407,12 @@ hold_live_delete :: proc(live: ^Hold_Live, allocator := context.allocator) {
 		delete(c.why, allocator)
 	}
 	delete(live.characters, allocator)
+	for m in live.movies {
+		delete(m.id, allocator)
+		delete(m.name, allocator)
+		delete(m.scene, allocator)
+	}
+	delete(live.movies, allocator)
 	delete(live.message, allocator)
 	delete(live.request, allocator)
 	live^ = {}
@@ -399,9 +422,20 @@ hold_live_delete :: proc(live: ^Hold_Live, allocator := context.allocator) {
 // request comes back in its list when that is done. With send it shows the clip
 // of send_clip instead.
 hold_ask :: proc(s: Services, folder: string, allocator := context.allocator, send := false) -> (request: string, ok: bool) {
-	path := join({filepath.dir(folder), "ask.txt"}, context.temp_allocator)
+	return hold_ask_write(s, filepath.dir(folder), filepath.base(folder), send ? " send" : "", allocator)
+}
+
+// Asks the editor to open a movie of the project, by its id. The request comes
+// back when it is open.
+hold_ask_movie :: proc(s: Services, project, id: string, allocator := context.allocator) -> (request: string, ok: bool) {
+	return hold_ask_write(s, hold_folder(project, context.temp_allocator), id, " movie", allocator)
+}
+
+@(private = "file")
+hold_ask_write :: proc(s: Services, folder, what, kind: string, allocator := context.allocator) -> (request: string, ok: bool) {
+	path := join({folder, "ask.txt"}, context.temp_allocator)
 	next := strings.concatenate({path, ".toolgun"}, context.temp_allocator)
-	request = fmt.aprintf("%s %d%s", filepath.base(folder), time.to_unix_nanoseconds(time.now()), send ? " send" : "", allocator = allocator)
+	request = fmt.aprintf("%s %d%s", what, time.to_unix_nanoseconds(time.now()), kind, allocator = allocator)
 	return request, s.files.write_file(next, transmute([]byte)request) && s.files.rename(next, path)
 }
 

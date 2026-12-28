@@ -97,6 +97,7 @@ app_busy :: proc() -> bool {
 		app.projects.recent_job,
 		app.project.loading,
 		app.project.opening,
+		app.project.moving,
 		app.new.creating,
 		app.self_update.check,
 		app.self_update.download,

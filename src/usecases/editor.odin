@@ -1,7 +1,10 @@
 package usecases
 
+import "base:runtime"
 import "core:fmt"
+import "core:path/filepath"
 import "core:strings"
+import "core:time"
 
 import "../domain"
 
@@ -25,6 +28,9 @@ open_in_editor :: proc(s: Services, engine: domain.Engine, sbproj: string, dry_r
 		command = domain.steam_client_command(root, ODIN_OS, ..command[1:])
 	} else if program := domain.editor_program(engine, context.temp_allocator); s.files.kind(program) != .File {
 		return command, fmt.aprintf("%s has no %s", engine.path, program[len(engine.path) + 1:]), false
+	}
+	if missing := engine_missing(s, engine); missing != "" {
+		return command, fmt.aprintf("s&box is not complete: %s is missing in %s. In Steam, open s&box's Properties, then Installed Files, and verify them. Wait first if Steam is still updating it.", missing, engine.path), false
 	}
 	if dry_run {
 		return command, "", true
@@ -58,4 +64,60 @@ open_in_editor :: proc(s: Services, engine: domain.Engine, sbproj: string, dry_r
 	}
 	remember_project(s, sbproj)
 	return command, "", true
+}
+
+// A library that s&box cannot start without and that its install does not have,
+// which happens when an update or a switch to another branch stops halfway; ""
+// for none. s&box itself only says "Native dll not found".
+@(private = "file")
+engine_missing :: proc(s: Services, engine: domain.Engine) -> string {
+	windows := [?]string{"bin/win64/engine2.dll", "bin/win64/tier0.dll", "bin/win64/SDL3.dll", "bin/win64/sentry.dll", "bin/win64/steam_api64.dll"}
+	linux := [?]string{"bin/linuxsteamrt64/libengine2.so", "bin/linuxsteamrt64/libtier0.so"}
+	needed := domain.is_windows_build(engine) ? windows[:] : ODIN_OS == .Linux ? linux[:] : nil
+	for name in needed {
+		if s.files.kind(join({engine.path, name}, context.temp_allocator)) != .File {
+			return name
+		}
+	}
+	return ""
+}
+
+// How the editor's window is called: SCENE - s&box editor.
+@(private = "file")
+EDITOR_TITLE :: "s&box editor"
+
+// The editor that has the project in folder open closes, which asks about
+// unsaved work itself, and the project sbproj opens in its place. Without such
+// an editor nothing happens. Waits as long as the user takes to answer, until
+// progress is cancelled.
+switch_editor :: proc(s: Services, engine: domain.Engine, folder, sbproj: string, progress: ^Progress, allocator := context.allocator) -> (command: []string, error: string, ok: bool) {
+	asked := false
+	for first := true;; first = false {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		pids := editors_with_project(s, folder)
+		if len(pids) == 0 {
+			if first {
+				return nil, "", true
+			}
+			break
+		}
+		if !asked {
+			// One that is still starting has no window yet.
+			able := false
+			if s.processes.close_windows != nil {
+				asked, able = s.processes.close_windows(pids, EDITOR_TITLE)
+			}
+			if !able {
+				return nil, strings.clone("Close s&box yourself, then click Open in s&box.", allocator), false
+			}
+		}
+		time.sleep(300 * time.Millisecond)
+		if progress_cancelled(progress) {
+			return nil, "", true
+		}
+	}
+	if len(editors_with_project(s, filepath.dir(sbproj))) > 0 {
+		return nil, "", true
+	}
+	return open_in_editor(s, engine, sbproj, allocator = allocator)
 }

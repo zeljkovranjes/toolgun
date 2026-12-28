@@ -250,21 +250,49 @@ dotnet_muxer :: proc(s: Services) -> string {
 // (under Wine or Proton, with the project's path in Windows form).
 @(private)
 editor_with_project :: proc(s: Services, project_dir: string) -> int {
+	pids := editors_with_project(s, project_dir)
+	return len(pids) > 0 ? pids[0] : 0
+}
+
+// The same with everything that started it (Proton names the editor in its own
+// command lines).
+@(private)
+editors_with_project :: proc(s: Services, project_dir: string) -> []int {
 	if s.processes.list == nil {
-		return 0
+		return nil
 	}
-	windows := strings.to_lower(forward(domain.wine_path(project_dir, context.temp_allocator)), context.temp_allocator)
+	context.allocator = context.temp_allocator
+	folder := strings.trim_right(forward(project_dir), "/")
+	windows := strings.to_lower(forward(domain.wine_path(folder, context.temp_allocator)), context.temp_allocator)
+	pids := make([dynamic]int, context.temp_allocator)
 	for p in s.processes.list(context.temp_allocator) {
 		if !is_editor(p) {
 			continue
 		}
 		line := forward(p.command_line)
 		lower := strings.to_lower(line, context.temp_allocator)
-		if strings.contains(line, project_dir) || strings.contains(lower, windows) {
-			return p.pid
+		if names_folder(line, folder) || names_folder(lower, windows) || ODIN_OS == .Windows && names_folder(lower, strings.to_lower(folder, context.temp_allocator)) {
+			append(&pids, p.pid)
 		}
 	}
-	return 0
+	return pids[:]
+}
+
+// Whether a command line has a path to folder or into it: my_game is not in
+// my_game2.
+@(private = "file")
+names_folder :: proc(line, folder: string) -> bool {
+	for rest := line; folder != ""; {
+		at := strings.index(rest, folder)
+		if at < 0 {
+			return false
+		}
+		rest = rest[at + len(folder):]
+		if rest == "" || rest[0] == '/' || rest[0] == '"' || rest[0] == ' ' {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether any s&box editor runs.

@@ -8,8 +8,8 @@ using Sandbox;
 namespace HoldItem;
 
 /// <summary>
-/// Tells Toolgun's window which characters there are, in characters.json, and opens the one it
-/// asks for in ask.txt. The file is touched while the editor runs, so Toolgun knows it does.
+/// Tells Toolgun's window which movies and characters there are, in characters.json, and opens the
+/// one it asks for in ask.txt. The file is touched while the editor runs, so Toolgun knows it does.
 /// </summary>
 public static class HoldList
 {
@@ -64,9 +64,19 @@ public static class HoldList
 		if ( old || request.Length == 0 )
 			return;
 		var words = request.Split( ' ' );
-		_sent = words.Length > 2 && words[2] == "send";
-		_answer = _sent ? HoldSend.Show( words[0] ) : HoldItemTool.OpenFor( words[0] );
-		_request = request;
+		if ( words.Length > 2 && words[2] == "movie" )
+		{
+			// Its scene may take a while to load: it is answered once the movie is open.
+			HoldMovies.Open( words[0], why => Said( request, why, sent: false ) );
+			return;
+		}
+		var sent = words.Length > 2 && words[2] == "send";
+		Said( request, sent ? HoldSend.Show( words[0] ) : HoldItemTool.OpenFor( words[0] ), sent );
+	}
+
+	private static void Said( string request, string answer, bool sent )
+	{
+		(_request, _answer, _sent) = (request, answer, sent);
 		_answered = 0f;
 		_listed = 10f;
 	}
@@ -113,7 +123,7 @@ public static class HoldList
 		// Its cause may be gone meanwhile.
 		if ( _answered > 8f )
 			_answer = null;
-		var list = new { Version = 1, Request = _request, Message = _answer ?? message ?? (_sent && _answered <= 8f ? null : HoldItemTool.Problem), Characters = rows };
+		var list = new { Version = 1, Request = _request, Message = _answer ?? message ?? (_sent && _answered <= 8f ? null : HoldItemTool.Problem), Characters = rows, Movies = HoldMovies.List() };
 		var text = System.Text.Json.JsonSerializer.Serialize( list );
 		if ( text != _written )
 		{

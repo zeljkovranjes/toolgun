@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
+import sdl "vendor:sdl3"
+
 import "../domain"
 import "../presenters"
 import clay "../vendor/clay"
@@ -21,7 +23,13 @@ Project_State :: struct {
 	// one was (project_follow).
 	opened:  int,
 	// Of the last one counted.
-	directory: string,
+	directory, title: string,
+	// The list of the bar at the top, and whether the project comes from it.
+	switching: Choice_Menu,
+	switch_open, switched: bool,
+	// The editor going from the last project to this one, and why it did not.
+	moving:  ^Job,
+	unmoved: string,
 }
 
 // Shows a project and checks it at once (rule PC1). A project opened from a
@@ -55,14 +63,25 @@ project_poll :: proc() {
 		if s.shown.ok {
 			s.path = strings.clone(s.shown.project.path, ui.ctx.allocator)
 			if directory := project_directory(); directory != s.directory {
+				project_move_editor()
 				s.directory = strings.clone(directory, ui.ctx.allocator)
+				s.title = strings.clone(project_title(s.shown.project), ui.ctx.allocator)
 				s.opened += 1
 				for &w in windows {
 					w.again = true
 				}
 			}
 			projects_recent()
+		} else if s.switched {
+			// It says there why it could not be opened.
+			go(.Project)
 		}
+		s.switched = false
+		ui.again = true
+	}
+	if job_done(s.moving) {
+		s.unmoved = strings.clone(s.moving.error, ui.ctx.allocator)
+		job_drop(&s.moving)
 		ui.again = true
 	}
 	if job_done(s.opening) {
@@ -97,6 +116,123 @@ project_follow :: proc(seen: ^int) -> (directory: string, changed: bool) {
 	}
 	seen^ = app.project.opened
 	return project_directory(), true
+}
+
+// The s&box editor follows: the one with the last project closes and this one
+// opens. s.directory is still the last one's.
+@(private = "file")
+project_move_editor :: proc() {
+	s := &app.project
+	from, title := s.directory, s.title
+	if s.moving != nil {
+		// Still on its way out of the one before.
+		from, title = strings.clone(s.moving.folder, context.temp_allocator), strings.clone(s.moving.title, context.temp_allocator)
+	}
+	job_drop(&s.moving)
+	s.unmoved = ""
+	if from == "" || from == project_directory() || app.engine == nil {
+		return
+	}
+	job := job_new(.Switch_Editor)
+	job.path = job_text(job, s.path)
+	job.folder = job_text(job, from)
+	job.title = job_text(job, title)
+	job.engine = app.engine
+	s.moving = job_go(job)
+}
+
+// No project is open any more. The tools keep the one they have.
+project_close :: proc() {
+	s := &app.project
+	job_drop(&s.shown)
+	job_drop(&s.loading)
+	job_drop(&s.opening)
+	job_drop(&s.moving)
+	s.path, s.directory, s.title, s.message, s.command, s.unmoved = "", "", "", "", "", ""
+	if app.screen == .Project {
+		go(.Home)
+	}
+	ui.again = true
+}
+
+PROJECT_BAR_HEIGHT :: 30
+
+// The bar over everything in the main window while a project is open: its
+// name, which leads to its page, and the way to another one.
+project_bar :: proc() {
+	s := &app.project
+	t := ui.theme
+	if s.path == "" {
+		return
+	}
+	name := s.shown != nil && s.shown.ok ? project_title(s.shown.project) : filepath.stem(s.path)
+	menu := min(f32(240), ui.width / ui.scale * 0.4)
+	if clay.UI(clay.ID("project-bar"))({
+		layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT)}, padding = {pxu(SPACE_3), pxu(SPACE_2), 0, 0}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = t.accent,
+	}) {
+		id := clay.ID("project-bar-name")
+		focused := focusable(id)
+		if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
+			focus_on(id)
+			go(.Project)
+		}
+		if clay.UI(id)({
+			layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT - 6)}, padding = pad(SPACE_1, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}},
+			backgroundColor = hovered(id) ? t.accent_hover : t.accent,
+			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+			border = action_focus(focused),
+			clip = {horizontal = true},
+		}) {
+			label("Current project:", t.on_accent, SIZE_BODY, wrap = .None)
+			room := ui.width / ui.scale - menu - 150
+			label(elide(name, .Semibold, pxu(SIZE_BODY), px(room)), t.on_accent, SIZE_BODY, .Semibold, .None)
+			if hovered(id) {
+				tooltip(s.path)
+			}
+		}
+		if s.moving != nil && job_slow(s.moving, 500) {
+			label(fmt_tprint("Closing ", s.moving.title, " in s&box…"), t.on_accent, SIZE_SMALL, wrap = .None)
+			if button("project-bar-stay", "Leave it open") {
+				job_drop(&s.moving)
+			}
+		} else if s.unmoved != "" {
+			label(s.unmoved, t.on_accent, SIZE_SMALL, wrap = .None)
+		}
+		project_switcher(menu)
+	}
+}
+
+// The recent projects, one from a file and none at all.
+@(private = "file")
+project_switcher :: proc(width: f32) {
+	s := &app.project
+	names := make([dynamic]string, context.temp_allocator)
+	folders := make([dynamic]string, context.temp_allocator)
+	paths := make([dynamic]string, context.temp_allocator)
+	if recent := app.projects.recent; recent != nil {
+		for r in recent.rows {
+			if r.path != s.path && r.error == "" {
+				append(&names, project_title(r))
+				append(&folders, filepath.base(filepath.dir(r.path)))
+				append(&paths, r.path)
+			}
+		}
+	}
+	append(&names, "Open another project…", "Close this project")
+	picked := -1
+	if !choice_menu(&s.switching, "project-switch", &s.switch_open, names[:], &picked, width, folders[:], "Switch project") {
+		return
+	}
+	switch picked {
+	case len(paths):
+		dialog_open_file(.Open_Project)
+	case len(paths) + 1:
+		project_close()
+	case:
+		s.switched = true
+		project_load(paths[picked], remember = true)
+	}
 }
 
 project_screen :: proc() {

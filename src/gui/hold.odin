@@ -831,13 +831,41 @@ hold_poll :: proc() {
 			s.shaping[which] = job_go(job)
 		}
 	}
+	if directory, changed := movie_project_follow(&s.link, hold_busy()); changed {
+		if session != nil && usecases.hold_from_file(session) {
+			// An animation from a file stays open: only what it is for changes.
+			_ = movie_project_set(&s.link, directory)
+			hold_entries_read()
+		} else {
+			hold_project_set(directory)
+		}
+	}
 	now := sdl.GetTicks()
 	if s.root == "" || now - s.looked < 250 {
 		return
 	}
 	s.looked = now
-	if movie_look(&s.link, 15000) == .Silent {
+	switch movie_look(&s.link, 15000) {
+	case .Silent:
 		hold_put_text(&s.error, "s&box did not answer. Look whether it is busy or closed.")
+	case .Switched:
+		if session != nil && usecases.hold_from_file(session) {
+			break
+		}
+		// The first one that holds something, else the first.
+		folder := ""
+		for c in s.live.characters {
+			if c.folder != "" && (folder == "" || c.holds != "") {
+				folder = c.folder
+				if c.holds != "" {
+					break
+				}
+			}
+		}
+		if folder != "" {
+			hold_ask(folder)
+		}
+	case .None, .Answered:
 	}
 	// What Movie Maker did meanwhile: another character, another motion,
 	// something set there.
@@ -1186,6 +1214,7 @@ hold_ask :: proc(folder: string) {
 // The characters of the movie in s&box, then the ones that are only here.
 hold_characters_panel :: proc() {
 	s := &app.hold
+	movie_picker(&s.link)
 	folder, in_movie := movie_characters_panel(&s.link, s.entries, s.folder, "Loading…")
 	if in_movie {
 		hold_ask(folder)
