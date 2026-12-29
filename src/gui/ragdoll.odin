@@ -101,6 +101,8 @@ Ragdoll_State :: struct {
 	// The fit's settings changed, or only what was changed by hand.
 	stale:       bool,
 	changed:     bool,
+	// The model shown was written into since it was opened.
+	wrote:       bool,
 	selected:    int,
 	filter:      Field,
 	reveal:      bool,
@@ -272,7 +274,7 @@ ragdoll_poll :: proc() {
 		if s.opening.ok {
 			again := job_again(s.opening, s.opened)
 			s.view_of = nil
-			if old := ragdoll_session(); again && old != nil && len(old.source.skeleton.bones) == len(s.opening.ragdoll.session.source.skeleton.bones) {
+			if old := ragdoll_session(); again && s.wrote && old != nil && len(old.source.skeleton.bones) == len(s.opening.ragdoll.session.source.skeleton.bones) {
 				// The changes go by the hitboxes the model was opened with:
 				// written since, it has them in it already.
 				session := &s.opening.ragdoll.session
@@ -282,8 +284,13 @@ ragdoll_poll :: proc() {
 					own = {job_text(s.opening, own.bone), job_text(s.opening, own.surface)}
 				}
 			}
+			had := again && ragdoll_session() != nil && len(ragdoll_session().own_hitboxes) > 0
 			job_drop(&s.opened)
 			s.opened, s.opening = s.opening, nil
+			if again && !had && len(s.changes) == 0 && len(s.opened.ragdoll.session.own_hitboxes) > 0 && !s.wrote {
+				// They come from the install, which was not found at first.
+				s.own = true
+			}
 			s.ragdoll, s.fitted = {}, false
 			s.stale = true
 			job_drop(&s.written)
@@ -291,6 +298,7 @@ ragdoll_poll :: proc() {
 			s.output_for = s.path
 			if !again {
 				ragdoll_forget()
+				s.wrote = false
 				field_set(&s.filter, "")
 				s.surface = ""
 				s.own = len(s.opened.ragdoll.session.own_hitboxes) > 0
@@ -314,6 +322,7 @@ ragdoll_poll :: proc() {
 		job_drop(&s.written)
 		s.written, s.writing = s.writing, nil
 		if s.written.ok {
+			s.wrote ||= s.written.ragdoll.request.to == ""
 			project_model_wrote(s.written.ragdoll.result.model_file, bones = true)
 		}
 	}

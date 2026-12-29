@@ -418,7 +418,7 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 	context.allocator = allocator
 	start := time.tick_now()
 	lists := request.lists != {} ? request.lists : RAGDOLL_ALL_LISTS
-	if len(ragdoll.hitboxes) == 0 && !(ragdoll.no_hitboxes_left && session.source.kind == .VMDL && request.to == "") {
+	if len(ragdoll.hitboxes) == 0 && !(ragdoll.no_hitboxes_left && session.source.kind == .VMDL) {
 		lists -= {.Hitboxes}
 	}
 	if lists == {} {
@@ -474,6 +474,9 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 	}
 	if len(ragdoll.hitboxes) == 0 && .Hitboxes not_in own {
 		lists -= {.Hitboxes}
+		if lists == {} {
+			return {}, "nothing to write: every hitbox is taken out, and the model has none"
+		}
 	}
 
 	if request.to == "" {

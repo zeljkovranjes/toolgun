@@ -270,11 +270,18 @@ ragdoll_keeps_a_models_own_hitboxes :: proc(t: ^testing.T) {
 	// All of them taken out: the model has none left, and its list stays empty.
 	r, _, error = usecases.ragdoll_fit(session, {mode = .Chain, own_hitboxes = true}, nil, {{hitbox = "skull", edit = {removed = true}}, {hitbox = "vest", edit = {removed = true}}, {hitbox = "vest_2", edit = {removed = true}}})
 	testing.expect_value(t, error, "")
+	// Not in a new model that pulls this one in: it would bring them all.
+	put_file(t, path, OWN)
+	_, write_error = usecases.ragdoll_write(adapters.os_services(), session, r, {to = join(dir, "Assets", "models", "new.vmdl")}, "")
+	testing.expect(t, strings.contains(write_error, "HitboxSetList"), write_error)
 	_, write_error = usecases.ragdoll_write(adapters.os_services(), session, r, {no_backup = true}, "")
 	testing.expect_value(t, write_error, "")
 	doc, _ = vmdl.read(read_text(path), {})
 	testing.expect_value(t, len(doc.physics.hitboxes), 0)
 	testing.expect_value(t, len(doc.physics.shapes), 6)
+	put_file(t, path, `{rootNode = {children = []}}`)
+	_, write_error = usecases.ragdoll_write(adapters.os_services(), session, r, {lists = {.Hitboxes}}, "")
+	testing.expect(t, strings.contains(write_error, "nothing to write"), write_error)
 
 	// Without any of its own there is nothing to keep.
 	session.own_hitboxes = nil
