@@ -176,13 +176,13 @@ ragdoll_hitbox_key :: proc(hitboxes: []Ragdoll_Hitbox, name: string, allocator :
 // A model's own hitboxes (ModelDoc nodes in the mesh file's units, scale the
 // model's ScaleAndMirror) on the skeleton's bones. missed counts those on a
 // bone it lacks.
-ragdoll_own_hitboxes :: proc(own: vmdl.Physics, skeleton: Skeleton, scale: f32, allocator := context.allocator) -> (hitboxes: []Ragdoll_Hitbox, missed: int) {
-	out := make([dynamic]Ragdoll_Hitbox, 0, len(own.hitboxes), allocator)
+ragdoll_own_hitboxes :: proc(own: []vmdl.Hitbox, skeleton: Skeleton, scale: f32, allocator := context.allocator) -> (hitboxes: []Ragdoll_Hitbox, missed: int) {
+	out := make([dynamic]Ragdoll_Hitbox, 0, len(own), allocator)
 	names := make([]string, len(skeleton.bones), context.temp_allocator)
 	for b, i in skeleton.bones {
 		names[i] = vmdl.bone_name(b.name, context.temp_allocator)
 	}
-	for o in own.hitboxes {
+	for o in own {
 		bone := -1
 		for name, i in names {
 			if o.bone == name || o.bone == skeleton.bones[i].name {
@@ -290,5 +290,7 @@ ragdoll_mirror_edit :: proc(e: Ragdoll_Hitbox_Edit, turned: bool, keep: Ragdoll_
 		out.start, out.end = out.end, out.start
 	}
 	out.tags = keep.tags
+	// One taken out alone stays out.
+	out.removed ||= keep.removed
 	return
 }

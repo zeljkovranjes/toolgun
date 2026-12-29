@@ -84,6 +84,8 @@ Ragdoll_State :: struct {
 	grab:        struct {
 		handle: Ragdoll_Handle,
 		press:  [2]f32,
+		// The change and the radius as they were before the pointer moved.
+		moved:  bool,
 		edit:   domain.Ragdoll_Hitbox_Edit,
 		radius: f32,
 	},
@@ -273,7 +275,12 @@ ragdoll_poll :: proc() {
 			if old := ragdoll_session(); again && old != nil && len(old.source.skeleton.bones) == len(s.opening.ragdoll.session.source.skeleton.bones) {
 				// The changes go by the hitboxes the model was opened with:
 				// written since, it has them in it already.
-				s.opening.ragdoll.session.own_hitboxes = clone_hitboxes(old.own_hitboxes, job_allocator(s.opening))
+				session := &s.opening.ragdoll.session
+				session.own_hitboxes = clone_hitboxes(old.own_hitboxes, job_allocator(s.opening))
+				session.own_surfaces = clone_slice(old.own_surfaces, job_allocator(s.opening))
+				for &own in session.own_surfaces {
+					own = {job_text(s.opening, own.bone), job_text(s.opening, own.surface)}
+				}
 			}
 			job_drop(&s.opened)
 			s.opened, s.opening = s.opening, nil
@@ -1206,12 +1213,7 @@ ragdoll_fit_panel :: proc() {
 		}
 		session := ragdoll_session()
 		if session != nil {
-			first := "Default: flesh"
-			for shape in session.source.physics.shapes {
-				if shape.surface != "" && shape.bone != "" {
-					first = "As in the model"
-				}
-			}
+			first := len(session.own_surfaces) + len(session.own_hitboxes) > 0 ? "As in the model" : "Default: flesh"
 			if surface, picked := ragdoll_surface("ragdoll-surface", s.surface, first); picked {
 				s.surface = surface
 				s.changed = true
@@ -1542,7 +1544,7 @@ ragdoll_hitbox_editor :: proc(h: domain.Ragdoll_Hitbox) {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("ragdoll-hitbox-remove", "Remove", size = SIZE_SMALL) {
 				edit.removed = true
-				s.hitbox = ""
+				s.hitbox, s.tags_of = "", ""
 				changed = true
 			}
 		}

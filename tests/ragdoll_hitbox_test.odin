@@ -104,7 +104,8 @@ ragdoll_surfaces_go_by_the_nearest_choice :: proc(t: ^testing.T) {
 		testing.expect_value(t, h.surface, "flesh")
 	}
 
-	edits := []usecases.Ragdoll_Body_Edit{{"arm_L", {surface = "wood"}}}
+	// The arm's mass is set apart from its surface: that stays wood.
+	edits := []usecases.Ragdoll_Body_Edit{{"arm_L", {surface = "wood"}}, {"arm_L", {radius_scale = 1}}}
 	changes := []usecases.Ragdoll_Hitbox_Change{{hitbox = "HB_head", edit = {surface = "glass"}}}
 	r, _, error = usecases.ragdoll_fit(session, {mode = .Chain, surface = "metal"}, edits, changes)
 	testing.expect_value(t, error, "")
@@ -128,8 +129,12 @@ ragdoll_surfaces_go_by_the_nearest_choice :: proc(t: ^testing.T) {
 	}
 
 	// Fitted again, the model keeps the surfaces it has.
-	session.source.physics = doc.physics
-	session.own_hitboxes, _ = domain.ragdoll_own_hitboxes(doc.physics, session.source.skeleton, 1)
+	session.own_hitboxes, _ = domain.ragdoll_own_hitboxes(doc.physics.hitboxes, session.source.skeleton, 1)
+	own_surfaces := make([]usecases.Ragdoll_Surface, len(doc.physics.shapes))
+	for shape, i in doc.physics.shapes {
+		own_surfaces[i] = {shape.bone, shape.surface}
+	}
+	session.own_surfaces = own_surfaces
 	r, _, _ = usecases.ragdoll_fit(session, {mode = .Chain})
 	head, _ = hitbox_on(r, "HB_head")
 	testing.expect_value(t, surface_of(r, "arm_L"), "wood")
@@ -165,6 +170,9 @@ ragdoll_hitboxes_change_by_hand :: proc(t: ^testing.T) {
 	c, d := hitbox_ends(session, twin)
 	testing.expectf(t, linalg.length(c - b1 * {1, -1, 1}) < 0.2 && linalg.length(d - a1 * {1, -1, 1}) < 0.2, "%v %v against %v %v", c, d, a1, b1)
 	testing.expect_value(t, twin.tags, "right")
+
+	// One taken out alone does not come back as the other changes.
+	testing.expect(t, domain.ragdoll_mirror_edit({radius_scale = 2}, false, {removed = true}).removed)
 
 	// Shorter about its own middle.
 	r, _, _ = usecases.ragdoll_fit(session, {mode = .Chain}, nil, {{hitbox = "hb_ARM_l", edit = {length_scale = 0.5}}})
@@ -233,9 +241,8 @@ ragdoll_keeps_a_models_own_hitboxes :: proc(t: ^testing.T) {
 	// The mesh file is in units of half an inch.
 	session.node_scale = 2
 	session.source.model_scale = 2
-	session.source.physics = doc.physics
 	missed: int
-	session.own_hitboxes, missed = domain.ragdoll_own_hitboxes(doc.physics, session.source.skeleton, 2)
+	session.own_hitboxes, missed = domain.ragdoll_own_hitboxes(vmdl.own_hitboxes(OWN, {}), session.source.skeleton, 2)
 	testing.expect_value(t, missed, 0)
 
 	// Two are named vest: the second goes by vest_2 and keeps its name.
@@ -260,10 +267,36 @@ ragdoll_keeps_a_models_own_hitboxes :: proc(t: ^testing.T) {
 	testing.expect_value(t, arm.point1, [3]f32{0, 0, 9})
 	testing.expect(t, added.bone == "arm_R" && added.set == "default", "a new one is in the model's own list")
 
+	// All of them taken out: the model has none left, and its list stays empty.
+	r, _, error = usecases.ragdoll_fit(session, {mode = .Chain, own_hitboxes = true}, nil, {{hitbox = "skull", edit = {removed = true}}, {hitbox = "vest", edit = {removed = true}}, {hitbox = "vest_2", edit = {removed = true}}})
+	testing.expect_value(t, error, "")
+	_, write_error = usecases.ragdoll_write(adapters.os_services(), session, r, {no_backup = true}, "")
+	testing.expect_value(t, write_error, "")
+	doc, _ = vmdl.read(read_text(path), {})
+	testing.expect_value(t, len(doc.physics.hitboxes), 0)
+	testing.expect_value(t, len(doc.physics.shapes), 6)
+
 	// Without any of its own there is nothing to keep.
 	session.own_hitboxes = nil
 	_, _, error = usecases.ragdoll_fit(session, {mode = .Chain, own_hitboxes = true})
 	testing.expect(t, strings.contains(error, "no hitboxes of its own"), error)
+}
+
+// A prefab in the model's own list brings hitboxes the list's writing
+// replaces; one beside it keeps its own, which are not the model's to change.
+@(test)
+own_hitboxes_are_those_in_the_models_list :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	prefab :: proc(data: rawptr, path: string) -> (text: string, ok: bool) {
+		inside :: `{ rootNode = { children = [ { _class = "HitboxSet" name = "default" children = [ { _class = "HitboxCapsule" name = "inside" parent_bone = "head" } ] } ] } }`
+		beside :: `{ rootNode = { children = [ { _class = "HitboxSetList" children = [ { _class = "HitboxSet" name = "default" children = [ { _class = "HitboxCapsule" name = "beside" parent_bone = "head" } ] } ] } ] } }`
+		return path == "inside.vmdl_prefab" ? inside : beside, true
+	}
+	text := `{ rootNode = { children = [ { _class = "Prefab" target_file = "beside.vmdl" }, { _class = "HitboxSetList" children = [ { _class = "Prefab" target_file = "inside.vmdl_prefab" } ] } ] } }`
+	own := vmdl.own_hitboxes(text, {procedure = prefab})
+	testing.expect(t, len(own) == 1 && own[0].name == "inside" && own[0].set == "default")
+	doc, _ := vmdl.read(text, {procedure = prefab})
+	testing.expect_value(t, len(doc.physics.hitboxes), 2)
 }
 
 // The command the window shows does what the window did.

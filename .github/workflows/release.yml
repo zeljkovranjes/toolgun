@@ -211,6 +211,13 @@ jobs:
           odin test tests -out:build/bodies-tests -vet -strict-style "${flags[@]}" \
             -define:ODIN_TEST_NAMES=tests.lods_leave_a_ragdoll_alone,tests.collision_on_moving_bones_is_not_replaced,tests.lod_model_round_trips_through_its_vmdl,tests.asset_check_makes_no_collision_over_a_ragdoll,tests.asset_check_shows_the_editors_pictures,tests.ragdoll_shapes_alone_leave_sway_its_bodies,tests.disabled_nodes_are_not_in_the_model,tests.face_target_model_opens_its_mesh_file,tests.one_click_is_one_click_on_x11
 
+      - name: Check that surfaces and hitboxes changed by hand reach the model
+        run: |
+          flags=()
+          if [ "$RUNNER_OS" = Windows ]; then flags+=(-linker:msvc); fi
+          odin test tests -out:build/hitbox-tests -vet -strict-style "${flags[@]}" \
+            -define:ODIN_TEST_NAMES=tests.ragdoll_surfaces_go_by_the_nearest_choice,tests.ragdoll_hitboxes_change_by_hand,tests.ragdoll_keeps_a_models_own_hitboxes,tests.own_hitboxes_are_those_in_the_models_list,tests.ragdoll_command_carries_the_hitbox_changes,tests.ragdoll_offers_the_projects_surfaces,tests.splicing_a_ragdoll_changes_only_its_lists,tests.ragdoll_missing_requested_hitboxes_leave_model_untouched
+
       - name: Check that new models keep their texture maps and paths work on every system
         run: |
           flags=()

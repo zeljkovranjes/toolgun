@@ -500,8 +500,7 @@ ragdoll_drag :: proc(box: clay.BoundingBox, over: bool) -> bool {
 		for p, handle in points {
 			if d := linalg.length(ui.pointer - p); shown[handle] && d < near {
 				near = d
-				edit := ragdoll_hitbox_edit(h.key)
-				s.grab = {handle, ui.pointer, edit, h.radius / (edit.radius_scale > 0 ? edit.radius_scale : 1)}
+				s.grab = {handle = handle, press = ui.pointer}
 			}
 		}
 	}
@@ -509,6 +508,21 @@ ragdoll_drag :: proc(box: clay.BoundingBox, over: bool) -> bool {
 		return false
 	}
 	moved := ui.pointer - s.grab.press
+	if !s.grab.moved {
+		// A number typed in the inspector may be taken with this very press.
+		edit := ragdoll_hitbox_edit(h.key)
+		s.grab.edit, s.grab.radius = edit, h.radius / (edit.radius_scale > 0 ? edit.radius_scale : 1)
+		if linalg.length(moved) == 0 {
+			if !ui.down {
+				s.grab = {}
+			}
+			return true
+		}
+		if s.changed {
+			return true
+		}
+		s.grab.moved = true
+	}
 	if linalg.length(moved) > 0 && (ui.down || ui.released) {
 		rows := camera_rows(&s.view, s.camera)
 		_, scale := camera_fit(&s.view, s.camera, box)

@@ -293,8 +293,8 @@ Ragdoll_Hitbox :: struct {
 	a, b:   [3]f32,
 	radius: f32,
 	surface: string,
-	// The model's list it is in ("" for Toolgun's), and whether it takes only
-	// the bone's place and not its turn.
+	// The model's list it is in ("" for Toolgun's), and ModelDoc's switch of
+	// that name, both kept as the model has them.
 	set:    string,
 	translation_only: bool,
 	// The key of the hitbox like it on the other side ("" for none), and
@@ -371,6 +371,8 @@ Ragdoll :: struct {
 	bodies:      []Ragdoll_Body,
 	joints:      []Ragdoll_Joint,
 	hitboxes:    []Ragdoll_Hitbox,
+	// Every hitbox was taken out by hand: the model is to have none.
+	no_hitboxes_left: bool,
 	total_mass:  f32,
 	// The share of skinned vertices some shape holds at rest.
 	coverage:    f32,

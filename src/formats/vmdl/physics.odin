@@ -164,7 +164,7 @@ Hitbox :: struct {
 	point1:  [3]f32,
 	// The HitboxSet it belongs to.
 	set:     string,
-	// Takes the bone's place and not its turn.
+	// ModelDoc's switch of that name, kept as the model has it.
 	translation_only: bool,
 }
 
@@ -262,6 +262,31 @@ physics_of :: proc(node: kv3.Value, allocator := context.allocator) -> Physics {
 	}
 	visit(&r, node, 0)
 	return reading_physics(r)
+}
+
+// The hitboxes in a model's own HitboxSetList, those a prefab inside that list
+// brings among them: what splice_physics replaces. A prefab beside the list
+// keeps its own.
+own_hitboxes :: proc(text: string, loader: Loader, allocator := context.allocator) -> []Hitbox {
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return nil
+	}
+	context.allocator = allocator
+	r := Reading {
+		loader = loader,
+		scale  = 1,
+	}
+	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+		if kv3.get_string(child, "_class") != PHYSICS_LIST_CLASS[.Hitboxes] || is_disabled(child) {
+			continue
+		}
+		for c in kv3.get_array(child, "children") {
+			visit(&r, c, 0)
+		}
+		break
+	}
+	return r.physics.hitboxes[:]
 }
 
 @(private)

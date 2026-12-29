@@ -24,6 +24,11 @@ RAGDOLL_REFERENCE_PATHS := [Ragdoll_Reference_Choice]string {
 	.Citizen = "models/citizen/citizen.vmdl",
 }
 
+// The surface a model's own body on a bone is of.
+Ragdoll_Surface :: struct {
+	bone, surface: string,
+}
+
 // A model opened for its ragdoll: the file, its humanoid mapping and the
 // reference read from the install.
 Ragdoll_Session :: struct {
@@ -43,6 +48,7 @@ Ragdoll_Session :: struct {
 	// The hitboxes in the model's own file (not those its prefabs bring), and
 	// the surfaces a body or hitbox can be of.
 	own_hitboxes: []domain.Ragdoll_Hitbox,
+	own_surfaces: []Ragdoll_Surface,
 	surfaces:     []string,
 	notes:       []string,
 	open_seconds: f64,
@@ -101,15 +107,22 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	session.surfaces = ragdoll_surfaces(s, {path}, engine_path)
 	if source.kind == .VMDL {
 		if data, ok := s.files.read_file(source.path, context.temp_allocator); ok {
-			if own, own_error := vmdl.own_physics_lists(string(data)); own_error == "" && .Hitboxes in own {
-				missed: int
-				session.own_hitboxes, missed = domain.ragdoll_own_hitboxes(source.physics, source.skeleton, session.node_scale)
-				if missed > 0 {
-					append(&notes, fmt.aprintf("%d of the model's hitboxes are on bones it does not have: they are left out", missed))
-				}
+			content := Content{s, source.roots}
+			own := vmdl.own_hitboxes(string(data), {load_prefab, &content}, context.temp_allocator)
+			missed: int
+			session.own_hitboxes, missed = domain.ragdoll_own_hitboxes(own, source.skeleton, session.node_scale)
+			if missed > 0 {
+				append(&notes, fmt.aprintf("%d of the model's hitboxes are on bones it does not have: they are left out", missed))
 			}
 		}
 	}
+	surfaces := make([dynamic]Ragdoll_Surface)
+	for shape in source.physics.shapes {
+		if shape.bone != "" && shape.surface != "" {
+			append(&surfaces, Ragdoll_Surface{shape.bone, shape.surface})
+		}
+	}
+	session.own_surfaces = surfaces[:]
 	reference_note: string
 	session.reference, reference_note = ragdoll_reference(s, engine_path, reference)
 	if reference_note != "" {
@@ -229,9 +242,9 @@ ragdoll_apply :: proc(session: Ragdoll_Session, fitted: domain.Ragdoll, options:
 		b.surface = options.surface
 		if b.surface == "" {
 			bone := vmdl.bone_name(b.name, context.temp_allocator)
-			for shape in session.source.physics.shapes {
-				if shape.surface != "" && (shape.bone == bone || shape.bone == b.name) {
-					b.surface = shape.surface
+			for own in session.own_surfaces {
+				if own.bone == bone || own.bone == b.name {
+					b.surface = own.surface
 					break
 				}
 			}
@@ -257,7 +270,9 @@ ragdoll_apply :: proc(session: Ragdoll_Session, fitted: domain.Ragdoll, options:
 			return ragdoll, fmt.aprintf("%s has no body (the bodies are %s)", e.bone, strings.join(names[:], ", ", context.temp_allocator))
 		}
 		domain.ragdoll_edit(&ragdoll, body, e.edit)
-		by_hand[body] = e.edit.surface
+		if e.edit.surface != "" {
+			by_hand[body] = e.edit.surface
+		}
 	}
 	if options.no_hitboxes {
 		return
@@ -347,6 +362,7 @@ ragdoll_apply :: proc(session: Ragdoll_Session, fitted: domain.Ragdoll, options:
 		}
 	}
 	ragdoll.hitboxes = all[:kept]
+	ragdoll.no_hitboxes_left = kept == 0 && len(all) > 0
 	return
 }
 
@@ -402,7 +418,7 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 	context.allocator = allocator
 	start := time.tick_now()
 	lists := request.lists != {} ? request.lists : RAGDOLL_ALL_LISTS
-	if len(ragdoll.hitboxes) == 0 {
+	if len(ragdoll.hitboxes) == 0 && !(ragdoll.no_hitboxes_left && session.source.kind == .VMDL && request.to == "") {
 		lists -= {.Hitboxes}
 	}
 	if lists == {} {
@@ -455,6 +471,9 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 	own, own_error := vmdl.own_physics_lists(text)
 	if own_error != "" {
 		return {}, own_error
+	}
+	if len(ragdoll.hitboxes) == 0 && .Hitboxes not_in own {
+		lists -= {.Hitboxes}
 	}
 
 	if request.to == "" {
