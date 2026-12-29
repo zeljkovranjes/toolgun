@@ -37,6 +37,13 @@ Ragdoll_Session :: struct {
 	node_scale:  f32,
 	// The bones Sway has bodies on in the model.
 	swayed:      []int,
+	// The rest pose of each bone, and the character's forward, left and up.
+	rig:          domain.Rig,
+	axes:         domain.Ragdoll_Axes,
+	// The hitboxes in the model's own file (not those its prefabs bring), and
+	// the surfaces a body or hitbox can be of.
+	own_hitboxes: []domain.Ragdoll_Hitbox,
+	surfaces:     []string,
 	notes:       []string,
 	open_seconds: f64,
 	map_seconds:  f64,
@@ -88,7 +95,21 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	if session.node_scale <= 0 {
 		session.node_scale = 1
 	}
+	session.rig = domain.analyze(source.skeleton)
+	session.axes = {session.rig.forward, session.rig.left, session.rig.up}
 	ragdoll_read_swayed(s, &session)
+	session.surfaces = ragdoll_surfaces(s, {path}, engine_path)
+	if source.kind == .VMDL {
+		if data, ok := s.files.read_file(source.path, context.temp_allocator); ok {
+			if own, own_error := vmdl.own_physics_lists(string(data)); own_error == "" && .Hitboxes in own {
+				missed: int
+				session.own_hitboxes, missed = domain.ragdoll_own_hitboxes(source.physics, source.skeleton, session.node_scale)
+				if missed > 0 {
+					append(&notes, fmt.aprintf("%d of the model's hitboxes are on bones it does not have: they are left out", missed))
+				}
+			}
+		}
+	}
 	reference_note: string
 	session.reference, reference_note = ragdoll_reference(s, engine_path, reference)
 	if reference_note != "" {
@@ -154,15 +175,73 @@ Ragdoll_Body_Edit :: struct {
 	edit: domain.Ragdoll_Edit,
 }
 
-// Fits the ragdoll and applies the edits; error names an edit's unknown bone.
-ragdoll_fit :: proc(session: Ragdoll_Session, options: domain.Ragdoll_Options, edits: []Ragdoll_Body_Edit = nil, allocator := context.allocator) -> (ragdoll: domain.Ragdoll, seconds: f64, error: string) {
+// A change to one hitbox by its key (or the first on the bone of that name),
+// or a new one on the bone add_on, which then gets the key hitbox or one after
+// its bone.
+Ragdoll_Hitbox_Change :: struct {
+	hitbox: string,
+	add_on: string,
+	edit:   domain.Ragdoll_Hitbox_Edit,
+}
+
+// Fits the ragdoll and applies the edits; error names an edit's unknown bone
+// or hitbox.
+ragdoll_fit :: proc(session: Ragdoll_Session, options: domain.Ragdoll_Options, edits: []Ragdoll_Body_Edit = nil, hitboxes: []Ragdoll_Hitbox_Change = nil, allocator := context.allocator) -> (ragdoll: domain.Ragdoll, seconds: f64, error: string) {
 	start := time.tick_now()
+	ragdoll, error = ragdoll_fit_bodies(session, options, allocator)
+	if error == "" {
+		ragdoll, error = ragdoll_apply(session, ragdoll, options, edits, hitboxes, allocator)
+	}
+	seconds = time.duration_seconds(time.tick_since(start))
+	return
+}
+
+// The ragdoll as fitted, before anything changed by hand.
+ragdoll_fit_bodies :: proc(session: Ragdoll_Session, options: domain.Ragdoll_Options, allocator := context.allocator) -> (ragdoll: domain.Ragdoll, error: string) {
 	options := options
 	options.swayed = session.swayed
+	if options.own_hitboxes && !options.no_hitboxes && len(session.own_hitboxes) == 0 {
+		return {}, fmt.aprintf("%s has no hitboxes of its own to keep", filepath.base(session.source.path), allocator = allocator)
+	}
 	ragdoll, error = domain.ragdoll_build(session.source.skeleton, session.source.meshes, session.mapping, session.reference, options, session.unit_meters, allocator)
 	if error != "" {
 		return
 	}
+	if options.own_hitboxes && !options.no_hitboxes {
+		ragdoll.hitboxes = session.own_hitboxes
+	} else {
+		domain.ragdoll_hitbox_keys(ragdoll.hitboxes, allocator)
+	}
+	return
+}
+
+// A fitted ragdoll with its surfaces and what was changed by hand; the fitted
+// one stays as it is.
+ragdoll_apply :: proc(session: Ragdoll_Session, fitted: domain.Ragdoll, options: domain.Ragdoll_Options, edits: []Ragdoll_Body_Edit, hitboxes: []Ragdoll_Hitbox_Change, allocator := context.allocator) -> (ragdoll: domain.Ragdoll, error: string) {
+	context.allocator = allocator
+	skeleton := session.source.skeleton
+	ragdoll = fitted
+	ragdoll.bodies = slice.clone(fitted.bodies)
+	ragdoll.joints = slice.clone(fitted.joints)
+	ragdoll.hitboxes = slice.clone(fitted.hitboxes)
+	domain.ragdoll_find_twins(&ragdoll, session.rig)
+	for &b in ragdoll.bodies {
+		b.surface = options.surface
+		if b.surface == "" {
+			bone := vmdl.bone_name(b.name, context.temp_allocator)
+			for shape in session.source.physics.shapes {
+				if shape.surface != "" && (shape.bone == bone || shape.bone == b.name) {
+					b.surface = shape.surface
+					break
+				}
+			}
+		}
+		if b.surface == "" {
+			b.surface = domain.RAGDOLL_SURFACE
+		}
+	}
+	// A body's surface by hand is its hitboxes' too.
+	by_hand := make([]string, len(ragdoll.bodies), context.temp_allocator)
 	for e in edits {
 		body := -1
 		for b, i in ragdoll.bodies {
@@ -175,12 +254,123 @@ ragdoll_fit :: proc(session: Ragdoll_Session, options: domain.Ragdoll_Options, e
 			for b in ragdoll.bodies {
 				append(&names, b.name)
 			}
-			return ragdoll, 0, fmt.aprintf("%s has no body (the bodies are %s)", e.bone, strings.join(names[:], ", ", context.temp_allocator))
+			return ragdoll, fmt.aprintf("%s has no body (the bodies are %s)", e.bone, strings.join(names[:], ", ", context.temp_allocator))
 		}
 		domain.ragdoll_edit(&ragdoll, body, e.edit)
+		by_hand[body] = e.edit.surface
 	}
-	seconds = time.duration_seconds(time.tick_since(start))
+	if options.no_hitboxes {
+		return
+	}
+
+	surface_of :: proc(session: Ragdoll_Session, r: domain.Ragdoll, by_hand: []string, whole: string, h: domain.Ragdoll_Hitbox) -> string {
+		if body := domain.ragdoll_body_above(r, session.source.skeleton, h.bone); body >= 0 && by_hand[body] != "" {
+			return by_hand[body]
+		}
+		if whole != "" {
+			return whole
+		}
+		if h.surface != "" {
+			return h.surface
+		}
+		for own in session.own_hitboxes {
+			if own.bone == h.bone && own.surface != "" {
+				return own.surface
+			}
+		}
+		return domain.RAGDOLL_SURFACE
+	}
+	for &h in ragdoll.hitboxes {
+		h.surface = surface_of(session, ragdoll, by_hand, options.surface, h)
+	}
+	if len(hitboxes) == 0 {
+		return
+	}
+	all := make([dynamic]domain.Ragdoll_Hitbox, 0, len(ragdoll.hitboxes) + len(hitboxes))
+	append(&all, ..ragdoll.hitboxes)
+	removed := make([dynamic]string, context.temp_allocator)
+	for c in hitboxes {
+		at := -1
+		if c.add_on != "" {
+			bone := -1
+			for b, i in skeleton.bones {
+				if strings.equal_fold(b.name, c.add_on) || strings.equal_fold(vmdl.bone_name(b.name, context.temp_allocator), c.add_on) {
+					bone = i
+					break
+				}
+			}
+			if bone < 0 {
+				return ragdoll, fmt.aprintf("the model has no bone %s to put a hitbox on", c.add_on)
+			}
+			so_far := ragdoll
+			so_far.hitboxes = all[:]
+			h := domain.ragdoll_new_hitbox(skeleton, session.source.meshes, so_far, session.reference, bone, session.rig.world, session.rig.height)
+			h.key = domain.ragdoll_hitbox_key(all[:], c.hitbox != "" ? c.hitbox : h.name)
+			h.name = h.key
+			h.surface = surface_of(session, ragdoll, by_hand, options.surface, h)
+			at = len(all)
+			append(&all, h)
+		} else {
+			for h, i in all {
+				if strings.equal_fold(h.key, c.hitbox) {
+					at = i
+					break
+				}
+			}
+			if at < 0 {
+				for h, i in all {
+					if strings.equal_fold(skeleton.bones[h.bone].name, c.hitbox) {
+						at = i
+						break
+					}
+				}
+			}
+			if at < 0 {
+				names := make([dynamic]string, context.temp_allocator)
+				for h in all {
+					append(&names, h.key)
+				}
+				return ragdoll, fmt.aprintf("there is no hitbox %s (the hitboxes are %s)", c.hitbox, strings.join(names[:], ", ", context.temp_allocator))
+			}
+		}
+		h := &all[at]
+		domain.ragdoll_edit_hitbox(h, c.edit, session.axes, session.rig.world[h.bone], session.unit_meters)
+		if c.edit.removed {
+			append(&removed, h.key)
+		}
+	}
+	kept := 0
+	for h in all {
+		if !slice.contains(removed[:], h.key) {
+			all[kept] = h
+			kept += 1
+		}
+	}
+	ragdoll.hitboxes = all[:kept]
 	return
+}
+
+// The surfaces a model's parts can be of, by name: the install's, and those
+// in the surface folders of the projects the paths are in (where it is, where
+// a new model goes). The ones s&box ships with without an
+// install.
+ragdoll_surfaces :: proc(s: Services, paths: []string, engine_path: string) -> []string {
+	names := make([dynamic]string)
+	append(&names, ..install_surfaces(s, engine_path))
+	if len(names) == 0 {
+		append(&names, ..domain.COLLISION_SURFACES[:])
+	}
+	for path in paths {
+		if path == "" {
+			continue
+		}
+		root := output_layout(s.files.absolute_path(path, context.temp_allocator)).root
+		for folder in ([2]string{"surfaces", "surface"}) {
+			add_surfaces(s, join({root, folder}, context.temp_allocator), &names)
+		}
+	}
+	slice.sort(names[:])
+	return names[:]
 }
 
 Ragdoll_Write_Request :: struct {
@@ -281,6 +471,9 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 		}
 		append(&files, Output_File{path = path, kind = .Model, note = "physics and hitboxes"})
 		inherited := vmdl.physics_shape_count(source.physics) > 0 && .Shapes not_in own
+		if len(ragdoll.hitboxes) > 0 && .Hitboxes in lists && .Hitboxes not_in own && len(source.physics.hitboxes) > 0 {
+			append(&notes, "the model's prefabs bring hitboxes of their own: s&box then has both; remove the prefab's list in ModelDoc if it is not wanted")
+		}
 		if inherited {
 			append(&notes, "the model's prefabs bring a ragdoll of their own: ModelDoc then lists both; remove the prefab's lists in ModelDoc if it is not wanted")
 		}
@@ -393,7 +586,7 @@ ragdoll_into_saved :: proc(s: Services, vmdl_path, engine_path: string, allocato
 	if open_error != "" {
 		return {}, open_error
 	}
-	fitted, _, fit_error := ragdoll_fit(session, {}, nil, allocator)
+	fitted, _, fit_error := ragdoll_fit(session, {}, allocator = allocator)
 	if fit_error != "" {
 		return {}, fit_error
 	}

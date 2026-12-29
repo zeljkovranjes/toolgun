@@ -253,6 +253,10 @@ Ragdoll_Body :: struct {
 	// The skin vertices it was fitted to, and the share of them its shape holds.
 	vertices: int,
 	covered:  f32,
+	// The s&box surface it is of.
+	surface:  string,
+	// The body like it on the other side, -1 for none (ragdoll_find_twins).
+	twin:     int,
 }
 
 // A joint between a body and the one it hangs from. Its frame is in the
@@ -273,15 +277,30 @@ Ragdoll_Joint :: struct {
 	friction:      f32,
 }
 
-// A hitbox capsule on a bone, in its frame and the model's units.
+// A hitbox on a bone, in its frame and the model's units.
 Ragdoll_Hitbox :: struct {
 	bone:   int,
 	name:   string,
+	// Its name among the ragdoll's hitboxes, no two the same: what an edit
+	// goes by.
+	key:    string,
 	tags:   string,
 	part:   Ragdoll_Part,
 	side:   Side,
+	// Fitted ones are capsules; a model's own can be a sphere, or a box along
+	// the bone's axes with a and b its least and greatest corner.
+	shape:  Ragdoll_Shape,
 	a, b:   [3]f32,
 	radius: f32,
+	surface: string,
+	// The model's list it is in ("" for Toolgun's), and whether it takes only
+	// the bone's place and not its turn.
+	set:    string,
+	translation_only: bool,
+	// The key of the hitbox like it on the other side ("" for none), and
+	// whether that one's ends run the other way.
+	twin:   string,
+	twin_turned: bool,
 }
 
 Ragdoll_Mode :: enum u8 {
@@ -304,6 +323,7 @@ RAGDOLL_LIMBS :: [?]struct {
 	{{.Foot_L, .Foot_R}, .Foot},
 }
 
+RAGDOLL_SURFACE :: vmdl.PHYSICS_SURFACE
 // s&box's flesh surface: the Human's bodies weigh their shapes' volume at it.
 RAGDOLL_DENSITY :: 900
 // How far a hinge's axis may tip, in degrees.
@@ -335,6 +355,11 @@ Ragdoll_Options :: struct {
 	percentile:    f32,
 	capsules_only: bool,
 	no_hitboxes:   bool,
+	// The model's own hitboxes in place of fitted ones.
+	own_hitboxes:  bool,
+	// The s&box surface of every body and hitbox; "" for what the model has on
+	// a bone already, RAGDOLL_SURFACE where it has none.
+	surface:       string,
 	// Bones that sway (their chains' bodies are Sway's): no humanoid's body is
 	// on one, and the bodies of another rig leave them and what hangs from
 	// them out.
@@ -834,7 +859,7 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	}
 
 	hitboxes: []Ragdoll_Hitbox
-	if !options.no_hitboxes {
+	if !options.no_hitboxes && !options.own_hitboxes {
 		hitboxes = make_hitboxes(skeleton, mapping, humanoid, bodies, reference, world, points[:], areas[:], strongest[:], swaying, height, allocator)
 	}
 
@@ -1752,6 +1777,7 @@ Ragdoll_Edit :: struct {
 	swing:        f32,
 	twist:        f32,
 	flex_max:     f32,
+	surface:      string,
 }
 
 // Applies an edit to body `body` and the joint above it; the total mass and
@@ -1797,6 +1823,9 @@ ragdoll_edit :: proc(r: ^Ragdoll, body: int, e: Ragdoll_Edit) {
 	}
 	if e.mass > 0 {
 		b.mass = e.mass
+	}
+	if e.surface != "" {
+		b.surface = e.surface
 	}
 	for &j in r.joints {
 		if j.child != body {
@@ -1852,8 +1881,9 @@ ragdoll_modeldoc :: proc(r: Ragdoll, skeleton: Skeleton, scale: f32, allocator :
 				continue
 			}
 			s := vmdl.Physics_Shape {
-				bone   = vmdl.bone_name(b.name),
-				folder = folder,
+				bone    = vmdl.bone_name(b.name),
+				folder  = folder,
+				surface = b.surface,
 			}
 			switch b.shape {
 			case .Capsule:
@@ -1908,7 +1938,25 @@ ragdoll_modeldoc :: proc(r: Ragdoll, skeleton: Skeleton, scale: f32, allocator :
 	}
 	hitboxes := make([dynamic]vmdl.Hitbox, 0, len(r.hitboxes))
 	for h in r.hitboxes {
-		append(&hitboxes, vmdl.Hitbox{name = vmdl.bone_name(h.name), bone = vmdl.bone_name(skeleton.bones[h.bone].name), tags = h.tags, radius = h.radius * k, point0 = h.a * k, point1 = h.b * k})
+		out := vmdl.Hitbox {
+			name             = vmdl.bone_name(h.name),
+			bone             = vmdl.bone_name(skeleton.bones[h.bone].name),
+			tags             = h.tags,
+			surface          = h.surface,
+			set              = h.set,
+			translation_only = h.translation_only,
+			radius           = h.radius * k,
+			point0           = h.a * k,
+			point1           = h.b * k,
+		}
+		switch h.shape {
+		case .Capsule:
+		case .Sphere:
+			out.class = .Sphere
+		case .Box:
+			out.class = .Box
+		}
+		append(&hitboxes, out)
 	}
 	return {shapes = shapes[:], joints = joints[:], hitboxes = hitboxes[:], markups = markups[:]}
 }

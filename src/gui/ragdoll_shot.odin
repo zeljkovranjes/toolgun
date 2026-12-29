@@ -14,7 +14,8 @@ import "../presenters"
 //   --ragdoll-mode M         auto, humanoid or chain
 //   --ragdoll-show LIST      mesh,shapes,joints,hitboxes shown
 //   --ragdoll-angle A        front, side or orbit; --ragdoll-yaw DEGREES turns the orbit
-//   --ragdoll-select BONE    the body on that bone selected
+//   --ragdoll-select NAME    the body on that bone selected, or with hitboxes
+//                            shown the hitbox of that name
 //   --ragdoll-edit E         BONE:KEY=VALUE,... as the CLI's --edit
 //   --ragdoll-pose X         the test pose, -1 to 1
 //   --ragdoll-to PATH        a new model to write
@@ -71,6 +72,9 @@ ragdoll_shot_start :: proc() {
 					s.show += {show}
 				}
 			}
+		}
+		if .Hitboxes in s.show {
+			s.list = .Hitboxes
 		}
 	}
 	// A yaw turns the orbit; a named angle wins over it.
@@ -136,6 +140,11 @@ ragdoll_shot_drive :: proc() {
 	case 1:
 		ragdoll_shot.phase = 2
 		if ragdoll_shot.select != "" {
+			for h, i in s.ragdoll.hitboxes {
+				if s.list == .Hitboxes && strings.equal_fold(h.key, ragdoll_shot.select) {
+					ragdoll_select_hitbox(i)
+				}
+			}
 			for b, i in s.ragdoll.bodies {
 				if strings.equal_fold(b.name, ragdoll_shot.select) {
 					s.selected = i

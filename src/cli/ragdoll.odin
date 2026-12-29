@@ -14,37 +14,54 @@ import "../usecases"
 
 // toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain]
 // [--reference human|citizen] [--density KG_M3] [--mass KG] [--percentile P]
-// [--capsules] [--no-hitboxes] [--lists LIST] [--edit BONE:KEY=VALUE,...]...
+// [--capsules] [--surface NAME] [--no-hitboxes|--keep-hitboxes] [--lists LIST]
+// [--edit BONE:KEY=VALUE,...]... [--hitbox NAME:KEY=VALUE,...]...
+// [--add-hitbox BONE[:KEY=VALUE,...]]... [--remove-hitbox NAME]...
 // [--compare] [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]:
 // fits physics bodies, joints and hitboxes to a rigged model and writes them
 // into its VMDL (backed up first) or a new one.
 ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
-	// --edit repeats; the parser keeps one value per flag.
+	// These repeat; the parser keeps one value per flag.
 	edits := make([dynamic]usecases.Ragdoll_Body_Edit, context.temp_allocator)
+	changes := make([dynamic]usecases.Ragdoll_Hitbox_Change, context.temp_allocator)
 	rest := make([dynamic]string, context.temp_allocator)
 	for i := 0; i < len(args); i += 1 {
 		arg := args[i]
-		value := ""
-		switch {
-		case arg == "--edit":
-			if i + 1 >= len(args) {
-				return usage_error("--edit needs a value")
-			}
-			i += 1
-			value = args[i]
-		case strings.has_prefix(arg, "--edit="):
-			value = arg[len("--edit="):]
+		flag, equals, value := strings.partition(arg, "=")
+		switch flag {
+		case "--edit", "--hitbox", "--add-hitbox", "--remove-hitbox":
 		case:
 			append(&rest, arg)
 			continue
 		}
-		edit, edit_error := presenters.parse_ragdoll_edit(value)
+		if equals == "" {
+			if i + 1 >= len(args) {
+				return usage_error(fmt.tprintf("%s needs a value", flag))
+			}
+			i += 1
+			value = args[i]
+		}
+		change: usecases.Ragdoll_Hitbox_Change
+		edit_error: string
+		switch flag {
+		case "--edit":
+			edit: usecases.Ragdoll_Body_Edit
+			if edit, edit_error = presenters.parse_ragdoll_edit(value); edit_error == "" {
+				append(&edits, edit)
+			}
+		case "--remove-hitbox":
+			change = {hitbox = value, edit = {removed = true}}
+		case:
+			change, edit_error = presenters.parse_ragdoll_hitbox(value, flag == "--add-hitbox")
+		}
 		if edit_error != "" {
 			return usage_error(edit_error)
 		}
-		append(&edits, edit)
+		if flag != "--edit" {
+			append(&changes, change)
+		}
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"to", "mode", "reference", "density", "mass", "percentile", "lists", "engine"}, 1, {"capsules", "no-hitboxes", "compare", "no-backup", "dry-run", "json", "timing"})
+	parsed, error, ok := parse_arguments(rest[:], {"to", "mode", "reference", "density", "mass", "percentile", "surface", "lists", "engine"}, 1, {"capsules", "no-hitboxes", "keep-hitboxes", "compare", "no-backup", "dry-run", "json", "timing"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -92,6 +109,11 @@ ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	_, options.capsules_only = parsed.flags["capsules"]
 	_, options.no_hitboxes = parsed.flags["no-hitboxes"]
+	_, options.own_hitboxes = parsed.flags["keep-hitboxes"]
+	if options.no_hitboxes && (options.own_hitboxes || len(changes) > 0) {
+		return usage_error("--no-hitboxes writes none: leave it out to keep, change or add hitboxes")
+	}
+	options.surface = parsed.flags["surface"]
 	request: usecases.Ragdoll_Write_Request
 	request.to = parsed.flags["to"]
 	_, request.dry_run = parsed.flags["dry-run"]
@@ -122,7 +144,21 @@ ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
 	if open_error != "" {
 		return failure(open_error)
 	}
-	ragdoll, fit_seconds, fit_error := usecases.ragdoll_fit(session, options, edits[:])
+	asked := make([dynamic]string, context.temp_allocator)
+	append(&asked, options.surface)
+	for e in edits {
+		append(&asked, e.edit.surface)
+	}
+	for c in changes {
+		append(&asked, c.edit.surface)
+	}
+	session.surfaces = usecases.ragdoll_surfaces(s, {session.source.path, request.to}, engine_path)
+	for surface in asked {
+		if surface != "" && !slice.contains(session.surfaces, surface) {
+			return failure(fmt.tprintf("there is no surface %s: choose %s", surface, strings.join(session.surfaces, ", ", context.temp_allocator)))
+		}
+	}
+	ragdoll, fit_seconds, fit_error := usecases.ragdoll_fit(session, options, edits[:], changes[:])
 	if fit_error != "" {
 		return failure(fit_error)
 	}

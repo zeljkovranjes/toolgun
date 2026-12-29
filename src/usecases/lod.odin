@@ -348,7 +348,7 @@ lod_engine_mesh :: proc(source: Retarget_Source, index: int, m: domain.Mesh, nor
 }
 
 // The surfaces the install defines (core and addons), by name.
-@(private = "file")
+@(private)
 install_surfaces :: proc(s: Services, engine_path: string) -> []string {
 	if engine_path == "" {
 		return nil
@@ -356,23 +356,28 @@ install_surfaces :: proc(s: Services, engine_path: string) -> []string {
 	names := make([dynamic]string)
 	folders := [?]string{"core/surfaces", "addons/base/Assets/surface", "addons/citizen/Assets/surface", "addons/sandbox/Assets/surface"}
 	for f in folders {
-		entries, ok := s.files.list_directory(join({engine_path, f}, context.temp_allocator), context.temp_allocator)
-		if !ok {
-			continue
-		}
-		for e in entries {
-			name := e.name
-			for suffix in ([2]string{".surface_c", ".surface"}) {
-				if strings.has_suffix(name, suffix) {
-					stem := name[:len(name) - len(suffix)]
-					if !slice.contains(names[:], stem) {
-						append(&names, strings.clone(stem))
-					}
+		add_surfaces(s, join({engine_path, f}, context.temp_allocator), &names)
+	}
+	return names[:]
+}
+
+// Adds the names of the surfaces in a folder that names lacks.
+@(private)
+add_surfaces :: proc(s: Services, folder: string, names: ^[dynamic]string) {
+	entries, ok := s.files.list_directory(folder, context.temp_allocator)
+	if !ok {
+		return
+	}
+	for e in entries {
+		for suffix in ([2]string{".surface_c", ".surface"}) {
+			if strings.has_suffix(e.name, suffix) {
+				stem := e.name[:len(e.name) - len(suffix)]
+				if !slice.contains(names[:], stem) {
+					append(names, strings.clone(stem, names.allocator))
 				}
 			}
 		}
 	}
-	return names[:]
 }
 
 // A level made: its share asked for and what it has, its error and threshold,

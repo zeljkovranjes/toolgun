@@ -144,7 +144,7 @@ publish_fit_ragdoll :: proc(s: Services, model_path, engine_path: string, alloca
 	if open_error != "" {
 		return "", open_error
 	}
-	fitted, _, fit_error := ragdoll_fit(session, {}, nil, context.temp_allocator)
+	fitted, _, fit_error := ragdoll_fit(session, {own_hitboxes = len(session.own_hitboxes) > 0}, allocator = context.temp_allocator)
 	if fit_error != "" {
 		return "", fit_error
 	}

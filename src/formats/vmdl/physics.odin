@@ -138,9 +138,23 @@ Physics_Joint :: struct {
 	folder:        string,
 }
 
-// A HitboxCapsule: what a trace with hitboxes reports, with the tags game
-// code reads (head, chest, arm left upper, ...).
+Hitbox_Class :: enum u8 {
+	Capsule,
+	Sphere,
+	Box,
+}
+
+HITBOX_CLASS := [Hitbox_Class]string {
+	.Capsule = "HitboxCapsule",
+	.Sphere  = "HitboxSphere",
+	.Box     = "Hitbox",
+}
+
+// A hitbox: what a trace with hitboxes reports, with the tags game code reads
+// (head, chest, arm left upper, ...). A sphere sits at point0; a box's least
+// and greatest corners are point0 and point1.
 Hitbox :: struct {
+	class:   Hitbox_Class,
 	name:    string,
 	bone:    string,
 	surface: string,
@@ -150,6 +164,8 @@ Hitbox :: struct {
 	point1:  [3]f32,
 	// The HitboxSet it belongs to.
 	set:     string,
+	// Takes the bone's place and not its turn.
+	translation_only: bool,
 }
 
 // A body's mass in kilograms (PhysicsBodyMarkup's mass_override; 0 leaves
@@ -371,17 +387,26 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 			j.soft = j.angular_frequency > 0 || j.linear_frequency > 0
 		}
 		append(&r.joints, j)
-	case "HitboxCapsule":
-		append(&r.hitboxes, Hitbox {
-			name    = kv3.get_string(node, "name"),
-			bone    = kv3.get_string(node, "parent_bone"),
-			surface = kv3.get_string(node, "surface_property"),
-			tags    = kv3.get_string(node, "tags"),
-			radius  = number(node, "radius"),
-			point0  = vec3_of(node, "point0"),
-			point1  = vec3_of(node, "point1"),
-			set     = r.set,
-		})
+	case "HitboxCapsule", "HitboxSphere", "Hitbox":
+		h := Hitbox {
+			name             = kv3.get_string(node, "name"),
+			bone             = kv3.get_string(node, "parent_bone"),
+			surface          = kv3.get_string(node, "surface_property"),
+			tags             = kv3.get_string(node, "tags"),
+			set              = r.set,
+			translation_only = kv3.get_bool(node, "translation_only"),
+		}
+		switch class {
+		case "HitboxCapsule":
+			h.radius, h.point0, h.point1 = number(node, "radius"), vec3_of(node, "point0"), vec3_of(node, "point1")
+		case "HitboxSphere":
+			h.class = .Sphere
+			h.radius, h.point0 = number(node, "radius"), vec3_of(node, "center")
+		case:
+			h.class = .Box
+			h.point0, h.point1 = vec3_of(node, "hitbox_mins"), vec3_of(node, "hitbox_maxs")
+		}
+		append(&r.hitboxes, h)
 	case "PhysicsBodyMarkup":
 		append(&r.markups, Body_Markup{body = kv3.get_string(node, "target_body"), mass = number(node, "mass_override"), drag = number(node, "linear_damping")})
 	case:
@@ -597,15 +622,24 @@ physics_list :: proc(w: ^Writer, p: Physics, list: Physics_List, last_comma := t
 				open_array(w, "children")
 			}
 			open_object(w, "")
-			str_member(w, "_class", "HitboxCapsule")
+			str_member(w, "_class", HITBOX_CLASS[h.class])
 			str_member(w, "name", h.name)
 			str_member(w, "parent_bone", h.bone)
 			str_member(w, "surface_property", h.surface != "" ? h.surface : PHYSICS_SURFACE)
-			boolean(w, "translation_only", false)
+			boolean(w, "translation_only", h.translation_only)
 			str_member(w, "tags", h.tags)
-			float_member(w, "radius", h.radius)
-			vector_member(w, "point0", h.point0)
-			vector_member(w, "point1", h.point1)
+			switch h.class {
+			case .Capsule:
+				float_member(w, "radius", h.radius)
+				vector_member(w, "point0", h.point0)
+				vector_member(w, "point1", h.point1)
+			case .Sphere:
+				float_member(w, "radius", h.radius)
+				vector_member(w, "center", h.point0)
+			case .Box:
+				vector_member(w, "hitbox_mins", h.point0)
+				vector_member(w, "hitbox_maxs", h.point1)
+			}
 			close_object(w, true)
 		}
 		if open {
