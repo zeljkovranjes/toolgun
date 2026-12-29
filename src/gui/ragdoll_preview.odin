@@ -132,6 +132,17 @@ ragdoll_draw :: proc(box: clay.BoundingBox) {
 	if s.fitted && .Joints in s.show {
 		draw_joints(view, rows, origin, scale)
 	}
+	if points, shown, ok := hitbox_handles(box); ok {
+		if shown[.Start] {
+			stroke(points[.Start], points[.End], max(1, px(1)), to_fcolor(t.focus))
+		}
+		for p, handle in points {
+			if shown[handle] {
+				disc(p, px(6), to_fcolor(t.background))
+				disc(p, px(4.5), to_fcolor(handle == .Middle ? t.accent_text : t.focus))
+			}
+		}
+	}
 	studio_axes(box, rows)
 	studio_mesh_stats(box, len(view.triangles))
 }
@@ -242,9 +253,15 @@ build_shapes :: proc(skeleton: domain.Skeleton) {
 	if .Hitboxes in s.show {
 		for h in r.hitboxes {
 			frame := posed[h.bone]
-			selected := s.selected >= 0 && s.selected < len(r.bodies) && r.bodies[s.selected].bone == h.bone
-			color := color_of(t.bones[presenters.ragdoll_group(h.part, h.side)], selected)
-			add_capsule(frame, h.a, h.b, h.radius, color)
+			color := color_of(t.bones[presenters.ragdoll_group(h.part, h.side)], false)
+			if h.key == s.hitbox {
+				color = color_of(t.focus, false)
+			}
+			if h.shape == .Box {
+				add_box(frame, {center = (h.a + h.b) / 2, rotation = 1, half = (h.b - h.a) / 2}, color)
+			} else {
+				add_capsule(frame, h.a, h.b, h.radius, color)
+			}
 		}
 		return
 	}
@@ -437,8 +454,111 @@ draw_joints :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32
 	}
 }
 
-// The body nearest the pointer on screen, within a few pixels of its shape;
-// -1 for none.
+// Where the selected hitbox's handles are on screen: its middle, its ends
+// where they are far enough apart to be told from it, and its side.
+@(private = "file")
+hitbox_handles :: proc(box: clay.BoundingBox) -> (points: [Ragdoll_Handle][2]f32, shown: [Ragdoll_Handle]bool, ok: bool) {
+	s := &app.ragdoll
+	at := ragdoll_hitbox()
+	if !s.fitted || .Hitboxes not_in s.show || at < 0 || s.ragdoll.hitboxes[at].bone >= len(posed) {
+		return
+	}
+	h := s.ragdoll.hitboxes[at]
+	frame := posed[h.bone]
+	rows := camera_rows(&s.view, s.camera)
+	origin, scale := camera_fit(&s.view, s.camera, box)
+	points[.Start], _ = project(rows, origin, scale, s.view.look, domain.ragdoll_point(frame, h.a))
+	points[.End], _ = project(rows, origin, scale, s.view.look, domain.ragdoll_point(frame, h.b))
+	points[.Middle] = (points[.Start] + points[.End]) / 2
+	shown[.Middle] = true
+	if h.shape == .Box {
+		return points, shown, true
+	}
+	along := points[.End] - points[.Start]
+	length := linalg.length(along)
+	shown[.Start] = length > px(28)
+	shown[.End] = shown[.Start]
+	side := length > 1 ? [2]f32{-along.y, along.x} / length : [2]f32{1, 0}
+	points[.Radius] = points[.Middle] + side * max(h.radius * scale, px(16))
+	shown[.Radius] = true
+	return points, shown, true
+}
+
+// Moves, stretches or widens the selected hitbox by the handle under the
+// pointer. Whether the pointer is taken.
+ragdoll_drag :: proc(box: clay.BoundingBox, over: bool) -> bool {
+	s := &app.ragdoll
+	session := ragdoll_session()
+	points, shown, ok := hitbox_handles(box)
+	if !ok || session == nil || s.camera.dragging {
+		s.grab = {}
+		return false
+	}
+	h := s.ragdoll.hitboxes[ragdoll_hitbox()]
+	if ui.pressed && over {
+		near := px(9)
+		for p, handle in points {
+			if d := linalg.length(ui.pointer - p); shown[handle] && d < near {
+				near = d
+				s.grab = {handle = handle, press = ui.pointer}
+			}
+		}
+	}
+	if s.grab.handle == .None {
+		return false
+	}
+	moved := ui.pointer - s.grab.press
+	if !s.grab.moved {
+		// A number typed in the inspector may be taken with this very press.
+		edit := ragdoll_hitbox_edit(h.key)
+		s.grab.edit, s.grab.radius = edit, h.radius / (edit.radius_scale > 0 ? edit.radius_scale : 1)
+		if linalg.length(moved) == 0 {
+			if !ui.down {
+				s.grab = {}
+			}
+			return true
+		}
+		if s.changed {
+			return true
+		}
+		s.grab.moved = true
+	}
+	if linalg.length(moved) > 0 && (ui.down || ui.released) {
+		rows := camera_rows(&s.view, s.camera)
+		_, scale := camera_fit(&s.view, s.camera, box)
+		edit := s.grab.edit
+		if s.grab.handle == .Radius {
+			side := linalg.normalize(points[.Radius] - points[.Middle])
+			before := s.grab.radius * (edit.radius_scale > 0 ? edit.radius_scale : 1)
+			factor := (before + linalg.dot(moved, side) / scale) / s.grab.radius
+			edit.radius_scale = clamp(math.round(factor * 100) / 100, 0.1, 4)
+		} else {
+			// From the screen to the posed bone, and from there to the model
+			// at rest, which is what the changes are kept in.
+			by := (rows[0] * moved.x - rows[1] * moved.y) / scale
+			by = domain.ragdoll_direction(linalg.quaternion_inverse(posed[h.bone].rotation), by)
+			by = domain.ragdoll_direction(session.rig.world[h.bone].rotation, by)
+			steps: [3]f32
+			for axis, k in session.axes {
+				steps[k] = math.round(linalg.dot(axis, by) * session.unit_meters * 1000) / 10
+			}
+			if s.grab.handle != .End {
+				edit.start += steps
+			}
+			if s.grab.handle != .Start {
+				edit.end += steps
+			}
+		}
+		ragdoll_hitbox_set(h, edit)
+	}
+	if !ui.down {
+		s.grab = {}
+	}
+	return true
+}
+
+// The body or hitbox nearest the pointer on screen, within a few pixels of its
+// shape; -1 for none.
 ragdoll_pick :: proc(box: clay.BoundingBox) -> int {
 	s := &app.ragdoll
 	view := &s.view
@@ -463,11 +583,6 @@ ragdoll_pick :: proc(box: clay.BoundingBox) -> int {
 	}
 	if best < 0 || best_d > px(6) {
 		return -1
-	}
-	if .Hitboxes in s.show {
-		// A hitbox's body: the one on its bone.
-		h := s.ragdoll.hitboxes[best]
-		return domain.ragdoll_body_of(s.ragdoll, h.bone)
 	}
 	return best
 }

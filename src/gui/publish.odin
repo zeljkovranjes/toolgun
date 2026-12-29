@@ -1033,14 +1033,25 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 	if !ui.down {
 		drag^ = {}
 	}
-	// Under the button's other end where it would leave the window.
+	// Under the button's other end where it would leave the window, and over it
+	// where there is no room below and more above.
+	face_box := clay.GetElementData(opener).boundingBox
+	tall := px(min(f32(len(choices)) * ROW_HEIGHT, MENU_HEIGHT) + 2 * SPACE_1 + 2)
+	below := ui.height - face_box.y - face_box.height
+	above := tall > below && face_box.y > below
+	right := face_box.x + px(list_width) > ui.width
 	attachment := clay.FloatingAttachPoints{element = .LeftTop, parent = .LeftBottom}
-	if clay.GetElementData(opener).boundingBox.x + px(list_width) > ui.width {
+	switch {
+	case above && right:
+		attachment = {element = .RightBottom, parent = .RightTop}
+	case above:
+		attachment = {element = .LeftBottom, parent = .LeftTop}
+	case right:
 		attachment = {element = .RightTop, parent = .RightBottom}
 	}
 	if clay.UI()({
 		layout = {sizing = {fixed(list_width), fit()}, padding = pad(0, SPACE_1)},
-		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = attachment, offset = {0, px(2)}, zIndex = MENU_LAYER},
+		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = attachment, offset = {0, above ? -px(2) : px(2)}, zIndex = MENU_LAYER},
 		backgroundColor = t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = t.border_strong, width = clay.BorderOutside(1)},

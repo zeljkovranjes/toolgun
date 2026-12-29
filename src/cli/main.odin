@@ -163,8 +163,10 @@ Usage:
   toolgun hold save FOLDER --to NEW.fbx|.glb|.gltf [--item FILE.hold_item.json] [--overwrite]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
-                          [--no-hitboxes] [--lists shapes,joints,masses,hitboxes]
-                          [--edit BONE:KEY=VALUE,...] [--compare] [--no-backup] [--dry-run]
+                          [--surface NAME] [--no-hitboxes|--keep-hitboxes] [--lists shapes,joints,masses,hitboxes]
+                          [--edit BONE:KEY=VALUE,...] [--hitbox NAME:KEY=VALUE,...]
+                          [--add-hitbox BONE[:KEY=VALUE,...]] [--remove-hitbox NAME]
+                          [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
   toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]] [--clear]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
@@ -436,8 +438,15 @@ joined in chains. The nodes go into the model's own VMDL as ModelDoc writes them
 picks them), the model backed up first and nothing else in it changed, or with --to
 into a new VMDL that pulls the model in as a prefab. A mesh file needs --to: a new
 model is made of it with its materials and textures. --edit scales a body (radius,
-length), sets its mass in kg or its joint's limits in degrees (swing, twist, flex);
---compare sets the result beside the model's own ragdoll without writing.
+length), sets its mass in kg, its joint's limits in degrees (swing, twist, flex) or
+its surface; --compare sets the result beside the model's own ragdoll without writing.
+--surface sets what every body and hitbox is made of (flesh, metal, wood, ...), which
+decides impact sounds and effects; without it each bone keeps the surface the model
+gives it, else flesh. --hitbox changes one hitbox by its name (HB_head): radius and
+length as factors, move, start and end in centimetres FORWARD/LEFT/UP (2/0/-1.5) for
+all of it or one end, surface, and tags, what game code reads (tags=head helmet).
+--add-hitbox makes another one on a bone, --remove-hitbox leaves one out, and
+--keep-hitboxes takes the model's own hitboxes in place of fitted ones.
 
 sway makes a rigged model's tail, hair, skirt and other loose parts move on their
 own on a bone-merged child renderer in s&box. It finds loose chains on creatures,
