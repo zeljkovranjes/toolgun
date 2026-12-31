@@ -159,7 +159,13 @@ frac_solids :: proc(meshes: []Mesh, materials: []Material, scale: f32, o: Fractu
 					shown += frac_ray(&everything, from, n, source.diagonal, true) < source.diagonal ? size : 0
 				}
 				two_sided := solid.material >= 0 && solid.material < len(materials) && materials[solid.material].double_sided
-				fill_it = deep > 0.3 * thickness && shown < 0.25 * filled && (!two_sided || filled < 0.12 * area)
+				if len(o.skin.names) > 0 {
+					// A body is one all through: its skin ends where clothes
+					// hide it. Hair has no depth, a skirt is mostly opening.
+					fill_it = deep > 2 * thickness && filled < 0.6 * area
+				} else {
+					fill_it = deep > 0.3 * thickness && shown < 0.25 * filled && (!two_sided || filled < 0.12 * area)
+				}
 			case .Close:
 				fill_it = deep > 1e-4 * source.diagonal
 			case .Sheet:

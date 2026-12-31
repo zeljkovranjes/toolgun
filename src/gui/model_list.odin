@@ -64,7 +64,7 @@ SHADER_LIST_READS := [?]string{".shader", ".shdrgrph"}
 MODEL_LISTS := [Model_List_Id]Model_List_Info {
 	.Gibs = {
 		window = .Gibs, title = "Props", drop = "Or drop a VMDL, FBX, glTF, GLB, OBJ or DMX here.", open = "Open model…", dialog = .Gibs_Model,
-		kinds = {.Prop, .Weapon, .Other_Rig}, first = {.Prop}, shows = {.Breakable, .Collision}, missing = {.Breakable},
+		kinds = {.Prop, .Weapon, .Character, .Other_Rig}, first = {.Prop}, shows = {.Breakable, .Collision}, missing = {.Breakable},
 		of = gibs_list_jobs, changes = gibs_list_changes,
 	},
 	.Lod = {

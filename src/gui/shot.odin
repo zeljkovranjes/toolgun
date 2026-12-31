@@ -197,7 +197,7 @@ shot_parse :: proc(args: []string) {
 			lod_shot_flag(args[i], value)
 		case "--convert-file", "--convert-model", "--convert-to", "--convert-write", "--convert-animation-only":
 			converter_shot_flag(args[i], value)
-		case "--gibs-model", "--gibs-preset", "--gibs-set", "--gibs-show", "--gibs-explode", "--gibs-smash", "--gibs-yaw", "--gibs-pitch", "--gibs-select", "--gibs-fold", "--gibs-to", "--gibs-write":
+		case "--gibs-model", "--gibs-preset", "--gibs-set", "--gibs-show", "--gibs-explode", "--gibs-smash", "--gibs-yaw", "--gibs-pitch", "--gibs-select", "--gibs-part", "--gibs-cut", "--gibs-mode", "--gibs-fold", "--gibs-to", "--gibs-write":
 			gibs_shot_flag(args[i], value)
 		case "--material-sources", "--material-select", "--material-to", "--material-light", "--material-normal", "--material-size", "--material-target", "--material-override", "--material-models", "--material-convert":
 			material_shot_flag(args[i], value)

@@ -67,6 +67,7 @@ preview: struct {
 	explode:   f32,
 	show:      Gibs_Show,
 	selected:  int,
+	part:      int,
 	time:      f32,
 	posed:     bool,
 	shown:     [][3]i32,
@@ -360,16 +361,18 @@ spread :: proc(b: Body, explode: f32) -> [3]f32 {
 pose :: proc() {
 	s := &app.gibs
 	view := &preview.view
-	if preview.posed && preview.explode == s.explode && preview.show == s.show && preview.selected == s.selected {
+	if preview.posed && preview.explode == s.explode && preview.show == s.show && preview.selected == s.selected && preview.part == s.part {
 		return
 	}
-	preview.posed, preview.explode, preview.show, preview.selected = true, s.explode, s.show, s.selected
+	preview.posed, preview.explode, preview.show = true, s.explode, s.show
+	preview.selected, preview.part = s.selected, s.part
+	result := gibs_result()
 	view.pose_version += 1
 	plain := len(view.materials) / 2 - 1
 	for b, i in preview.bodies {
 		offset := s.smashing ? b.at : spread(b, s.explode)
 		still := b.turn == 1
-		dim: f32 = s.selected >= 0 && s.selected != i ? 0.22 : 1
+		dim: f32 = s.selected >= 0 && s.selected != i || s.part >= 0 && result.cut.pieces[i].section != s.part ? 0.22 : 1
 		color := gibs_color(i)
 		for v in b.first ..< b.first + b.count {
 			p := view.rest_positions[v]
@@ -439,6 +442,9 @@ gibs_draw :: proc(box: clay.BoundingBox) {
 	draw_floor(view, rows, origin, scale, to_fcolor(ui.theme.floor))
 	mesh_canvas_model(&canvas, view, rows, origin, scale, box)
 	if result := gibs_result(); result != nil && !s.smashing && s.explode == 0 {
+		gibs_draw_cuts({rows, origin, scale, view.look})
+	}
+	if result := gibs_result(); result != nil && !result.character && !s.smashing && s.explode == 0 && s.mode != .Slice {
 		// Where it is hit.
 		at, _ := project(rows, origin, scale, view.look, result.cut.impact)
 		_, set := s.settings.cut.impact.?
@@ -454,6 +460,11 @@ gibs_draw :: proc(box: clay.BoundingBox) {
 	}
 	studio_axes(box, rows)
 	studio_mesh_stats(box, len(view.triangles))
+}
+
+// The last frame's view, for what is drawn and grabbed over it.
+gibs_view :: proc() -> Gibs_View {
+	return {preview.rows, preview.origin, preview.scale, preview.view.look}
 }
 
 // The piece under the pointer and the place on the model it covers.

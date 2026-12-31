@@ -18,12 +18,15 @@ import "../usecases"
 //   --gibs-smash SECONDS   the fall, that long after Smash
 //   --gibs-yaw DEGREES     turns the orbit; --gibs-pitch tilts it
 //   --gibs-select N        the piece selected (from 1)
+//   --gibs-part N          the part selected (from 1)
+//   --gibs-cut N           the cut selected (from 1)
+//   --gibs-mode NAME       select, slice or hit
 //   --gibs-fold NAMES      sections closed (preset, cut, inside, open, …)
 //   --gibs-to PATH         a new model to write
 //   --gibs-write on        Export
 @(private = "file")
 state: struct {
-	model, preset, set, show, explode, smash, yaw, pitch, selected, fold, to, write: string,
+	model, preset, set, show, explode, smash, yaw, pitch, selected, fold, to, write, part, cut, mode: string,
 	// 0 waiting for the model, 1 for the pieces, 2 done.
 	phase: int,
 }
@@ -48,6 +51,12 @@ gibs_shot_flag :: proc(flag, value: string) {
 		state.pitch = value
 	case "--gibs-select":
 		state.selected = value
+	case "--gibs-part":
+		state.part = value
+	case "--gibs-cut":
+		state.cut = value
+	case "--gibs-mode":
+		state.mode = value
 	case "--gibs-fold":
 		state.fold = value
 	case "--gibs-to":
@@ -155,6 +164,13 @@ gibs_shot_drive :: proc() {
 		if n, ok := strconv.parse_int(state.selected); ok {
 			s.selected = clamp(n - 1, -1, len(gibs_result().bodies) - 1)
 		}
+		if n, ok := strconv.parse_int(state.part); ok {
+			s.part = clamp(n - 1, -1, len(gibs_result().cut.sections) - 1)
+		}
+		if n, ok := strconv.parse_int(state.cut); ok {
+			s.cut = clamp(n - 1, -1, len(s.settings.cut.slices) - 1)
+		}
+		s.mode = state.mode == "slice" ? .Slice : state.mode == "hit" ? .Hit : .Select
 		if v, ok := strconv.parse_f32(state.smash); ok && v > 0 {
 			gibs_smash()
 			s.fall_to = v

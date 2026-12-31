@@ -6,6 +6,7 @@
 package domain
 
 import "core:math"
+import "core:math/linalg"
 import "core:slice"
 
 // Inches, in the model's space as s&box has it.
@@ -355,8 +356,8 @@ solid_apart :: proc(a, b: Frac_Solid, reach: f64) -> f64 {
 // The share of a solid's surface that moves with a limb; -1 when it has no
 // skin to tell by.
 @(private = "file")
-limb_share :: proc(source: ^Frac_Source, skin: Fracture_Skin, limb: []bool, solid: Frac_Solid) -> f64 {
-	total, mine: f64
+limb_share :: proc(source: ^Frac_Source, skin: Fracture_Skin, limb: []bool, solid: Frac_Solid) -> (mine, share: f64) {
+	total: f64
 	for t in solid.chain.tris {
 		if t.src < 0 || t.kind != .Outside {
 			continue
@@ -374,7 +375,24 @@ limb_share :: proc(source: ^Frac_Source, skin: Fracture_Skin, limb: []bool, soli
 			}
 		}
 	}
-	return total > 0 ? mine / total : -1
+	return mine, total > 0 ? mine / total : -1
+}
+
+// Whether a solid is the stump of the limb: before the cut and in line with
+// it. It holds what is left of what the cut goes through.
+@(private = "file")
+limb_before :: proc(solid: Frac_Solid, cut: Fracture_Slice, n: [3]f64, d: f64) -> bool {
+	far: f64 = -math.F64_MAX
+	for p in solid.chain.points {
+		far = max(far, hull_dot(n, p))
+	}
+	reach := f64(max(cut.reach.x, cut.reach.y))
+	if reach <= 0 || far > d + 0.25 * reach {
+		return false
+	}
+	aside := (solid.lo + solid.hi) / 2 - frac_wide(cut.at)
+	aside -= n * hull_dot(n, aside)
+	return hull_length(aside) < 0.75 * reach
 }
 
 // Under this share of a limb's skin a solid is none of it, and a limb's cut
@@ -413,6 +431,14 @@ frac_slice :: proc(source: ^Frac_Source, solids: ^[dynamic]Frac_Solid, sections:
 		}
 		n := hull_normalize(frac_wide(cut.normal))
 		d := hull_dot(n, frac_wide(cut.at))
+		// How much skin the limb has in all, and each solid's share of it.
+		mine: f64
+		if limb != nil {
+			for solid in solids {
+				area, _ := limb_share(source, skin, limb, solid)
+				mine += area
+			}
+		}
 		// What it takes off is not cut by it again.
 		before := len(sections)
 		// A named part is one, whatever it is taken off: a leg with the plate
@@ -426,8 +452,11 @@ frac_slice :: proc(source: ^Frac_Source, solids: ^[dynamic]Frac_Solid, sections:
 			// what moves with something else stays.
 			whole := make([dynamic]int)
 			for i in section.solids {
-				share := limb != nil ? limb_share(source, skin, limb, solids[i]) : -1
-				if share >= 0 && share < LIMB_LEAST {
+				share, held := f64(-1), f64(0)
+				if limb != nil {
+					held, share = limb_share(source, skin, limb, solids[i])
+				}
+				if share >= 0 && share < LIMB_LEAST && held < LIMB_LEAST * mine {
 					append(&behind, i)
 					continue
 				}
@@ -439,7 +468,7 @@ frac_slice :: proc(source: ^Frac_Source, solids: ^[dynamic]Frac_Solid, sections:
 					continue
 				}
 				if !parted && share >= 0 {
-					append(share > 0.5 ? &whole : &behind, i)
+					append(share > 0.5 && !limb_before(solids[i], cut, n, d) ? &whole : &behind, i)
 					continue
 				}
 				if !parted {
@@ -615,6 +644,32 @@ LIMB_WIDEST :: 1.35
 @(private = "file")
 LIMB_ASIDE :: 0.35
 
+// The shell each point is of: points in one place are one, as the mesh has
+// them doubled at its texture's seams.
+fracture_shells :: proc(points: [][3]f32, indices: []u32, allocator := context.allocator) -> (shell: []int, count: int) {
+	parent := make([]i32, len(points), context.temp_allocator)
+	first := make(map[[3]f32]i32, len(points), context.temp_allocator)
+	for p, i in points {
+		at := first[p] or_else i32(i)
+		first[p], parent[i] = at, at
+	}
+	for t := 0; t + 2 < len(indices); t += 3 {
+		frac_join(parent, i32(indices[t]), i32(indices[t + 1]))
+		frac_join(parent, i32(indices[t]), i32(indices[t + 2]))
+	}
+	shell = make([]int, len(points), allocator)
+	number := make([]int, len(points), context.temp_allocator)
+	for i in 0 ..< len(points) {
+		root := frac_find(parent, i32(i))
+		if number[root] == 0 {
+			count += 1
+			number[root] = count
+		}
+		shell[i] = number[root] - 1
+	}
+	return
+}
+
 // The cut that takes a limb off: across it, as near its joint as the section
 // there is the limb's alone. points are inches; from is the joint and to the
 // limb's far end; girth is how far its skin reaches from the line between.
@@ -733,4 +788,45 @@ limb_section :: proc(points: [][3]f32, indices: []u32, at, normal: [3]f32) -> (c
 		}
 	}
 	return
+}
+
+// The cut a line drawn over the model makes: straight away from the viewer,
+// as long as the line. a and b are its ends, view the way towards the viewer.
+// In a part (lo to hi) it goes no deeper than that part; else all the way. It
+// faces away from the middle of the model, so what it takes off is the outer
+// side.
+fracture_line_slice :: proc(a, b, view, middle: [3]f32, lo, hi: [3]f32, part: bool) -> (cut: Fracture_Slice, ok: bool) {
+	line := b - a
+	long := linalg.length(line)
+	away := linalg.normalize0(view)
+	normal := linalg.normalize0(linalg.cross(line, away))
+	if long <= 1e-4 || normal == {} {
+		return
+	}
+	cut.at = (a + b) / 2
+	cut.at += away * linalg.dot((lo + hi) / 2 - cut.at, away)
+	if linalg.dot(cut.at - middle, normal) < 0 {
+		normal = -normal
+	}
+	cut.normal, cut.along = normal, line / long
+	cut.reach.x = long / 2
+	if part {
+		cut.reach.y = 0.55 * linalg.dot(hi - lo, linalg.abs(away))
+	}
+	return cut, true
+}
+
+// Three decimals are finer than any cut has to be, and keep a list of them
+// readable.
+fracture_slice_round :: proc(cut: Fracture_Slice) -> Fracture_Slice {
+	round :: proc(v: [$N]f32, by: f32) -> (out: [N]f32) {
+		for x, i in v {
+			out[i] = math.round(x * by) / by
+		}
+		return
+	}
+	out := cut
+	out.at, out.reach = round(cut.at, 1000), round(cut.reach, 1000)
+	out.normal, out.along = round(cut.normal, 1e5), round(cut.along, 1e5)
+	return out
 }

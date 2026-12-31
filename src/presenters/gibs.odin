@@ -152,3 +152,23 @@ gibs_command :: proc(model, to: string, settings, start: usecases.Gibs_Settings,
 	}
 	return strings.to_string(b)
 }
+
+// A part's name as a person says it: "Left arm" for arm_l. Other names stay
+// as the model has them.
+gibs_part_name :: proc(name: string) -> string {
+	names := [?][2]string{{"head", "Head"}, {"chest", "Chest"}, {"arm", "arm"}, {"forearm", "forearm"}, {"hand", "hand"}, {"leg", "leg"}, {"shin", "shin"}, {"foot", "foot"}}
+	side := ""
+	stem := name
+	switch {
+	case strings.has_suffix(name, "_l"):
+		side, stem = "Left ", name[:len(name) - 2]
+	case strings.has_suffix(name, "_r"):
+		side, stem = "Right ", name[:len(name) - 2]
+	}
+	for n, i in names {
+		if n[0] == stem && (side != "") == (i > 1) {
+			return strings.concatenate({side, n[1]}, context.temp_allocator)
+		}
+	}
+	return name
+}

@@ -16,6 +16,10 @@ import "../formats/vmdl"
 // joint.
 GIBS_LIMB_LEVELS :: 3
 
+// How wide a cut may be against the length of the limb it takes off.
+@(private = "file")
+LIMB_STUBBY :: 0.6
+
 // A body of the ragdoll as the cuts need it, parents first.
 @(private = "file")
 Limb :: struct {
@@ -27,6 +31,8 @@ Limb :: struct {
 	depth:  int,
 	// The deepest body that hangs from it, counted as depth is.
 	deepest: int,
+	// The head hangs from it: a neck.
+	neck:    bool,
 }
 
 // Whether the model is one that has limbs to cut.
@@ -70,6 +76,9 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 		return out[:]
 	}
 	rest := gibs_rest_points(session)
+	shell, shells := domain.fracture_shells(points[:], indices[:])
+	around := make([dynamic]u32)
+	total, mine := make([]int, shells), make([]int, shells)
 
 	// The body each bone's skin moves with.
 	body_of := make([]int, len(skeleton.bones))
@@ -116,11 +125,15 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 			furthest: f32
 			sum: [3]f32
 			held := 0
+			slice.zero(total)
+			slice.zero(mine)
 			for p, v in points {
+				total[shell[v]] += 1
 				if strongest[v] < 0 || !under(limbs, body_of[strongest[v]], at) {
 					continue
 				}
 				held += 1
+				mine[shell[v]] += 1
 				sum += p
 				furthest = max(furthest, linalg.length(p - from))
 			}
@@ -149,7 +162,24 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 				slice.sort(apart[:])
 				girth = 1.15 * apart[len(apart) * 9 / 10]
 			}
-			if cut, ok := domain.fracture_limb_slice(points[:], indices[:], name, from, to, girth); ok {
+			// Measured on the skin that goes on over the joint, not on the hair
+			// or the headphones around it; a crab's plates have none that does.
+			clear(&around)
+			for t := 0; t + 2 < len(indices); t += 3 {
+				of := shell[indices[t]]
+				if mine[of] > 0 && mine[of] < total[of] {
+					append(&around, ..indices[t:][:3])
+				}
+			}
+			cut, ok := domain.fracture_limb_slice(points[:], around[:], name, from, to, girth)
+			if !ok {
+				cut, ok = domain.fracture_limb_slice(points[:], indices[:], name, from, to, girth)
+			}
+			if ok {
+				if l.part == .Limb && cut.reach.x > LIMB_STUBBY * furthest {
+					// Wider than it is long, it is a side of the body.
+					break
+				}
 				same := false
 				for other in out {
 					same ||= linalg.length(other.at - cut.at) < 0.25 * cut.reach.x
@@ -239,7 +269,8 @@ limb_wanted :: proc(l: Limb, level: int) -> bool {
 	}
 	switch level {
 	case 1:
-		return l.depth == 1
+		// A neck comes off with its head.
+		return l.depth == 1 && !l.neck
 	case 2:
 		return l.depth == 1 || l.deepest >= 3 && l.depth == (l.deepest + 2) / 2
 	}
@@ -334,18 +365,24 @@ limbs_of :: proc(s: Services, session: Gibs_Session) -> []Limb {
 		}
 	}
 
-	// The trunk: the body the others hang from, and on along the only body
-	// that hangs from it while there is one.
-	children := make([]int, len(limbs))
-	for l in limbs {
-		if l.parent >= 0 {
-			children[l.parent] += 1
+	// The trunk: the body the others hang from, on along the only body that
+	// hangs from it while there is one, and along a spine to where the front
+	// legs and the neck part.
+	children, tall, long := make([]int, len(limbs)), make([]int, len(limbs)), make([]int, len(limbs))
+	forks := make([]bool, len(limbs))
+	for i := len(limbs) - 1; i >= 0; i -= 1 {
+		forks[i] ||= long[i] >= 2
+		if p := limbs[i].parent; p >= 0 {
+			children[p] += 1
+			tall[p] = max(tall[p], tall[i] + 1)
+			long[p] += tall[i] >= 1 ? 1 : 0
+			forks[p] ||= forks[i]
 		}
 	}
-	for &l in limbs {
+	for &l, i in limbs {
 		if l.parent >= 0 {
 			up := limbs[l.parent]
-			trunk := up.depth == 0 && children[l.parent] == 1
+			trunk := up.depth == 0 && (children[l.parent] == 1 || forks[i])
 			l.depth = trunk ? 0 : up.depth + 1
 		}
 		l.deepest = l.depth
@@ -353,6 +390,7 @@ limbs_of :: proc(s: Services, session: Gibs_Session) -> []Limb {
 	for i := len(limbs) - 1; i >= 0; i -= 1 {
 		if p := limbs[i].parent; p >= 0 {
 			limbs[p].deepest = max(limbs[p].deepest, limbs[i].deepest)
+			limbs[p].neck ||= limbs[i].neck || limbs[i].part == .Head
 		}
 	}
 	return limbs[:]

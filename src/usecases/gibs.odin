@@ -35,6 +35,10 @@ Gibs_Session :: struct {
 	settings:  Gibs_Settings,
 	// The settings came from the file beside the model.
 	saved:     bool,
+	// What they would be without that file.
+	fresh:     Gibs_Settings,
+	// A character's joint cuts at each level; the finer ones for a window.
+	limbs:     [GIBS_LIMB_LEVELS][]domain.Fracture_Slice,
 	// Its bounds, inches.
 	lo, hi:    [3]f32,
 }
@@ -79,20 +83,30 @@ gibs_open :: proc(s: Services, path, engine_path: string, images := false, alloc
 				t.explosive_force = d.explosive_force > 0 ? d.explosive_force : t.explosive_force
 			}
 		}
-		if saved, _, found := gibs_saved(s, source.path); found {
-			session.settings, session.saved = saved, true
-		}
 	}
-	if !session.saved && gibs_has_limbs(session) {
+	if gibs_has_limbs(session) {
 		// A character comes apart at its joints.
-		if slices := gibs_limb_slices(s, session, 1); len(slices) > 0 {
+		for &slices, i in session.limbs {
+			if i == 0 || images {
+				slices = gibs_limb_slices(s, session, i + 1)
+			}
+		}
+		if slices := session.limbs[0]; len(slices) > 0 {
 			session.settings.cut.style, session.settings.cut.slices = .Cuts, slices
 			// Hair and cloth are thinner than a prop's boards.
 			session.settings.cut.thickness = max(f32(int(linalg.length(session.hi - session.lo) * 0.2)) / 100, 0.02)
 		}
 	}
-	session.settings.cut.surfaces = session.own.surfaces
-	session.settings.cut.name = strings.clone(filepath.stem(path))
+	session.fresh = session.settings
+	if source.kind == .VMDL {
+		if saved, _, found := gibs_saved(s, source.path); found {
+			session.settings, session.saved = saved, true
+		}
+	}
+	for t in ([?]^Gibs_Settings{&session.settings, &session.fresh}) {
+		t.cut.surfaces = session.own.surfaces
+		t.cut.name = strings.clone(filepath.stem(path))
+	}
 	return
 }
 
