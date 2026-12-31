@@ -942,6 +942,21 @@ Shape :: struct {
 	name:  string,
 }
 
+// The forward parity a model DMX states; 0 when it states none or cannot be
+// read. Files of one model that differ in it compile a quarter turn apart.
+forward_parity :: proc(data: []byte) -> i32 {
+	context.allocator = context.temp_allocator
+	root, error := parse(data)
+	if error != "" || root == nil {
+		return 0
+	}
+	axis := element_of(get(root, "axisSystem"))
+	if m := element_of(get(root, "skeleton")); axis == nil && m != nil {
+		axis = element_of(get(m, "axisSystem"))
+	}
+	return axis != nil ? i32(number_of(get(axis, "forwardParity"), 0)) : 0
+}
+
 // The joint tree under a model; its nodes holding meshes become shapes.
 @(private)
 build_skeleton :: proc(root, m: ^Element) -> (b: Building) {

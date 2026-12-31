@@ -112,7 +112,7 @@ build :: proc() {
 	} else {
 		meshes := make([]domain.Mesh, len(result.cut.pieces))
 		for p, i in result.cut.pieces {
-			meshes[i] = p.mesh
+			meshes[i] = usecases.gibs_piece_mesh(session^, result^, i, p, context.allocator)
 		}
 		src.meshes = meshes
 		src.materials, src.images = s.built.gibs.materials, s.built.gibs.images

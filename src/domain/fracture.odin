@@ -466,14 +466,14 @@ fracture_build :: proc(meshes: []Mesh, materials: []Material, scale: f32, option
 				for s, i in solids {
 					one := make([dynamic]int)
 					append(&one, i)
-					append(&sections, Frac_Section{s.name, "", one, -1})
+					append(&sections, Frac_Section{s.name, "", -1, one, -1})
 				}
 			} else {
 				every := make([dynamic]int)
 				for i in 0 ..< len(solids) {
 					append(&every, i)
 				}
-				append(&sections, Frac_Section{"", "", every, -1})
+				append(&sections, Frac_Section{"", "", -1, every, -1})
 			}
 			parted := slice.clone_to_dynamic(solids)
 			frac_slice(&source, &parted, &sections, o.slices, o.skin, result.sliced)
@@ -496,7 +496,7 @@ fracture_build :: proc(meshes: []Mesh, materials: []Material, scale: f32, option
 				}
 			}
 			whole += volumes[k]
-			result.sections[k] = {strings.clone(section.name), strings.clone(section.bone), frac_narrow(lo), frac_narrow(hi), section.choice}
+			result.sections[k] = {strings.clone(section.name), strings.clone(section.bone), section.from, frac_narrow(lo), frac_narrow(hi), section.choice}
 		}
 		shared_count := total
 		total = 0

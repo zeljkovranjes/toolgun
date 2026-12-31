@@ -25,11 +25,28 @@ GIBS_COLLISION_NAMES := [Gibs_Collision]string {
 	.Make = "make",
 }
 
+// What the model is in the game.
+Gibs_For :: enum u8 {
+	// A character when it has limbs and is cut at chosen places.
+	Auto,
+	// s&box's own Prop breaks it.
+	Prop,
+	// Toolgun's Gibs component takes it apart.
+	Character,
+}
+
+GIBS_FOR_NAMES := [Gibs_For]string {
+	.Auto      = "auto",
+	.Prop      = "prop",
+	.Character = "character",
+}
+
 // The slices and the parts' choices are lists of their own in cut, never
 // changed in place: a copy of the settings is what they were.
 Gibs_Settings :: struct {
 	cut:              domain.Fracture_Options,
-	// "auto", "outside" or a .vmat.
+	made_for:         Gibs_For,
+	// "auto", "outside", a kind of inside by its name, a .vmat or a picture.
 	inside:           string,
 	// "" picks one from the material.
 	surface:          string,
@@ -114,7 +131,7 @@ gibs_preset :: proc(preset: Gibs_Preset, from: Gibs_Settings) -> Gibs_Settings {
 	out.cut.surfaces, out.cut.name, out.cut.threads = from.cut.surfaces, from.cut.name, from.cut.threads
 	out.cut.slices, out.cut.choices = from.cut.slices, from.cut.choices
 	out.inside, out.surface, out.break_sound = from.inside, from.surface, from.break_sound
-	out.collision, out.prefab = from.collision, from.prefab
+	out.collision, out.prefab, out.made_for = from.collision, from.prefab, from.made_for
 	for pair in gibs_presets[preset] {
 		problem := gibs_set(&out, pair[0], pair[1])
 		assert(problem == "", problem)
@@ -124,6 +141,7 @@ gibs_preset :: proc(preset: Gibs_Preset, from: Gibs_Settings) -> Gibs_Settings {
 
 // Every setting's name, in the order they are listed.
 GIBS_KEYS := [?]string {
+	"for",
 	"style",
 	"parts",
 	"pieces",
@@ -272,6 +290,8 @@ gibs_set :: proc(s: ^Gibs_Settings, key, text: string, allocator := context.allo
 		return now, fmt.tprintf("%s is one of %s", key, strings.join(list[:], ", ", context.temp_allocator))
 	}
 	switch key {
+	case "for":
+		s.made_for, problem = choose(GIBS_FOR_NAMES, key, value, s.made_for)
 	case "style":
 		s.cut.style, problem = choose(domain.FRACTURE_STYLE_NAMES, key, value, s.cut.style)
 	case "parts":
@@ -349,7 +369,7 @@ gibs_set :: proc(s: ^Gibs_Settings, key, text: string, allocator := context.allo
 				c.inside = strings.clone(strings.trim_space(fields[3]), allocator)
 				c.surface = strings.clone(strings.trim_space(fields[4]), allocator)
 				if c.inside != "" && !gibs_inside_reads(c.inside) {
-					return "a part's inside is auto, outside, a material (.vmat) or a picture"
+					return "a part's inside is auto, outside, flesh, machine, clean or another kind, a material (.vmat) or a picture"
 				}
 			}
 			if !ok {
@@ -379,7 +399,7 @@ gibs_set :: proc(s: ^Gibs_Settings, key, text: string, allocator := context.allo
 		s.cut.second_share = v / 100
 	case "inside":
 		if !gibs_inside_reads(value) {
-			return "inside is auto, outside, a material (.vmat) or a picture (.png, .jpg, .tga, .webp)"
+			return "inside is auto, outside, flesh, machine, clean or another kind, a material (.vmat) or a picture (.png, .jpg, .tga, .webp)"
 		}
 		s.inside = strings.clone(value, allocator)
 	case "surface":
@@ -410,6 +430,11 @@ gibs_is_picture :: proc(path: string) -> bool {
 
 // Whether text names an inside: a way of making one, a material, a picture.
 gibs_inside_reads :: proc(text: string) -> bool {
+	for name in domain.FRACTURE_INSIDE_NAMES {
+		if name == text {
+			return true
+		}
+	}
 	return text == "auto" || text == "outside" || strings.has_suffix(strings.to_lower(text, context.temp_allocator), ".vmat") || gibs_is_picture(text)
 }
 
@@ -455,6 +480,8 @@ gibs_get :: proc(settings: Gibs_Settings, key: string, allocator := context.temp
 		return fmt.aprintf("%g,%g,%g", p.x, p.y, p.z, allocator = allocator)
 	}
 	switch key {
+	case "for":
+		return GIBS_FOR_NAMES[s.made_for]
 	case "style":
 		return domain.FRACTURE_STYLE_NAMES[s.cut.style]
 	case "parts":

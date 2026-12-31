@@ -959,8 +959,7 @@ gibs_inside_panel :: proc() {
 	switch at {
 	case 0:
 		if result := gibs_result(); result != nil {
-			kind := result.insides[result.cut.style == .Parts ? .Parts : result.cut.style]
-			muted(fmt.tprintf("A %s material is made and written beside the pieces.", domain.FRACTURE_INSIDE_NAMES[kind]), SIZE_SMALL)
+			muted(fmt.tprintf("A %s material is made and written beside the pieces.", len(result.slots) > 0 ? domain.FRACTURE_INSIDE_NAMES[result.slots[0].kind] : "plain"), SIZE_SMALL)
 		} else {
 			muted("A material for the style is made and written beside the pieces.", SIZE_SMALL)
 		}

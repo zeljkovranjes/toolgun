@@ -59,6 +59,8 @@ Fracture_Section :: struct {
 	name:   string,
 	// The bone of the slice that took it off, "" for none.
 	bone:   string,
+	// The section it was taken off, -1 for one nothing was before.
+	from:   int,
 	lo, hi: [3]f32,
 	// Its choice among the options', -1 for none.
 	choice: int,
@@ -77,6 +79,7 @@ Frac_Cap :: struct {
 Frac_Section :: struct {
 	name:   string,
 	bone:   string,
+	from:   int,
 	solids: [dynamic]int,
 	choice: int,
 }
@@ -378,6 +381,12 @@ limb_share :: proc(source: ^Frac_Source, skin: Fracture_Skin, limb: []bool, soli
 // passes it by.
 @(private = "file")
 LIMB_LEAST :: 0.05
+// Over this share it is the limb's alone, and what a cut leaves of it on the
+// body is kept there only when it is more than a stub.
+@(private = "file")
+LIMB_ALL :: 0.95
+@(private = "file")
+LIMB_STUB :: 0.2
 
 // Parts every section a slice reaches; the solids no slice cuts go with the
 // limb they move with, or else with the side they lie by. Everything is made
@@ -423,6 +432,12 @@ frac_slice :: proc(source: ^Frac_Source, solids: ^[dynamic]Frac_Solid, sections:
 					continue
 				}
 				back, off, parted := frac_slice_solid(source, solids[i], &s, cut, i32(i), &source.caps, &done[index])
+				if parted && share > LIMB_ALL && back.volume < LIMB_STUB * solids[i].volume {
+					// A shell of the limb alone, cut at its very root: the sliver
+					// left would hang in the air.
+					append(&whole, i)
+					continue
+				}
 				if !parted && share >= 0 {
 					append(share > 0.5 ? &whole : &behind, i)
 					continue
@@ -510,7 +525,7 @@ frac_slice :: proc(source: ^Frac_Source, solids: ^[dynamic]Frac_Solid, sections:
 			if cut.name != "" {
 				named = len(sections)
 			}
-			append(sections, Frac_Section{name = name, bone = cut.bone != "" ? cut.bone : sections[k].bone, solids = front, choice = -1})
+			append(sections, Frac_Section{name = name, bone = cut.bone, from = k, solids = front, choice = -1})
 		}
 	}
 	for &solid, i in solids {

@@ -203,8 +203,11 @@ Gibs_Result :: struct {
 	local:        int,
 	// The pieces' volume against the model's, as a share.
 	volume_error: f64,
-	// The inside of each style, and the images of the ones used.
-	insides:      [domain.Fracture_Style]domain.Fracture_Inside,
+	// The insides the pieces have, and which is each one's.
+	slots:        []Gibs_Slot,
+	slot_of:      []int,
+	// It is written as a character that comes apart, not as a prop.
+	character:    bool,
 	notes:        []string,
 	error:        string,
 	seconds:      f64,
@@ -227,6 +230,7 @@ gibs_build :: proc(session: Gibs_Session, settings: Gibs_Settings, allocator := 
 	}
 	notes := make([dynamic]string)
 	append(&notes, ..result.cut.notes)
+	result.character = settings.made_for == .Character || settings.made_for == .Auto && settings.cut.style == .Cuts && gibs_has_limbs(session)
 
 	// Every piece, those of the second break too, in one list.
 	Item :: struct {
@@ -238,11 +242,25 @@ gibs_build :: proc(session: Gibs_Session, settings: Gibs_Settings, allocator := 
 	total: f64
 	surfaces := make(map[string]bool, context.temp_allocator)
 	surface_of :: proc(session: Gibs_Session, settings: Gibs_Settings, p: domain.Fracture_Piece, notes: ^[dynamic]string, seen: ^map[string]bool) -> (surface: string, density: f32) {
-		if settings.surface != "" {
-			surface = settings.surface
+		chosen := settings.surface
+		if p.choice >= 0 && settings.cut.choices[p.choice].surface != "" {
+			chosen = settings.cut.choices[p.choice].surface
+		}
+		if chosen != "" {
+			surface = chosen
 		} else {
 			if p.material >= 0 && p.material < len(session.source.materials) {
 				surface = domain.surface_guess(session.source.materials[p.material].name)
+			}
+			if (surface == "" || surface == "default" || surface == "fabric") && p.style == .Cuts && gibs_has_limbs(session) {
+				// A body under its clothes, or a machine by its name.
+				surface = "flesh"
+				name := strings.to_lower(session.settings.cut.name, context.temp_allocator)
+				for word in ([?]string{"robot", "android", "droid", "cyborg", "mech", "turret", "machine"}) {
+					if strings.contains(name, word) {
+						surface = "metal"
+					}
+				}
 			}
 			if surface == "" || surface == "default" {
 				style := p.style == .Parts ? .Auto : p.style
@@ -262,7 +280,7 @@ gibs_build :: proc(session: Gibs_Session, settings: Gibs_Settings, allocator := 
 		if density == 0 {
 			density = 1000
 		}
-		if session.surfaces != nil && !slice.contains(session.surfaces, surface) && settings.surface == "" {
+		if session.surfaces != nil && !slice.contains(session.surfaces, surface) && chosen == "" {
 			if !seen[surface] {
 				seen[surface] = true
 				append(notes, fmt.aprintf("this s&box has no %s surface: its pieces are given the default one and weigh what %s does", surface, surface))
@@ -357,19 +375,26 @@ gibs_build :: proc(session: Gibs_Session, settings: Gibs_Settings, allocator := 
 		sync.atomic_add(&w.count, len(out))
 	})
 	result.hulls = work.count
-	for &inside, style in result.insides {
-		surface := ""
-		for p, i in result.cut.pieces {
-			if p.style == style {
-				surface = result.bodies[i].surface
-				break
+	slots := make([dynamic]Gibs_Slot)
+	result.slot_of = make([]int, len(result.cut.pieces))
+	for p, i in result.cut.pieces {
+		slot := gibs_slot(settings, p, result.bodies[i].surface)
+		at := -1
+		for other, k in slots {
+			if other == slot {
+				at = k
 			}
 		}
-		inside = domain.fracture_inside(style, surface)
+		if at < 0 {
+			at = len(slots)
+			append(&slots, slot)
+		}
+		result.slot_of[i] = at
 	}
+	result.slots = slots[:]
 
 	// What s&box will do that the user may not expect.
-	if session.skinned || session.own.joints > 0 {
+	if !result.character && (session.skinned || session.own.joints > 0) {
 		append(&notes, "the model is rigged: it is cut in its rest pose, and breaks from there whatever pose it is in")
 	}
 	if session.own.body_groups > 0 {
@@ -447,7 +472,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	// The model's text before the break: its own, the last time's, or a new
 	// model made of the mesh file.
 	text := ""
-	names := make([]string, len(source.materials) + len(domain.Fracture_Style), context.temp_allocator)
+	names := make([]string, len(source.materials) + len(result.slots), context.temp_allocator)
 	unassigned: []string
 	if source.kind != .VMDL {
 		mesh_folder := join({folder, stem}, context.temp_allocator)
@@ -455,7 +480,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		copy(names, planned.names)
 		unassigned = planned.unassigned
 		if !exists {
-			export, export_error := retarget_export(s, source.path, out, {dry_run = request.dry_run, static_meshes = true, no_clips = true}, engine_path)
+			export, export_error := retarget_export(s, source.path, out, {dry_run = request.dry_run, static_meshes = true, no_clips = !result.character}, engine_path)
 			if export_error != "" {
 				return {}, export_error
 			}
@@ -536,36 +561,39 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	// The inside of each style cut, as a face set's name and the material it
 	// stands for.
 	remaps := make([dynamic]vmdl.Material_Remap, context.temp_allocator)
-	used: [domain.Fracture_Style]bool
-	for p in result.cut.pieces {
-		used[p.style] = true
-	}
-	made: [domain.Fracture_Inside]string
-	for on, style in used {
-		if !on {
+	for slot, i in result.slots {
+		if slot.from == "outside" {
 			continue
 		}
-		target := forward(settings.inside)
-		kind := result.insides[style]
-		switch settings.inside {
-		case "outside":
-			continue
-		case "auto":
-			if made[kind] == "" {
-				base := strings.concatenate({"gibs/materials/", stem, "_inside_", domain.FRACTURE_INSIDE_NAMES[kind]}, context.temp_allocator)
-				made[kind] = sbox_path({layout.prefix, strings.concatenate({base, ".vmat"}, context.temp_allocator)})
-				look := domain.FRACTURE_LOOKS[kind]
-				color, normal := domain.fracture_inside_images(kind, context.temp_allocator)
-				put(&list, &pending, &files, folder, strings.concatenate({base, "_color.png"}), texture.encode_png(color, allocator = context.temp_allocator, rgb = true), .Texture)
-				put(&list, &pending, &files, folder, strings.concatenate({base, "_normal.png"}), texture.encode_png(normal, allocator = context.temp_allocator, rgb = true), .Texture)
-				at := sbox_path({layout.prefix, base}, context.temp_allocator)
-				put(&list, &pending, &files, folder, strings.concatenate({base, ".vmat"}), transmute([]byte)gibs_inside_text(at, look), .Material, "the inside")
+		label := domain.FRACTURE_INSIDE_NAMES[slot.kind]
+		target := forward(slot.from)
+		if slot.from == "" || gibs_is_picture(slot.from) {
+			look := domain.FRACTURE_LOOKS[slot.kind]
+			color, normal := domain.fracture_inside_images(slot.kind, context.temp_allocator)
+			if slot.from != "" {
+				picture, read := gibs_picture(s, session, slot.from, allocator = context.temp_allocator)
+				if !read {
+					return {}, fmt.aprintf("cannot read the picture for the cuts, %s", slot.from)
+				}
+				// Its own colours, on a face that is even and not metal.
+				color, label = picture, fmt.tprintf("own%d", i + 1)
+				flat := [4]u8{128, 128, 255, 255}
+				for &x, k in normal.pixels {
+					x = flat[k % 4]
+				}
+				look.metal, look.rough = 0, 0.7
 			}
-			target = made[kind]
+			base := strings.concatenate({"gibs/materials/", stem, "_inside_", label}, context.temp_allocator)
+			put(&list, &pending, &files, folder, strings.concatenate({base, "_color.png"}), texture.encode_png(color, allocator = context.temp_allocator, rgb = true), .Texture)
+			put(&list, &pending, &files, folder, strings.concatenate({base, "_normal.png"}), texture.encode_png(normal, allocator = context.temp_allocator, rgb = true), .Texture)
+			put(&list, &pending, &files, folder, strings.concatenate({base, ".vmat"}), transmute([]byte)gibs_inside_text(sbox_path({layout.prefix, base}, context.temp_allocator), look), .Material, "the inside")
+			target = sbox_path({layout.prefix, strings.concatenate({base, ".vmat"}, context.temp_allocator)})
+		} else {
+			label = fmt.tprintf("own%d", i + 1)
 		}
-		name := fmt.tprintf("%s_inside_%s", stem, domain.FRACTURE_STYLE_NAMES[style])
-		names[len(source.materials) + int(style)] = strings.concatenate({name, ".vmat"}, context.temp_allocator)
-		append(&remaps, vmdl.Material_Remap{from = strings.concatenate({name, ".vmat"}, context.temp_allocator), to = target})
+		name := fmt.tprintf("%s_inside_%s.vmat", stem, label)
+		names[len(source.materials) + i] = name
+		append(&remaps, vmdl.Material_Remap{from = name, to = target})
 	}
 
 	// A material no group of the model names is found by its mesh file's
@@ -608,35 +636,20 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 
 	// The pieces.
 	Writing :: struct {
-		s:              Services,
-		settings:       Gibs_Settings,
-		folder, prefix: string,
-		at:             string,
-		names:          []string,
-		materials:      int,
-		main:           int,
-		groups:         kv3.Value,
-		remaps:         []vmdl.Material_Remap,
-		inside_out:     bool,
+		session:  Gibs_Session,
+		result:   Gibs_Result,
+		settings: Gibs_Settings,
+		at:       string,
+		names:    []string,
+		groups:   kv3.Value,
+		remaps:   []vmdl.Material_Remap,
 	}
-	main_material := -1
-	for p in result.cut.pieces {
-		if main_material < 0 {
-			main_material = p.material
-		}
-	}
-	w := Writing{s, settings, folder, prefix, sbox_path({layout.prefix, "gibs"}, context.temp_allocator), names, len(source.materials), main_material, groups, remaps[:], settings.inside == "outside"}
-	piece_files :: proc(w: ^Writing, name: string, p: domain.Fracture_Piece, b: Gibs_Body, inner: []vmdl.Break_Piece, fallback: string) -> (dmx_data, vmdl_data: []byte) {
-		mesh := p.mesh
+	w := Writing{session, result, settings, sbox_path({layout.prefix, "gibs"}, context.temp_allocator), names, groups, remaps[:]}
+	piece_files :: proc(w: ^Writing, name: string, index: int, p: domain.Fracture_Piece, b: Gibs_Body, inner: []vmdl.Break_Piece, fallback: string) -> (dmx_data, vmdl_data: []byte) {
+		mesh := gibs_piece_mesh(w.session, w.result, index, p)
 		mesh.name = name
-		if w.inside_out {
-			mesh.parts = slice.clone(mesh.parts, context.temp_allocator)
-			for &part in mesh.parts {
-				if part.material >= w.materials {
-					part.material = p.material >= 0 ? p.material : w.main
-				}
-			}
-		}
+		// A piece of a prop is one rigid thing.
+		mesh.joints, mesh.weights = nil, nil
 		unassigned := []string{fallback}
 		dmx_data = dmx.write_model({up_axis = .Z, unit_meters = domain.INCH_METERS}, {mesh}, w.names, name, allocator = context.temp_allocator, forward_parity = 1, unassigned = unassigned)
 		m := vmdl.Piece_Model {
@@ -663,20 +676,50 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	for name in unassigned {
 		fallback = name != "" ? name : fallback
 	}
-	broken := make([]vmdl.Break_Piece, len(result.bodies), context.temp_allocator)
+	component := ""
+	if result.character {
+		if len(source.physics.hitboxes) == 0 {
+			append(&notes, "the model has no hitboxes: a shot takes off the limb nearest to where it lands. For exact hits, write hitboxes into it with Ragdoll and hitboxes")
+		}
+		body, body_error := gibs_body_files(s, session, settings, result, sbox_path({layout.prefix, filepath.base(out)}), layout.prefix, stem, names, fallback, groups, remaps[:], &notes)
+		if body_error != "" {
+			return {}, body_error
+		}
+		for f in body {
+			if !mine(record, f.name) && s.files.kind(join({folder, f.name}, context.temp_allocator)) != .Missing {
+				return {}, fmt.aprintf("%s exists and is not from Gibs: rename it, or choose a new model name", join({folder, f.name}, context.temp_allocator))
+			}
+			put(&list, &pending, &files, folder, f.name, f.data, f.kind, f.note)
+			if strings.has_suffix(f.name, ".prefab") {
+				written.prefab = join({folder, f.name})
+			}
+		}
+		component = gibs_component_path(s, layout)
+		if component == "" {
+			append(&notes, "the model is in no s&box project, so the Gibs component is not added to one: export into a project's Assets folder")
+		} else if now, ok := s.files.read_file(component, context.temp_allocator); !ok || string(now) != string(GIBS_COMPONENT) {
+			append(&files, Output_File{path = component, kind = .Model, note = "the Gibs component"})
+		} else {
+			component = ""
+		}
+	}
+	broken := make([]vmdl.Break_Piece, result.character ? 0 : len(result.bodies), context.temp_allocator)
 	for b, i in result.bodies {
+		if result.character {
+			break
+		}
 		p := result.cut.pieces[i]
 		inner := make([]vmdl.Break_Piece, len(b.pieces), context.temp_allocator)
 		for q, k in b.pieces {
 			name := piece_name(prefix, i, k)
 			inner[k] = {sbox_path({w.at, strings.concatenate({name, ".vmdl"}, context.temp_allocator)}, context.temp_allocator), settings.fade, q.local}
-			mesh_data, model_data := piece_files(&w, name, p.pieces[k], q, nil, fallback)
+			mesh_data, model_data := piece_files(&w, name, i, p.pieces[k], q, nil, fallback)
 			put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".dmx"}), mesh_data, .Mesh)
 			put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".vmdl"}), model_data, .Model, fmt.aprintf("%.3g kg", q.mass))
 		}
 		name := piece_name(prefix, i, -1)
 		broken[i] = {sbox_path({w.at, strings.concatenate({name, ".vmdl"}, context.temp_allocator)}, context.temp_allocator), settings.fade, b.local}
-		mesh_data, model_data := piece_files(&w, name, p, b, inner, fallback)
+		mesh_data, model_data := piece_files(&w, name, i, p, b, inner, fallback)
 		put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".dmx"}), mesh_data, .Mesh)
 		put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".vmdl"}), model_data, .Model, fmt.aprintf("%.3g kg%s", b.mass, len(inner) > 0 ? fmt.tprintf(", breaks into %d", len(inner)) : ""))
 	}
@@ -684,7 +727,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	// The prop's collision, when it is this tool's to make, with a surface
 	// that sounds as it breaks.
 	// Its last collision may be a ragdoll by now.
-	collide := settings.collision == .Make || settings.collision == .Auto && before.joints + bodies.joints == 0 && (!before.has_shapes && bodies.shapes == 0 || ours && record.collision)
+	collide := !result.character && (settings.collision == .Make || settings.collision == .Auto && before.joints + bodies.joints == 0 && (!before.has_shapes && bodies.shapes == 0 || ours && record.collision))
 	silent := false
 	shapes: []domain.Collision_Shape
 	if collide {
@@ -706,7 +749,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 			shape.surface = surface
 		}
 		shapes = made_shapes
-	} else if settings.break_sound != "none" {
+	} else if settings.break_sound != "none" && !result.character {
 		silent = true
 	}
 	if silent {
@@ -724,7 +767,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		explosive_force  = settings.explosive_force,
 	}
 	spliced := text
-	if text != "" {
+	if text != "" && !result.character {
 		spliced, error = vmdl.splice_break(text, data, broken)
 		if error == "" && collide {
 			spliced, error = vmdl.splice_physics(spliced, domain.collision_modeldoc(shapes, session.node_scale, stem, context.temp_allocator), {.Shapes})
@@ -740,7 +783,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	// The prefab: a Prop with this model. A Prop read from a file keeps the
 	// health written there, so it is.
 	prefab_name := ""
-	if settings.prefab {
+	if settings.prefab && !result.character {
 		prefab_name = record.prefab != "" ? record.prefab : strings.concatenate({stem, ".prefab"})
 		if record.prefab == "" && s.files.kind(join({folder, prefab_name}, context.temp_allocator)) != .Missing {
 			prefab_name = strings.concatenate({stem, "_breakable.prefab"})
@@ -773,7 +816,9 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		backup = backup_path(s, out, backup_stamp())
 		append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(out)})
 	}
-	append(&files, Output_File{path = out, kind = .Model, note = fmt.aprintf("%d pieces, %g health", len(result.bodies), settings.health)})
+	if !result.character {
+		append(&files, Output_File{path = out, kind = .Model, note = fmt.aprintf("%d pieces, %g health", len(result.bodies), settings.health)})
+	}
 	record_path := gibs_record_path(out)
 	append(&files, Output_File{path = record_path, kind = .Model, note = "the settings"})
 	written.model_file = out
@@ -797,6 +842,9 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		if !write_bytes(s, path, p.data) {
 			return written, fmt.aprintf("cannot write %s", path)
 		}
+	}
+	if component != "" && !write_bytes(s, component, GIBS_COMPONENT) {
+		return written, fmt.aprintf("cannot write %s", component)
 	}
 	if !written.unchanged && !write_bytes(s, out, transmute([]byte)spliced) {
 		return written, fmt.aprintf("cannot write %s", out)
@@ -899,65 +947,53 @@ gibs_prefab :: proc(model_path, name: string, settings: Gibs_Settings, body_grou
 	return importer.write_prefab(&tree, root, model_path)
 }
 
-// The materials and images a preview draws the insides with, by style, after
-// the model's own (a piece's inside parts are numbered so): the material
-// chosen when it can be read, else the one that would be made.
+// The materials and images a preview draws the pieces with: the model's own,
+// then one for each inside (gibs_piece_mesh numbers a piece's so): the
+// material or picture chosen when it can be read, else the one that would be
+// made.
 gibs_inside_looks :: proc(s: Services, session: Gibs_Session, settings: Gibs_Settings, result: Gibs_Result, allocator := context.allocator) -> (materials: []domain.Material, images: []domain.Image) {
 	context.allocator = allocator
 	source := session.source
-	all := make([dynamic]domain.Material, 0, len(source.materials) + len(domain.Fracture_Style))
+	all := make([dynamic]domain.Material, 0, len(source.materials) + len(result.slots))
 	append(&all, ..source.materials)
 	pictures := make([dynamic]domain.Image)
 	append(&pictures, ..source.images)
-	chosen := -1
-	tint := [4]f32{1, 1, 1, 1}
-	if settings.inside != "auto" && settings.inside != "outside" {
-		roots := source.roots != nil ? source.roots : content_roots(s, source.path, "")
-		if file := resolve(s, roots, settings.inside); file != "" {
-			if data, ok := s.files.read_file(file, context.temp_allocator); ok {
-				if vmat, problem := vmdl.read_material(string(data), context.temp_allocator); problem == "" {
-					tint = vmat.tint
-					if picture, read := s.files.read_file(resolve(s, roots, vmat.color_texture), context.temp_allocator); read {
-						if image, decoded := texture.decode(picture, vmat.color_texture, texture.PREVIEW_SIZE); decoded {
-							chosen, tint = len(pictures), 1
-							append(&pictures, image)
-						}
-					}
-				}
-			}
-		}
-	}
-	made: [domain.Fracture_Inside]int
-	for style in domain.Fracture_Style {
+	for slot in result.slots {
 		m := domain.Material {
 			name       = "inside",
 			base_color = 1,
 			texture    = -1,
 		}
-		used := false
-		main := -1
-		for p in result.cut.pieces {
-			if p.style == style {
-				used = true
-				main = main < 0 ? p.material : main
-			}
-		}
 		switch {
-		case !used:
-		case settings.inside == "outside":
-			if main >= 0 && main < len(source.materials) {
-				m = source.materials[main]
+		case slot.from == "":
+			color, _ := domain.fracture_inside_images(slot.kind)
+			m.texture = len(pictures)
+			append(&pictures, color)
+		case slot.from == "outside":
+		case gibs_is_picture(slot.from):
+			if image, ok := gibs_picture(s, session, slot.from, texture.PREVIEW_SIZE); ok {
+				m.texture = len(pictures)
+				append(&pictures, image)
 			}
-		case settings.inside != "auto":
-			m.texture, m.base_color = chosen, tint
 		case:
-			kind := result.insides[style]
-			if made[kind] == 0 {
-				color, _ := domain.fracture_inside_images(kind)
-				append(&pictures, color)
-				made[kind] = len(pictures)
+			roots := source.roots != nil ? source.roots : content_roots(s, source.path, "")
+			file := resolve(s, roots, slot.from)
+			if file == "" {
+				break
 			}
-			m.texture = made[kind] - 1
+			data, read := s.files.read_file(file, context.temp_allocator)
+			if !read {
+				break
+			}
+			vmat, problem := vmdl.read_material(string(data), context.temp_allocator)
+			if problem != "" {
+				break
+			}
+			m.base_color = vmat.tint
+			if image, ok := gibs_picture(s, session, vmat.color_texture, texture.PREVIEW_SIZE); ok {
+				m.texture, m.base_color = len(pictures), 1
+				append(&pictures, image)
+			}
 		}
 		append(&all, m)
 	}

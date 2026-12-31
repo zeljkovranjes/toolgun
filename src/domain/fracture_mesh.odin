@@ -400,6 +400,110 @@ frac_noise :: proc "contextless" (p: [3]f64, seed: u64, octaves: int) -> f64 {
 
 FRACTURE_EXTRA_UVS :: 2
 
+// What a point of a skinned mesh moves with.
+@(private = "file")
+Skin_Point :: struct {
+	joints:  [4]u16,
+	weights: [4]f32,
+}
+
+// The skin at a place in a triangle: its corners' weights in proportion, the
+// four strongest kept.
+@(private = "file")
+skin_at :: proc(m: Mesh, i0, i1, i2: u32, w: [2]f32) -> (out: Skin_Point) {
+	joints: [12]u16
+	weights: [12]f32
+	count := 0
+	shares := [3]f32{1 - w.x - w.y, w.x, w.y}
+	for i, corner in ([3]u32{i0, i1, i2}) {
+		for k in 0 ..< 4 {
+			weight := m.weights[i][k] * shares[corner]
+			if weight <= 0 {
+				continue
+			}
+			at := count
+			for j in 0 ..< count {
+				if joints[j] == m.joints[i][k] {
+					at = j
+				}
+			}
+			joints[at] = m.joints[i][k]
+			weights[at] += weight
+			count = max(count, at + 1)
+		}
+	}
+	total: f32
+	for k in 0 ..< 4 {
+		best := -1
+		for j in 0 ..< count {
+			if weights[j] > 0 && (best < 0 || weights[j] > weights[best]) {
+				best = j
+			}
+		}
+		if best < 0 {
+			break
+		}
+		out.joints[k], out.weights[k] = joints[best], weights[best]
+		total += weights[best]
+		weights[best] = 0
+	}
+	if total > 0 {
+		out.weights /= total
+	}
+	return
+}
+
+// The skin of every point of a chain: what the model's surface has there, and
+// for a point inside it, a cut's, that of the nearest point which has some.
+// nil when the model has no skin.
+@(private = "file")
+chain_skin :: proc(src: ^Frac_Source, c: Frac_Chain) -> []Skin_Point {
+	skinned := false
+	for m in src.meshes {
+		skinned ||= len(m.joints) == len(m.positions) && len(m.weights) == len(m.positions) && len(m.positions) > 0
+	}
+	if !skinned {
+		return nil
+	}
+	out := make([]Skin_Point, len(c.points), context.temp_allocator)
+	known := make([dynamic]u32, 0, len(c.points), context.temp_allocator)
+	for t in c.tris {
+		if t.src < 0 {
+			continue
+		}
+		m := src.meshes[src.mesh[t.src]]
+		if len(m.joints) != len(m.positions) || len(m.weights) != len(m.positions) {
+			continue
+		}
+		first := int(src.first[t.src])
+		for v, k in t.p {
+			if out[v].weights == {} {
+				out[v] = skin_at(m, m.indices[first], m.indices[first + 1], m.indices[first + 2], t.w[k])
+				if out[v].weights != {} {
+					append(&known, v)
+				}
+			}
+		}
+	}
+	if len(known) == 0 {
+		return nil
+	}
+	for &s, i in out {
+		if s.weights != {} {
+			continue
+		}
+		best, from := math.F64_MAX, known[0]
+		for v in known {
+			e := c.points[v] - c.points[i]
+			if d := hull_dot(e, e); d < best {
+				best, from = d, v
+			}
+		}
+		s = out[from]
+	}
+	return out
+}
+
 @(private)
 frac_piece :: proc(ctx: ^Frac_Context, c: Frac_Chain, d: Frac_Domain, output: mem.Allocator) -> (piece: Fracture_Piece) {
 	Vertex :: struct {
@@ -419,7 +523,14 @@ frac_piece :: proc(ctx: ^Frac_Context, c: Frac_Chain, d: Frac_Domain, output: me
 	// The triangles by material, the inside last.
 	material := make([]i32, len(c.tris), context.temp_allocator)
 	used := make([dynamic]i32, context.temp_allocator)
+	// A body's hair, cloth and shells look as they do on the model: the backs
+	// and rims that made them solid to cut are not drawn.
+	body := d.style == .Cuts && len(ctx.options.skin.names) > 0
 	for t, i in c.tris {
+		if body && t.kind == .Wall {
+			material[i] = -2
+			continue
+		}
 		m := t.kind == .Outside && t.src >= 0 ? src.material[t.src] : inside
 		material[i] = m
 		if !slice.contains(used[:], m) {
@@ -534,7 +645,13 @@ frac_piece :: proc(ctx: ^Frac_Context, c: Frac_Chain, d: Frac_Domain, output: me
 						}
 					}
 				}
-				if t.kind != .Outside {
+				if t.kind == .Slice && d.style == .Cuts {
+					// The picture lies once over the cut, about its middle.
+					cap := src.caps[t.key]
+					p := c.points[t.p[k]] - cap.centre
+					scale := 2 * max(cap.radius, 1e-9)
+					x.uv = {f32(hull_dot(p, u) / scale + 0.5), f32(hull_dot(p, v) / scale + 0.5)}
+				} else if t.kind != .Outside {
 					p := c.points[t.p[k]]
 					scale := f64(ctx.options.inside_size)
 					x.uv = {f32(hull_dot(p, u) / scale), f32(hull_dot(p, v) / scale)}
@@ -587,6 +704,13 @@ frac_piece :: proc(ctx: ^Frac_Context, c: Frac_Chain, d: Frac_Domain, output: me
 		}
 		for set in 0 ..< extras {
 			mesh.extra_uvs[set][i] = x.extra[set]
+		}
+	}
+	if skin := chain_skin(src, c); skin != nil {
+		mesh.joints = make([][4]u16, len(vertices), output)
+		mesh.weights = make([][4]f32, len(vertices), output)
+		for x, i in vertices {
+			mesh.joints[i], mesh.weights[i] = skin[x.p].joints, skin[x.p].weights
 		}
 	}
 	mesh.indices = slice.clone(indices[:], output)
