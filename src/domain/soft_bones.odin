@@ -160,8 +160,14 @@ soft_bones :: proc(skeleton: Skeleton, meshes: []Mesh, spots: []Soft_Spot, alloc
 			continue
 		}
 		off := linalg.dot(s.at, rig.left) - middle
-		if s.alone || rig.left == {} || abs(off) < SOFT_MIDDLE * s.radius {
+		if s.alone || rig.left == {} {
 			_ = add(&out, skeleton, meshes, strings.clone(s.name, allocator), s.at, normal, s.radius)
+			continue
+		}
+		if abs(off) < SOFT_MIDDLE * s.radius {
+			// One for both sides lies between them.
+			between := linalg.normalize0(normal - linalg.dot(normal, rig.left) * rig.left)
+			_ = add(&out, skeleton, meshes, strings.clone(s.name, allocator), s.at - off * rig.left, between != {} ? between : normal, s.radius)
 			continue
 		}
 		over := s.at - 2 * off * rig.left

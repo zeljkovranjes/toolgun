@@ -9,6 +9,7 @@ import "core:strings"
 
 import "../domain"
 import "../formats/dmx"
+import "../formats/fbx"
 import "../formats/model"
 import "../formats/vmdl"
 
@@ -66,15 +67,13 @@ SOFT_SUFFIX :: "_soft"
 // model's own, and the model's text drawing those instead. before is the
 // session as it was read.
 @(private)
-soft_files :: proc(s: Services, before: Sway_Session, request: Soft_Request, text: string) -> (result: string, files: []Soft_File, error: string) {
+soft_files :: proc(s: Services, before: Sway_Session, request: Soft_Request, text, out, engine_path: string) -> (result: string, files: []Soft_File, error: string) {
 	source := before.source
 	bones := domain.soft_bones(source.skeleton, source.meshes, request.spots, context.temp_allocator)
 	skeleton, meshes, _, changed := domain.soft_apply(source.skeleton, source.meshes, bones, request.out, context.temp_allocator)
 	if len(source.mesh_origins) != len(source.meshes) {
 		return "", nil, "the model's mesh files are not known: open it again"
 	}
-	world := make([]domain.Transform, len(source.skeleton.bones), context.temp_allocator)
-	model.rest_world(source.skeleton, world)
 	made := make([dynamic]Soft_File)
 	swaps := make([dynamic]vmdl.Render_Swap, context.temp_allocator)
 	done := make(map[string]bool, 4, context.temp_allocator)
@@ -87,19 +86,40 @@ soft_files :: proc(s: Services, before: Sway_Session, request: Soft_Request, tex
 		for other, i in source.mesh_origins {
 			wanted ||= other.file == origin.file && changed[i]
 		}
-		if !wanted {
+		if !wanted && len(request.out) == 0 {
 			continue
 		}
 		scene, scene_error := read_mesh_file(s, origin.file)
 		if scene_error != "" {
 			return "", nil, scene_error
 		}
+		for b in scene.skeleton.bones {
+			// One that moves none of the skin here goes too, or it comes back.
+			wanted ||= domain.soft_is(b.name) && slice.contains(request.out, b.name)
+		}
+		if !wanted {
+			continue
+		}
+		if lost := kept_out(s, origin.file); lost != "" {
+			return "", nil, fmt.aprintf("%s has %s, which would be lost in a new mesh file. Add the bones in the program it was made in", filepath.base(origin.file), lost)
+		}
+		// Only the bones that move skin in this file go into it.
+		used := make([]bool, len(skeleton.bones), context.temp_allocator)
+		for other, i in source.mesh_origins {
+			if other.file != origin.file {
+				continue
+			}
+			for joints, v in meshes[i].joints {
+				for k in 0 ..< 4 {
+					used[joints[k]] ||= meshes[i].weights[v][k] > 0
+				}
+			}
+		}
+		first := len(skeleton.bones) - len(bones)
 		// In the file's own space and with its own bones: only the skin and the
 		// new bones are different.
-		scale := origin.render.scale * (source.model_scale > 0 ? source.model_scale : 1)
-		if scale == 0 {
-			scale = 1
-		}
+		scale := origin.scale != 0 ? origin.scale : 1
+		back := model.transform_inverse(origin.align)
 		own := make([]domain.Transform, len(scene.skeleton.bones), context.temp_allocator)
 		model.rest_world(scene.skeleton, own)
 		list := make([dynamic]domain.Bone, context.temp_allocator)
@@ -122,7 +142,10 @@ soft_files :: proc(s: Services, before: Sway_Session, request: Soft_Request, tex
 			at_of[b.name] = len(list)
 			append(&list, kept)
 		}
-		for b in bones {
+		for b, i in bones {
+			if !used[first + i] {
+				continue
+			}
 			// The nearest bone up the tree that this file has.
 			parent := b.parent
 			for parent >= 0 && !(source.skeleton.bones[parent].name in at_of) {
@@ -131,12 +154,16 @@ soft_files :: proc(s: Services, before: Sway_Session, request: Soft_Request, tex
 			if parent < 0 {
 				return "", nil, fmt.aprintf("%s has none of the bones %s would hang from", filepath.base(origin.file), b.name)
 			}
-			local := model.transform_point(model.transform_inverse(world[parent]), b.joint) / scale
+			at := -1
+			for own_bone, k in scene.skeleton.bones {
+				at = own_bone.name == source.skeleton.bones[parent].name ? k : at
+			}
+			local := model.transform_point(model.transform_inverse(own[at]), model.transform_point(back, b.joint) / scale)
 			at_of[b.name] = len(list)
 			append(&list, domain.Bone{name = b.name, parent = at_of[source.skeleton.bones[parent].name], rest = {translation = local, rotation = 1, scale = {1, 1, 1}}})
 		}
-		out := scene.skeleton
-		out.bones = list[:]
+		target := scene.skeleton
+		target.bones = list[:]
 		for mesh, i in scene.meshes {
 			from := -1
 			for other, k in source.mesh_origins {
@@ -145,7 +172,7 @@ soft_files :: proc(s: Services, before: Sway_Session, request: Soft_Request, tex
 				}
 			}
 			if from < 0 {
-				// One the model leaves out: its bones' numbers are all that changes.
+				// One the model leaves target: its bones' numbers are all that changes.
 				if len(mesh.joints) > 0 {
 					joints := slice.clone(mesh.joints, context.temp_allocator)
 					for &j in joints {
@@ -171,17 +198,15 @@ soft_files :: proc(s: Services, before: Sway_Session, request: Soft_Request, tex
 			}
 			scene.meshes[i].joints, scene.meshes[i].weights = joints, skin.weights
 		}
-		if domain.skeleton_scaled(out) {
-			out = domain.rigid_skeleton(out, context.temp_allocator)
+		if domain.skeleton_scaled(target) {
+			target = domain.rigid_skeleton(target, context.temp_allocator)
 		}
 		names := make([]string, len(scene.materials), context.temp_allocator)
 		for m, k in scene.materials {
 			names[k] = m.name
 		}
 		parity: i32 = 2
-		stem := filepath.stem(origin.file)
-		name := strings.has_suffix(stem, SOFT_SUFFIX) ? stem : strings.concatenate({stem, SOFT_SUFFIX}, context.temp_allocator)
-		path := join({filepath.dir(origin.file), strings.concatenate({name, ".dmx"}, context.temp_allocator)})
+		path, name := soft_place(s, origin.file, out, engine_path, made[:])
 		if strings.has_suffix(strings.to_lower(origin.file, context.temp_allocator), ".dmx") {
 			if data, ok := s.files.read_file(origin.file, context.temp_allocator); ok {
 				if known := dmx.forward_parity(data); known > 0 {
@@ -189,8 +214,11 @@ soft_files :: proc(s: Services, before: Sway_Session, request: Soft_Request, tex
 				}
 			}
 		}
-		append(&made, Soft_File{path, dmx.write_model(out, scene.meshes, names, name, forward_parity = parity), s.files.kind(path) != .Missing})
-		folder := filepath.dir(origin.render.filename)
+		append(&made, Soft_File{path, dmx.write_model(target, scene.meshes, names, name, forward_parity = parity), s.files.kind(path) != .Missing})
+		folder := forward(filepath.dir(origin.render.filename))
+		if filepath.dir(path) != filepath.dir(origin.file) {
+			folder = output_layout(out).prefix
+		}
 		file := strings.concatenate({name, ".dmx"}, context.temp_allocator)
 		append(&swaps, vmdl.Render_Swap{origin.render.filename, folder == "." || folder == "" ? file : sbox_path({folder, file}, context.temp_allocator)})
 	}
@@ -205,4 +233,64 @@ soft_files :: proc(s: Services, before: Sway_Session, request: Soft_Request, tex
 		}
 	}
 	return result, made[:], ""
+}
+
+// What a mesh file has that a new one made from it would not.
+@(private = "file")
+kept_out :: proc(s: Services, file: string) -> string {
+	data, ok := s.files.read_file(file, context.temp_allocator)
+	if !ok {
+		return ""
+	}
+	switch strings.to_lower(filepath.ext(file), context.temp_allocator) {
+	case ".dmx":
+		return dmx.kept_out(data)
+	case ".fbx":
+		return fbx.kept_out(data)
+	}
+	return ""
+}
+
+// Where a model's mesh file with soft bones goes: beside the file it is made
+// from, or beside the model when that lies in the s&box install. It carries
+// the model's name, as another model may draw the same file, and only the one
+// the model draws already is written over.
+@(private = "file")
+soft_place :: proc(s: Services, file, out, engine_path: string, made: []Soft_File) -> (path, name: string) {
+	stem, own := filepath.stem(file), strings.to_lower(filepath.stem(out), context.temp_allocator)
+	folder := filepath.dir(file)
+	if protected(s, s.files.absolute_path(file, context.temp_allocator), engine_path) != "" {
+		folder = filepath.dir(out)
+	}
+	ending := strings.concatenate({own, SOFT_SUFFIX}, context.temp_allocator)
+	base := strings.equal_fold(stem, own) ? ending : fmt.tprintf("%s_%s", stem, ending)
+	if strings.equal_fold(stem, ending) || strings.has_suffix(strings.to_lower(stem, context.temp_allocator), strings.concatenate({"_", ending}, context.temp_allocator)) {
+		if strings.equal_fold(filepath.ext(file), ".dmx") && folder == filepath.dir(file) {
+			return strings.clone(file), stem
+		}
+		base = stem
+	}
+	for n := 1;; n += 1 {
+		name = n == 1 ? strings.clone(base) : fmt.aprintf("%s_%d", base, n)
+		path = join({folder, strings.concatenate({name, ".dmx"}, context.temp_allocator)})
+		taken := s.files.kind(path) != .Missing
+		for m in made {
+			taken ||= m.path == path
+		}
+		if !taken {
+			return
+		}
+	}
+}
+
+// A soft bone just put in bounces, also in a model that says which of its
+// chains sway: it says nothing of one it did not have.
+soft_bounce :: proc(before: Sway_Session, chains: []domain.Sway_Chain, height: f32) {
+	for &c in chains {
+		if !domain.soft_is(c.name) || model.find_bone(before.source.skeleton, c.name) >= 0 {
+			continue
+		}
+		domain.sway_set_preset(&c, .Bounce, height)
+		c.edited = true
+	}
 }

@@ -12,6 +12,8 @@ import "core:testing"
 
 import "../src/adapters"
 import "../src/domain"
+import "../src/formats/dmx"
+import "../src/presenters"
 import "../src/usecases"
 
 @(private = "file")
@@ -236,6 +238,54 @@ soft_bones_go_in_on_both_sides_and_come_out_again :: proc(t: ^testing.T) {
 	soft_same_skin(t, soft_skin(before), soft_skin(out), "taken out")
 }
 
+// Colours and further texture coordinates come through a new mesh file, and
+// face controls that cannot are named.
+@(test)
+soft_bones_keep_what_a_mesh_has :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	skeleton := domain.Skeleton {
+		up_axis = .Z,
+		bones   = {{name = "a", parent = -1, rest = {rotation = 1, scale = {1, 1, 1}}}, {name = "b", parent = 0, rest = {translation = {0, 0, 1}, rotation = 1, scale = {1, 1, 1}}}},
+	}
+	mesh := domain.Mesh {
+		name      = "body",
+		positions = {{0, 0, 0}, {1, 0, 0}, {0, 0, 1}},
+		normals   = {{0, -1, 0}, {0, -1, 0}, {0, -1, 0}},
+		uvs       = {{0, 0}, {1, 0}, {0, 1}},
+		extra_uvs = {{{0.5, 0}, {0.25, 0}, {0, 0.75}}},
+		colors    = {{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 0.5}},
+		joints    = {{1, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}},
+		weights   = {{1, 0, 0, 0}, {1, 0, 0, 0}, {0.75, 0.25, 0, 0}},
+		indices   = {0, 1, 2},
+		parts     = {{count = 3}},
+	}
+	data := dmx.write_model(skeleton, {mesh}, {"skin"}, "body")
+	scene, problem := dmx.read(data)
+	testing.expect_value(t, problem, "")
+	if !testing.expect_value(t, len(scene.meshes), 1) {
+		return
+	}
+	back := scene.meshes[0]
+	testing.expect(t, slice.equal(back.colors, mesh.colors))
+	testing.expect(t, len(back.extra_uvs) == 1 && slice.equal(back.extra_uvs[0], mesh.extra_uvs[0]))
+	testing.expect_value(t, dmx.kept_out(data), "")
+	stereo, _ := strings.replace_all(string(data), `"stereo" "bool" "0"`, `"stereo" "bool" "1"`)
+	testing.expect(t, stereo == string(data) || dmx.kept_out(transmute([]byte)stereo) != "")
+}
+
+@(test)
+soft_spots_read_back :: proc(t: ^testing.T) {
+	spot := SOFT_CHEST
+	spot.name, spot.alone = "soft_7", true
+	text := presenters.soft_command({spots = {spot}})
+	back, problem := presenters.parse_soft_spot(strings.trim_prefix(text, " --soft "))
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, back.name, "soft_7")
+	testing.expect(t, back.alone && linalg.length(back.at - spot.at) < 1e-3 && abs(back.radius - spot.radius) < 1e-3)
+	_, problem = presenters.parse_soft_spot("1,2,3,0,0,1,0")
+	testing.expect(t, problem != "")
+}
+
 @(test)
 soft_bones_are_written_beside_the_models_own_mesh :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -300,4 +350,19 @@ soft_bones_are_written_beside_the_models_own_mesh :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(third.source.skeleton.bones), len(first.source.skeleton.bones))
 	soft_same_skin(t, soft_skin(first), soft_skin(third), "taken out of the model")
 	testing.expect(t, !strings.contains(read_text(out), "soft_1"), "nothing of them is left in the model")
+
+	// Another model that draws the same mesh keeps its own.
+	other := join(folder, "Assets", "models", "other.vmdl")
+	put_file(t, other, text)
+	fourth, read_it := soft_opened(t, s, other)
+	if !read_it {
+		return
+	}
+	shared := join(folder, "Assets", "models", "person", "person_soft.dmx")
+	kept := read_text(shared)
+	belly := spot
+	belly.name = "soft_9"
+	testing.expect_value(t, write(s, &fourth, {spots = {belly}}), "")
+	testing.expect(t, read_text(shared) == kept, "the other model's mesh was written over")
+	testing.expect(t, strings.contains(read_text(other), "other_soft.dmx"))
 }

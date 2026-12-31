@@ -132,7 +132,7 @@ TOOLS := [Tool]Tool_Info {
 	},
 	.Gibs = {
 		name = "Gibs",
-		summary = "Cuts any model into glass shards, wood splinters, stone chunks or metal plates that fall apart in s&box when it is shot or hit.",
+		summary = "Cuts props and characters into pieces: props shatter, limbs come off when shot, and you slice where you want.",
 		key = "gibs",
 		category = .Models,
 	},

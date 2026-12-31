@@ -75,6 +75,9 @@ Mesh_Origin :: struct {
 	render:   vmdl.Render_Mesh,
 	file:     string,
 	mesh:     int,
+	// How the file was scaled, then turned onto the model's other files.
+	scale:    f32,
+	align:    model.Transform,
 }
 
 Material_Report :: domain.Material_Report
@@ -954,7 +957,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			if !keeps(render, mesh.name) {
 				continue
 			}
-			append(&origins, Mesh_Origin{render = render, file = file, mesh = mesh_index})
+			append(&origins, Mesh_Origin{render = render, file = file, mesh = mesh_index, scale = scale, align = align})
 			out := mesh
 			out.positions = slice.clone(mesh.positions)
 			for &p in out.positions {

@@ -241,7 +241,7 @@ sliced_pieces_break_again :: proc(t: ^testing.T) {
 @(test)
 cuts_and_choices_read_back :: proc(t: ^testing.T) {
 	s := usecases.gibs_defaults()
-	s.cut.slices = {{name = "arm_l", bone = "a;b|c", at = {1, 2, 3}, normal = {0, 0, 1}, along = {1, 0, 0}, reach = {4, 5}}}
+	s.cut.slices = {{name = "arm_l", bone = "a;b|c", at = {1, 2, 3}, normal = {0, 0, 1}, along = {1, 0, 0}, reach = {4, 5}, on = [3]f32{7, 8, 9}}}
 	s.cut.choices = {{at = {1, 2, 3}, style = .Wood, count = 4, inside = "C:\\art;v2\\100%|cut.png", surface = "flesh"}}
 	back := usecases.gibs_defaults()
 	for key in ([?]string{"slices", "choices"}) {
@@ -283,20 +283,24 @@ a_drawn_line_cuts_across_and_faces_out :: proc(t: ^testing.T) {
 	// Seen from -Y, a line drawn over the left arm.
 	view := [3]f32{0, -1, 0}
 	middle := [3]f32{2.5, 0.5, 2.5}
-	line, ok := domain.fracture_line_slice({-0.5, -9, 3}, {1.5, -9, 3.2}, view, middle, {0, 0, 0}, {5, 1, 5}, false)
+	line, ok := domain.fracture_line_slice({-0.5, -9, 3}, {1.5, -9, 3.2}, view, middle, {0, 0, 0}, {5, 1, 5})
 	testing.expect(t, ok)
 	testing.expectf(t, line.normal.z > 0.9, "it takes the arm's end off: %v", line.normal)
 	r := cut(FORK, {line})
 	testing.expect_value(t, len(r.pieces), 2)
 	testing.expect(t, r.pieces[1].hi.x < 1.01 && r.pieces[1].lo.z > 2.9)
 	volumes_add_up(t, r)
-	_, ok = domain.fracture_line_slice({1, 0, 1}, {1, 0, 1}, view, middle, {}, {5, 1, 5}, false)
+	_, ok = domain.fracture_line_slice({1, 0, 1}, {1, 0, 1}, view, middle, {}, {5, 1, 5})
 	testing.expect(t, !ok, "a click is no line")
 
-	// In a part it goes no deeper than that part.
-	line, ok = domain.fracture_line_slice({-0.5, -9, 3}, {1.5, -9, 3}, view, middle, {0, 0, 2}, {1, 1, 5}, true)
-	testing.expect(t, ok)
-	testing.expectf(t, math.abs(line.at.y - 0.5) < 1e-4 && line.reach.y > 0.5 && line.reach.y < 1, "%v", line)
+	// Meant for one part it leaves what lies behind that alone, however far
+	// it reaches.
+	r = cut(FORK, {{name = "left", at = {0.5, 0.5, 2.5}, normal = {0, 0, 1}, along = {1, 0, 0}, reach = {1, 1}}, {name = "right", at = {4.5, 0.5, 2.5}, normal = {0, 0, 1}, along = {1, 0, 0}, reach = {1, 1}}, {at = {2.5, 0.5, 4}, normal = {0, 0, 1}, on = [3]f32{0, 0.5, 4.5}}})
+	testing.expect_value(t, len(r.pieces), 4)
+	volumes_add_up(t, r)
+	for p in r.pieces {
+		testing.expectf(t, r.sections[p.section].name != "right" || p.hi.z - p.lo.z > 2.4, "the other arm was cut as well: %v to %v", p.lo, p.hi)
+	}
 }
 
 // A box of a mesh with every point on one joint, glTF's Y up and metres.

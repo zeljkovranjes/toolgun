@@ -352,6 +352,7 @@ sway_poll :: proc() {
 			project_model_opened(s.path, bones = true)
 		} else {
 			project_model_failed(s.path)
+			s.soft.written = false
 			s.error = strings.clone(s.opening.error, ui.ctx.allocator)
 			if s.opened != nil {
 				s.path = strings.clone(s.opened.path, ui.ctx.allocator)
@@ -764,6 +765,9 @@ sway_frame :: proc() {
 		sway_write_start()
 	}
 	sway_soft_keys()
+	inert := ui.inert
+	ui.inert ||= sway_soft_held()
+	defer ui.inert = inert
 	t := ui.theme
 	if clay.UI(clay.ID("sway-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		sway_header()

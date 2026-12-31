@@ -430,7 +430,7 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	softened: []Soft_File
 	if soft_asked(request.soft) {
 		soft_error: string
-		if text, softened, soft_error = soft_files(s, request.before^, request.soft, text); soft_error != "" {
+		if text, softened, soft_error = soft_files(s, request.before^, request.soft, text, path, engine_path); soft_error != "" {
 			return result, soft_error
 		}
 	}

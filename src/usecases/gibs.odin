@@ -805,7 +805,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	}
 	if text != "" && result.character && ours && len(before.pieces) + before.embedded > 0 {
 		// It was a prop the last time, whose pieces go now.
-		if spliced, error = vmdl.clear_break(text, record.collision); error != "" {
+		if spliced, error = vmdl.clear_break(text, record.collision && before.joints + bodies.joints == 0); error != "" {
 			return
 		}
 	}

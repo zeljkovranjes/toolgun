@@ -50,6 +50,8 @@ Gibs_Edit :: struct {
 	dragged:     domain.Fracture_Slice,
 	// The choice a part had as it was sliced: both halves keep it.
 	split:       int,
+	// Times a line just drawn may still be made longer when it cuts nothing.
+	longer:      int,
 	// Settings to go back and forward to; kept is what they are now.
 	undo:        [dynamic]usecases.Gibs_Settings,
 	redo:        [dynamic]usecases.Gibs_Settings,
@@ -158,6 +160,7 @@ history_go :: proc(back: bool) {
 		return
 	}
 	append(to, s.kept)
+	s.longer = 0
 	gibs_use(pop(from))
 	history_keep()
 	s.split = -1
@@ -233,7 +236,7 @@ cut_add :: proc(cut: domain.Fracture_Slice) {
 		s.split = part_choice()
 	}
 	cuts_use(list[:])
-	s.selected = -1
+	s.selected, s.longer = -1, 4
 }
 
 @(private = "file")
@@ -387,12 +390,45 @@ gibs_edit_input :: proc(over: bool) -> bool {
 		}
 		session, result := gibs_session(), gibs_result()
 		lo, hi := session.lo, session.hi
-		part := s.part >= 0 && s.part < len(result.cut.sections)
-		if part {
-			lo, hi = result.cut.sections[s.part].lo, result.cut.sections[s.part].hi
+		// Drawn over one part it cuts that one, not what lies behind it; over
+		// several it goes all the way through.
+		over, on := s.part, Maybe([3]f32){}
+		if over >= 0 {
+			if s.part_at != {} {
+				on = s.part_at
+			} else if point, ok := part_point(result, over); ok {
+				on = point
+			}
+		} else {
+			SAMPLES :: 48
+			any := false
+			for k in 0 ..= SAMPLES {
+				piece, point, found := gibs_pick(linalg.lerp(s.drag_from, ui.pointer, f32(k) / SAMPLES))
+				if !found {
+					continue
+				}
+				any = true
+				section := result.cut.pieces[piece].section
+				if over >= 0 && over != section {
+					over, on = -1, nil
+					break
+				}
+				over, on = section, point
+			}
+			if !any {
+				// Beside the model, where it would cut what lies far behind.
+				return true
+			}
 		}
-		if cut, ok := domain.fracture_line_slice(under(view, s.drag_from), under(view, ui.pointer), view.rows[2], (session.lo + session.hi) / 2, lo, hi, part); ok {
-			cut_add(cut)
+		if over >= 0 && over < len(result.cut.sections) {
+			lo, hi = result.cut.sections[over].lo, result.cut.sections[over].hi
+		} else {
+			on = nil
+		}
+		if cut, ok := domain.fracture_line_slice(under(view, s.drag_from), under(view, ui.pointer), view.rows[2], (session.lo + session.hi) / 2, lo, hi); ok {
+			mine := cut
+			mine.on = on
+			cut_add(mine)
 		}
 		return true
 	}
@@ -477,7 +513,8 @@ part_choice :: proc() -> int {
 	if result == nil {
 		return -1
 	}
-	if s.part < 0 {
+	part := part_picked()
+	if part < 0 {
 		// A piece of a model that is not in parts yet: by where it was clicked.
 		for c, i in s.settings.cut.choices {
 			if s.selected >= 0 && c.at == s.part_at {
@@ -486,11 +523,35 @@ part_choice :: proc() -> int {
 		}
 		return -1
 	}
-	if s.part >= len(result.cut.sections) {
-		return -1
-	}
-	at := result.cut.sections[s.part].choice
+	at := result.cut.sections[part].choice
 	return at < len(s.settings.cut.choices) ? at : -1
+}
+
+// The part picked, or the one the piece picked is of; -1 for none.
+@(private = "file")
+part_picked :: proc() -> int {
+	s := &app.gibs
+	result := gibs_result()
+	part := s.part
+	if result != nil && part < 0 && s.selected >= 0 && s.selected < len(result.cut.pieces) {
+		part = result.cut.pieces[s.selected].section
+	}
+	return result != nil && part < len(result.cut.sections) ? part : -1
+}
+
+// A piece picked in the list: its part's settings show, for a place on it.
+gibs_piece_pick :: proc(index: int) {
+	s := &app.gibs
+	s.selected = index
+	s.part, s.cut, s.part_at = -1, -1, {}
+	if result := gibs_result(); result != nil && index >= 0 && index < len(result.cut.pieces) {
+		if mesh := result.cut.pieces[index].mesh; len(mesh.indices) >= 3 {
+			// Its outside comes first.
+			for i in mesh.indices[:3] {
+				s.part_at += mesh.positions[i] / 3
+			}
+		}
+	}
 }
 
 // The part picked breaks in its own way, or as the rest does with none. What
@@ -508,8 +569,8 @@ part_choose :: proc(choice: Maybe(domain.Fracture_Choice)) {
 			list[index] = c
 		} else {
 			append(&list, c)
-			if s.part >= 0 {
-				result.cut.sections[s.part].choice = len(list) - 1
+			if part := part_picked(); part >= 0 {
+				result.cut.sections[part].choice = len(list) - 1
 			}
 		}
 	} else if index >= 0 {
@@ -578,6 +639,22 @@ gibs_edit_built :: proc() {
 	if s.stale {
 		// Changed again meanwhile: the next pieces say what the slice left.
 		return
+	}
+	if last := len(s.settings.cut.slices) - 1; s.longer > 0 && last >= 0 && last < len(result.cut.sliced) {
+		s.longer -= 1
+		if cut := s.settings.cut.slices[last]; cut.bone == "" && !result.cut.sliced[last].cut && cut.reach.x > 0 {
+			// It ends inside what it was drawn over, which only slits it.
+			list := make([]domain.Fracture_Slice, last + 1, context.temp_allocator)
+			copy(list, s.settings.cut.slices)
+			_, own := cut.on.?
+			// Never past the part it is for, so in the end all the way there.
+			list[last].reach = own && s.longer == 0 ? {} : cut.reach * 1.6
+			cuts_use(list)
+			// One step with the line.
+			history_keep()
+			return
+		}
+		s.longer = 0
 	}
 	if s.split >= 0 && s.split < len(s.settings.cut.choices) {
 		list := make([dynamic]domain.Fracture_Choice, context.temp_allocator)
@@ -660,7 +737,7 @@ gibs_edit_hint :: proc() -> string {
 		if s.part >= 0 {
 			return fmt.tprintf("Drag a line to cut %s only · Shift turns the view · Esc when done", part_name(result, s.part))
 		}
-		return "Drag a line across the model to cut it · click a part to cut only that one · Shift turns the view · Esc when done"
+		return "Drag a line across what you want to cut · Shift turns the view · Esc when done"
 	case .Select:
 	}
 	switch {

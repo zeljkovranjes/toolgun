@@ -151,11 +151,14 @@ public sealed class ToolgunGibs : Component, Component.IDamageable.IEvents
 		_hurt.Clear();
 		Gone = 0;
 		Broken = false;
+		(GetComponentInChildren<ToolgunGibsHealth>( true ) ?? GetComponentInParent<ToolgunGibsHealth>( true ))?.Refill();
 		BroadcastRestore();
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
-	private void BroadcastRestore()
+	private void BroadcastRestore() => PutBack();
+
+	private void PutBack()
 	{
 		_broken = false;
 		if ( _parted.IsValid() )
@@ -228,7 +231,12 @@ public sealed class ToolgunGibs : Component, Component.IDamageable.IEvents
 			worn.RenderOptions.Game = false;
 	}
 
-	private void OnGoneChanged() => Show();
+	private void OnGoneChanged()
+	{
+		// The two values may come one after the other, before or after the call that restores.
+		if ( Gone == 0 && !Broken ) PutBack();
+		else Show();
+	}
 
 	/// <summary>
 	/// Shows the character without the parts that are gone, by a model in parts that moves with its bones.
@@ -474,10 +482,13 @@ public sealed class ToolgunGibs : Component, Component.IDamageable.IEvents
 	/// </summary>
 	private async Task HideOnCorpse( Scene scene, ToolgunGibSet gibs, Model model, Vector3 at, ulong gone )
 	{
+		var self = GameObject;
 		for ( var tries = 0; tries < 20 && scene.IsValid(); tries++ )
 		{
+			// The nearest: another of its kind may have died beside it.
 			var corpse = scene.GetAllComponents<ModelPhysics>()
-				.Where( p => !p.Tags.Has( "gibs_corpse" ) && p.WorldPosition.Distance( at ) < 100 && !IsMe( p.GameObject ) )
+				.Where( p => !p.Tags.Has( "gibs_corpse" ) && p.WorldPosition.Distance( at ) < 100 && !(self.IsValid() && (p.GameObject == self || self.IsAncestor( p.GameObject ) || p.GameObject.IsAncestor( self ))) )
+				.OrderBy( p => p.WorldPosition.Distance( at ) )
 				.Select( p => p.Renderer.IsValid() ? p.Renderer : p.GetComponentInChildren<SkinnedModelRenderer>() )
 				.FirstOrDefault( r => r.IsValid() && r.Model == model );
 			if ( corpse.IsValid() )
@@ -500,10 +511,19 @@ public sealed class ToolgunGibsHealth : Component, Component.IDamageable
 {
 	[Property, Sync( SyncFlags.FromHost )] public float Health { get; set; } = 100;
 
+	private float _full;
+
+	/// <summary>Gives it the health it started with. Restore on Gibs does this.</summary>
+	public void Refill()
+	{
+		if ( _full > 0 ) Health = _full;
+	}
+
 	private ToolgunGibs Gibs => GetComponent<ToolgunGibs>() ?? GetComponentInParent<ToolgunGibs>() ?? GetComponentInChildren<ToolgunGibs>();
 
 	protected override void OnStart()
 	{
+		_full = Health;
 		// Something for a shot to hit, when the character has nothing yet.
 		var body = Gibs?.Body ?? GetComponentInChildren<SkinnedModelRenderer>();
 		if ( !body.IsValid() || body.Model is null || GetComponentInChildren<ModelHitboxes>( true ).IsValid() || GetComponentInChildren<Collider>( true ).IsValid() ) return;

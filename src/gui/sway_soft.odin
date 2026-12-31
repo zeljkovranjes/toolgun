@@ -58,6 +58,8 @@ sway_soft_reset :: proc() {
 	clear(&f.undo)
 	clear(&f.redo)
 	f.session, f.made, f.now = {}, false, {}
+	// In the last model's units.
+	f.size = 0
 	f.adding, f.stale, f.show, f.sizing, f.written = false, false, "", "", false
 	f.shares, f.shared = nil, ""
 }
@@ -66,6 +68,9 @@ sway_soft_reset :: proc() {
 @(private = "file")
 soft_use :: proc(next: usecases.Soft_Request) {
 	f := &app.sway.soft
+	if sway_soft_held() {
+		return
+	}
 	if f.undo == nil {
 		f.undo.allocator, f.redo.allocator = context.allocator, context.allocator
 	}
@@ -82,7 +87,7 @@ soft_go :: proc(back: bool) {
 	if !back {
 		from, to = to, from
 	}
-	if len(from) == 0 {
+	if len(from) == 0 || sway_soft_held() {
 		return
 	}
 	append(to, f.now)
@@ -152,6 +157,7 @@ sway_soft_build :: proc() {
 		if len(names[i]) == 1 && domain.soft_is(names[i][0]) {
 			// Measured again below: its size may be another.
 			before[names[i][0]] = c
+			before[soft_stem(names[i][0])] = c
 			continue
 		}
 		moved := c
@@ -185,7 +191,11 @@ sway_soft_build :: proc() {
 			continue
 		}
 		chain.reason = "its name, a soft bone's"
-		if was, had := before[b.name]; had {
+		was, had := before[b.name]
+		if !had {
+			was, had = before[soft_stem(b.name)]
+		}
+		if had {
 			chain.settings, chain.preset, chain.hold, chain.custom = was.settings, was.preset, was.hold, was.custom
 			chain.label, chain.tint, chain.tinted = was.label, was.tint, was.tinted
 		} else {
@@ -225,6 +235,19 @@ sway_soft_build :: proc() {
 @(private = "file")
 soft_shown :: proc(bone, spot: string) -> bool {
 	return bone == spot || strings.has_prefix(bone, spot) && len(bone) == len(spot) + 2 && bone[len(spot)] == '_'
+}
+
+// Whether the model is being written with its soft bones: it is read again
+// after that, and what is changed until then would go.
+sway_soft_held :: proc() -> bool {
+	s := &app.sway
+	return s.soft.made && s.writing != nil || s.soft.written
+}
+
+// The spot's name in a bone's: a pair keeps its settings when it becomes one.
+@(private = "file")
+soft_stem :: proc(bone: string) -> string {
+	return strings.has_suffix(bone, "_l") || strings.has_suffix(bone, "_r") ? bone[:len(bone) - 2] : bone
 }
 
 sway_soft_keys :: proc() {

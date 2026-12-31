@@ -676,7 +676,15 @@ gibs_banner :: proc() {
 				for f in written.files {
 					pieces += f.kind == .Mesh && filepath.base(filepath.dir(f.path)) == "gibs" ? 1 : 0
 				}
-				body(fmt.tprintf("Wrote %s and %s", filepath.base(written.model_file), presenters.plural(pieces, "piece", "pieces")))
+				character := ""
+				for f in written.files {
+					character = strings.has_suffix(f.path, ".gibs") ? f.path : character
+				}
+				if character != "" {
+					body(fmt.tprintf("Wrote %s and its parts", filepath.base(character)))
+				} else {
+					body(fmt.tprintf("Wrote %s and %s", filepath.base(written.model_file), presenters.plural(pieces, "piece", "pieces")))
+				}
 				label(elide(written.model_file, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("gibs-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
 				if written.prefab != "" {
 					label(fmt.tprintf("Drag %s into a scene to try it.", filepath.base(written.prefab)), t.text_muted, SIZE_SMALL)
@@ -1050,14 +1058,16 @@ gibs_physics_panel :: proc() {
 		s.stale = true
 	}
 	s.stale |= int_scrub("gibs-hulls", "Max. hulls per piece", &s.settings.hulls, 1, 16)
-	if row() {
-		label("Whole model", t.text_muted, SIZE_SMALL, wrap = .None)
-		at := int(s.settings.collision)
-		if segmented("gibs-collision", {"Auto", "Keep", "Make"}, &at) {
-			s.settings.collision = usecases.Gibs_Collision(at)
+	if result == nil || !result.character {
+		if row() {
+			label("Whole model", t.text_muted, SIZE_SMALL, wrap = .None)
+			at := int(s.settings.collision)
+			if segmented("gibs-collision", {"Auto", "Keep", "Make"}, &at) {
+				s.settings.collision = usecases.Gibs_Collision(at)
+			}
 		}
+		muted("Auto keeps the model's own collision and makes one when it has none. A model without collision cannot be hit.", SIZE_SMALL)
 	}
-	muted("Auto keeps the model's own collision and makes one when it has none. A model without collision cannot be hit.", SIZE_SMALL)
 	section_reset("gibs-physics-reset", {"surface", "mass", "hulls", "collision"})
 }
 
@@ -1144,7 +1154,9 @@ gibs_output_panel :: proc() {
 			s.into_model = mode == 0
 		}
 	}
-	if vmdl_source && s.into_model {
+	if vmdl_source && s.into_model && gibs_result() != nil && gibs_result().character {
+		muted("The model stays as it is. Its parts go into a gibs folder beside it, with a .gibs file for the Gibs component. Exporting again replaces them.", SIZE_SMALL)
+	} else if vmdl_source && s.into_model {
 		muted("Backs the model up, then changes only its health and its break pieces. The pieces go into a gibs folder beside it. Exporting again replaces them.", SIZE_SMALL)
 	} else {
 		label("New model", t.text_muted, SIZE_SMALL, wrap = .None)
@@ -1157,7 +1169,7 @@ gibs_output_panel :: proc() {
 		muted("Choose a place in your project's Assets folder.", SIZE_SMALL)
 	}
 	switch_row("gibs-prefab", "Write a prefab", &s.settings.prefab)
-	if s.settings.prefab {
+	if s.settings.prefab && (gibs_result() == nil || !gibs_result().character) {
 		switch_row("gibs-static", "It stays put until it breaks", &s.settings.fixed)
 	}
 	section_reset("gibs-output-reset", {"prefab", "static"})
@@ -1205,7 +1217,7 @@ gibs_pieces :: proc() {
 	result := gibs_result()
 	list := clay.ID("gibs-list")
 	if _, changed := list_keys(list, &s.selected, len(result.bodies)); changed {
-		s.part, s.cut = -1, -1
+		gibs_piece_pick(s.selected)
 		windows[.Gibs].again = true
 	}
 	if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
@@ -1218,8 +1230,7 @@ gibs_pieces :: proc() {
 			id := clay.ID("gibs-row", u32(i))
 			if clicked(id) {
 				focus_on(list)
-				s.selected = s.selected == i ? -1 : i
-				s.part, s.cut = -1, -1
+				gibs_piece_pick(s.selected == i ? -1 : i)
 			}
 			p := result.cut.pieces[i]
 			if clay.UI(id)(mesh_row(id, s.selected == i)) {

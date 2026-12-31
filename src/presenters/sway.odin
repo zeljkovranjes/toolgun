@@ -388,11 +388,11 @@ sway_json :: proc(session: usecases.Sway_Session, chains: []domain.Sway_Chain, w
 }
 
 // Soft bones as the flags that ask for them: --soft X,Y,Z,NX,NY,NZ,RADIUS for
-// each spot, with ,alone for one side only, and --remove-soft for each taken out.
+// each spot, with ,alone for one side only and ,name=soft_1 for its bone, and --remove-soft for each taken out.
 soft_command :: proc(r: usecases.Soft_Request, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	for s in r.spots {
-		fmt.sbprintf(&b, " --soft %.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f%s", s.at.x, s.at.y, s.at.z, s.normal.x, s.normal.y, s.normal.z, s.radius, s.alone ? ",alone" : "")
+		fmt.sbprintf(&b, " --soft %.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f%s,name=%s", s.at.x, s.at.y, s.at.z, s.normal.x, s.normal.y, s.normal.z, s.radius, s.alone ? ",alone" : "", s.name)
 	}
 	for name in r.out {
 		fmt.sbprintf(&b, " --remove-soft %s", shell_word(name))
@@ -402,11 +402,19 @@ soft_command :: proc(r: usecases.Soft_Request, allocator := context.temp_allocat
 
 // A --soft's text.
 parse_soft_spot :: proc(text: string) -> (spot: domain.Soft_Spot, error: string) {
-	usage :: "write X,Y,Z,NX,NY,NZ,RADIUS[,alone]: a place on the surface, the way out of the body there and how far it reaches, in the model's units"
+	usage :: "write X,Y,Z,NX,NY,NZ,RADIUS[,alone][,name=soft_1]: a place on the surface, the way out of the body there and how far it reaches, in the model's units"
 	words := strings.split(text, ",", context.temp_allocator)
-	if len(words) == 8 && strings.trim_space(words[7]) == "alone" {
-		spot.alone = true
-		words = words[:7]
+	for len(words) > 7 {
+		word := strings.trim_space(words[len(words) - 1])
+		switch {
+		case word == "alone":
+			spot.alone = true
+		case strings.has_prefix(word, "name=") && domain.soft_is(word[len("name="):]):
+			spot.name = word[len("name="):]
+		case:
+			return {}, fmt.tprintf("--soft %s: %s", text, usage)
+		}
+		words = words[:len(words) - 1]
 	}
 	if len(words) != 7 {
 		return {}, fmt.tprintf("--soft %s: %s", text, usage)

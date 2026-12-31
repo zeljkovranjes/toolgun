@@ -22,6 +22,8 @@ Fracture_Slice :: struct {
 	reach:  [2]f32,
 	// The bone whose limb it takes off, "" for a cut by hand.
 	bone:   string,
+	// A point on the only part it cuts; none for every part it reaches.
+	on:     Maybe([3]f32),
 }
 
 // Which bone each point of the meshes moves with.
@@ -444,12 +446,19 @@ frac_slice :: proc(source: ^Frac_Source, solids: ^[dynamic]Frac_Solid, sections:
 				mine += area
 			}
 		}
+		only := -1
+		if p, has := cut.on.?; has {
+			only = frac_section_at(solids[:], sections[:], frac_wide(p))
+		}
 		// What it takes off is not cut by it again.
 		before := len(sections)
 		// A named part is one, whatever it is taken off: a leg with the plate
 		// that lies over it.
 		named := -1
 		for k in 0 ..< before {
+			if only >= 0 && k != only {
+				continue
+			}
 			section := &sections[k]
 			front, behind := make([dynamic]int), make([dynamic]int)
 			loose := make([dynamic]int)
@@ -802,11 +811,11 @@ limb_section :: proc(points: [][3]f32, indices: []u32, at, normal: [3]f32) -> (c
 }
 
 // The cut a line drawn over the model makes: straight away from the viewer,
-// as long as the line. a and b are its ends, view the way towards the viewer.
-// In a part (lo to hi) it goes no deeper than that part; else all the way. It
+// as long as the line and as deep as what it cuts. a and b are its ends, view
+// the way towards the viewer, lo and hi the bounds of what it is drawn over. It
 // faces away from the middle of the model, so what it takes off is the outer
 // side.
-fracture_line_slice :: proc(a, b, view, middle: [3]f32, lo, hi: [3]f32, part: bool) -> (cut: Fracture_Slice, ok: bool) {
+fracture_line_slice :: proc(a, b, view, middle: [3]f32, lo, hi: [3]f32) -> (cut: Fracture_Slice, ok: bool) {
 	line := b - a
 	long := linalg.length(line)
 	away := linalg.normalize0(view)
@@ -821,9 +830,6 @@ fracture_line_slice :: proc(a, b, view, middle: [3]f32, lo, hi: [3]f32, part: bo
 	}
 	cut.normal, cut.along = normal, line / long
 	cut.reach.x = long / 2
-	if part {
-		cut.reach.y = 0.55 * linalg.dot(hi - lo, linalg.abs(away))
-	}
 	return cut, true
 }
 
@@ -838,6 +844,9 @@ fracture_slice_round :: proc(cut: Fracture_Slice) -> Fracture_Slice {
 	}
 	out := cut
 	out.at, out.reach = round(cut.at, 1000), round(cut.reach, 1000)
+	if p, has := cut.on.?; has {
+		out.on = round(p, 1000)
+	}
 	out.normal, out.along = round(cut.normal, 1e5), round(cut.along, 1e5)
 	return out
 }

@@ -332,10 +332,10 @@ gibs_set :: proc(s: ^Gibs_Settings, key, text: string, allocator := context.allo
 		for entry in list_entries(value) {
 			fields := strings.split(entry, "|", context.temp_allocator)
 			cut: domain.Fracture_Slice
-			ok := len(fields) == 5 || len(fields) == 6
+			ok := len(fields) >= 5 && len(fields) <= 7
 			if ok {
 				cut.name = unescaped(fields[0], allocator)
-				cut.bone = len(fields) == 6 ? unescaped(fields[5], allocator) : ""
+				cut.bone = len(fields) >= 6 ? unescaped(fields[5], allocator) : ""
 				a, b, c, d: bool
 				cut.at, a = gibs_point(fields[1])
 				cut.normal, b = gibs_point(fields[2])
@@ -344,9 +344,13 @@ gibs_set :: proc(s: ^Gibs_Settings, key, text: string, allocator := context.allo
 				reach, d = gibs_point(strings.concatenate({fields[4], ",0"}, context.temp_allocator))
 				cut.reach = reach.xy
 				ok = a && b && c && d && cut.normal != {} && reach.x >= 0 && reach.y >= 0
+				if len(fields) == 7 {
+					on, e := gibs_point(fields[6])
+					cut.on, ok = on, ok && e
+				}
 			}
 			if !ok {
-				return "slices is a list of NAME|X,Y,Z|FACING|ALONG|REACH,REACH|BONE, one after the other with ; between"
+				return "slices is a list of NAME|X,Y,Z|FACING|ALONG|REACH,REACH|BONE|ON, one after the other with ; between"
 			}
 			append(&slices, cut)
 		}
@@ -510,6 +514,9 @@ gibs_get :: proc(settings: Gibs_Settings, key: string, allocator := context.temp
 		b := strings.builder_make(allocator)
 		for c, i in s.cut.slices {
 			fmt.sbprintf(&b, "%s%s|%s|%s|%s|%g,%g|%s", i > 0 ? ";" : "", escaped(c.name), point(c.at), point(c.normal), point(c.along), c.reach.x, c.reach.y, escaped(c.bone))
+			if p, has := c.on.?; has {
+				fmt.sbprintf(&b, "|%s", point(p))
+			}
 		}
 		return len(s.cut.slices) > 0 ? strings.to_string(b) : "none"
 	case "choices":

@@ -169,7 +169,7 @@ Usage:
                           [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
   toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]] [--clear]
-                          [--soft X,Y,Z,NX,NY,NZ,RADIUS[,alone]] [--remove-soft BONE]
+                          [--soft X,Y,Z,NX,NY,NZ,RADIUS[,alone][,name=soft_1]] [--remove-soft BONE]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun lod MODEL [--to NEW.vmdl] [--levels 0.5,0.25,0.12] [--thresholds T,...]
                           [--max-error PERCENT] [--pixel-error PX] [--no-lods]
@@ -540,8 +540,8 @@ pieces. A prop's are dropped by s&box's Prop component when its health runs out.
 character is cut at its joints, --limbs 0 to 3 for how many of them, and comes apart
 through the ToolgunGibs component, which is written into the project's Code: a limb
 falls off where it is shot and all of it when it dies, in the pose it is in. --slices
-cuts at chosen places (NAME|X,Y,Z|FACING|ALONG|REACH,REACH|BONE, with ; between, a
-reach of 0 for all the way) and --choices gives the part at a point its own way of
+cuts at chosen places (NAME|X,Y,Z|FACING|ALONG|REACH,REACH|BONE|ON, with ; between, a
+reach of 0 for all the way, ON a point of the only part it cuts) and --choices gives the part at a point its own way of
 breaking (X,Y,Z|STYLE|PIECES|INSIDE|SURFACE): the window writes both for you, see
 Copy command there. --style cuts breaks only at those cuts, more --pieces than that
 into chunks. --for says which of the two it is when the guess is wrong. --style
