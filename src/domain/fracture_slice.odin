@@ -83,6 +83,9 @@ Frac_Section :: struct {
 	from:   int,
 	solids: [dynamic]int,
 	choice: int,
+	// What it breaks as when the model's parts break one by one: what it was
+	// taken off does.
+	style:  Fracture_Style,
 }
 
 // A cut face: the connected triangles a plane left on one side.
@@ -562,7 +565,7 @@ frac_slice :: proc(source: ^Frac_Source, solids: ^[dynamic]Frac_Solid, sections:
 			if cut.name != "" {
 				named = len(sections)
 			}
-			append(sections, Frac_Section{name = name, bone = cut.bone, from = k, solids = front, choice = -1})
+			append(sections, Frac_Section{name = name, bone = cut.bone, from = k, solids = front, choice = -1, style = sections[k].style})
 		}
 	}
 	for &solid, i in solids {

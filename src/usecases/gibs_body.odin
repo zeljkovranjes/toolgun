@@ -390,8 +390,10 @@ gibs_body_prefab :: proc(model_path, set_path, name: string) -> string {
 	gibs := make(jsondoc.Object)
 	jsondoc.set(&gibs, "Gibs", set_path)
 	jsondoc.set(&gibs, "Break", string("Always"))
-	jsondoc.set(&gibs, "Health", jsondoc.Number("100"))
 	importer.add_component(&tree, root, "Sandbox.ToolgunGibs", gibs)
+	health := make(jsondoc.Object)
+	jsondoc.set(&health, "Health", jsondoc.Number("100"))
+	importer.add_component(&tree, root, "Sandbox.ToolgunGibsHealth", health)
 	return importer.write_prefab(&tree, root, model_path)
 }
 

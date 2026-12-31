@@ -539,3 +539,55 @@ end_node :: proc(w: ^Writer, last_comma: bool) {
 	start_line(w)
 	strings.write_byte(&w.b, '}')
 }
+
+// text without its BreakPieceList and its prop_data, and without its collision
+// when that is asked for: a model that was a prop and is one no more.
+clear_break :: proc(text: string, shapes: bool, allocator := context.allocator) -> (result: string, error: string) {
+	context.allocator = allocator
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return "", parse_error
+	}
+	node := kv3.get(root, "rootNode")
+	_, member, has_children := member_of(node, "children")
+	if !has_children {
+		return strings.clone(text), ""
+	}
+	list := kv3.get_array(node, "children")
+	start, _, span_ok := kv3.member_span(text, member)
+	items, _, items_ok := kv3.item_spans(text, start, context.temp_allocator)
+	if !span_ok || !items_ok || len(items) != len(list) {
+		return "", "VMDL: its root's children cannot be located"
+	}
+	edits := make([dynamic]Edit, context.temp_allocator)
+	for item, i in list {
+		if is_disabled(item) {
+			continue
+		}
+		switch kv3.get_string(item, "_class") {
+		case "BreakPieceList":
+			append(&edits, removal(text, items[i]))
+		case PHYSICS_LIST_CLASS[.Shapes]:
+			if shapes {
+				append(&edits, removal(text, items[i]))
+			}
+		case "GameDataList":
+			_, inner_member, has_inner := member_of(item, "children")
+			if !has_inner {
+				continue
+			}
+			nodes := kv3.get_array(item, "children")
+			inner_start, _, inner_ok := kv3.member_span(text, inner_member)
+			inner, _, inner_items_ok := kv3.item_spans(text, inner_start, context.temp_allocator)
+			if !inner_ok || !inner_items_ok || len(inner) != len(nodes) {
+				return "", "VMDL: its GameDataList cannot be located"
+			}
+			for n, k in nodes {
+				if is_prop_data(n) {
+					append(&edits, removal(text, inner[k]))
+				}
+			}
+		}
+	}
+	return len(edits) > 0 ? apply(text, edits[:]) : strings.clone(text), ""
+}

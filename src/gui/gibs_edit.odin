@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
 import "core:path/filepath"
 import "core:strings"
 
@@ -74,8 +75,8 @@ MOST_UNDO :: 200
 
 // ---- undo -------------------------------------------------------------------------------------
 
-gibs_settings_clone :: proc(settings: usecases.Gibs_Settings) -> usecases.Gibs_Settings {
-	context.allocator = ui.ctx.allocator
+gibs_settings_clone :: proc(settings: usecases.Gibs_Settings, allocator: mem.Allocator) -> usecases.Gibs_Settings {
+	context.allocator = allocator
 	out := settings
 	out.inside = strings.clone(settings.inside)
 	out.surface = strings.clone(settings.surface)
@@ -471,12 +472,58 @@ gibs_edit_click :: proc(piece: int, point: [3]f32, found: bool) {
 
 @(private = "file")
 part_choice :: proc() -> int {
+	s := &app.gibs
 	result := gibs_result()
-	if result == nil || app.gibs.part < 0 || app.gibs.part >= len(result.cut.sections) {
+	if result == nil {
 		return -1
 	}
-	at := result.cut.sections[app.gibs.part].choice
-	return at < len(app.gibs.settings.cut.choices) ? at : -1
+	if s.part < 0 {
+		// A piece of a model that is not in parts yet: by where it was clicked.
+		for c, i in s.settings.cut.choices {
+			if s.selected >= 0 && c.at == s.part_at {
+				return i
+			}
+		}
+		return -1
+	}
+	if s.part >= len(result.cut.sections) {
+		return -1
+	}
+	at := result.cut.sections[s.part].choice
+	return at < len(s.settings.cut.choices) ? at : -1
+}
+
+// The part picked breaks in its own way, or as the rest does with none. What
+// is shown knows at once, before the pieces are cut again: a drag changes it
+// many times until then.
+@(private = "file")
+part_choose :: proc(choice: Maybe(domain.Fracture_Choice)) {
+	s := &app.gibs
+	result := gibs_result()
+	index := part_choice()
+	list := make([dynamic]domain.Fracture_Choice, context.temp_allocator)
+	append(&list, ..s.settings.cut.choices)
+	if c, given := choice.?; given {
+		if index >= 0 {
+			list[index] = c
+		} else {
+			append(&list, c)
+			if s.part >= 0 {
+				result.cut.sections[s.part].choice = len(list) - 1
+			}
+		}
+	} else if index >= 0 {
+		ordered_remove(&list, index)
+		for &section in result.cut.sections {
+			switch {
+			case section.choice == index:
+				section.choice = -1
+			case section.choice > index:
+				section.choice -= 1
+			}
+		}
+	}
+	choices_use(list[:])
 }
 
 @(private = "file")
@@ -517,6 +564,20 @@ gibs_edit_built :: proc() {
 	sections := result.cut.sections
 	if s.part >= len(sections) {
 		s.part = -1
+	}
+	if s.part < 0 && s.selected >= 0 && len(sections) > 0 {
+		// The piece picked is of a part now.
+		if index := part_choice(); index >= 0 {
+			for section, k in sections {
+				if section.choice == index {
+					s.part, s.selected = k, -1
+				}
+			}
+		}
+	}
+	if s.stale {
+		// Changed again meanwhile: the next pieces say what the slice left.
+		return
 	}
 	if s.split >= 0 && s.split < len(s.settings.cut.choices) {
 		list := make([dynamic]domain.Fracture_Choice, context.temp_allocator)
@@ -685,26 +746,13 @@ gibs_edit_panel :: proc() {
 		}
 	}
 	if changed {
-		list := make([dynamic]domain.Fracture_Choice, context.temp_allocator)
-		append(&list, ..s.settings.cut.choices)
-		if index >= 0 {
-			list[index] = choice
-		} else {
-			append(&list, choice)
-		}
-		choices_use(list[:])
+		part_choose(choice)
 	}
 	if index >= 0 {
 		if row() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("gibs-part-reset", "Break like the rest", size = SIZE_SMALL) {
-				list := make([dynamic]domain.Fracture_Choice, context.temp_allocator)
-				for c, i in s.settings.cut.choices {
-					if i != index {
-						append(&list, c)
-					}
-				}
-				choices_use(list[:])
+				part_choose(nil)
 			}
 		}
 	}
@@ -801,23 +849,27 @@ choose_inside :: proc(part: bool) {
 gibs_inside_chosen :: proc(path: string) {
 	s := &app.gibs
 	value := strings.clone(path, ui.ctx.allocator)
+	if strings.has_suffix(strings.to_lower(path, context.temp_allocator), ".vmat") {
+		// By the path s&box finds it by.
+		if value = usecases.gibs_material_asset(app.services, path, ui.ctx.allocator); value == "" {
+			s.open_error = strings.clone("Pick a material that lies in a project's Assets folder: s&box finds it only there.", ui.ctx.allocator)
+			return
+		}
+		s.open_error = ""
+	}
 	if !s.inside_part || gibs_result() == nil || !gibs_edit_selected() || s.cut >= 0 {
 		s.settings.inside = value
 		s.stale = true
 		return
 	}
-	list := make([dynamic]domain.Fracture_Choice, context.temp_allocator)
-	append(&list, ..s.settings.cut.choices)
+	choice := domain.Fracture_Choice{at = s.part_at, inside = value}
 	if index := part_choice(); index >= 0 {
-		list[index].inside = value
-	} else {
-		choice := domain.Fracture_Choice{at = s.part_at, inside = value}
-		if s.part >= 0 && s.part_at == {} {
-			choice.at, _ = part_point(gibs_result(), s.part)
-		}
-		append(&list, choice)
+		choice = s.settings.cut.choices[index]
+		choice.inside = value
+	} else if s.part >= 0 && s.part_at == {} {
+		choice.at, _ = part_point(gibs_result(), s.part)
 	}
-	choices_use(list[:])
+	part_choose(choice)
 }
 
 // Where the dialogs start: the picture in use, else one beside the model.
@@ -902,7 +954,7 @@ gibs_limbs_row :: proc(session: ^usecases.Gibs_Session) {
 				}
 			}
 			cuts_use(list[:])
-			s.settings.cut.slices = gibs_settings_clone(s.settings).cut.slices
+			s.settings.cut.slices = gibs_settings_clone(s.settings, ui.ctx.allocator).cut.slices
 			s.part, s.cut, s.selected = -1, -1, -1
 		}
 	}

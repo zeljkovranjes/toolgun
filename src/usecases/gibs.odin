@@ -233,7 +233,8 @@ gibs_build :: proc(session: Gibs_Session, settings: Gibs_Settings, allocator := 
 	start := time.tick_now()
 	o := settings.cut
 	o.surfaces, o.name = session.settings.cut.surfaces, session.settings.cut.name
-	if len(o.slices) > 0 {
+	// Only what bends is a body, solid under its skin.
+	if len(o.slices) > 0 && gibs_has_limbs(session) {
 		o.skin = gibs_skin(session, context.temp_allocator)
 	}
 	result.cut = domain.fracture_build(session.whole, session.source.materials, session.inches, o)
@@ -494,7 +495,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		copy(names, planned.names)
 		unassigned = planned.unassigned
 		if !exists {
-			export, export_error := retarget_export(s, source.path, out, {dry_run = request.dry_run, static_meshes = true, no_clips = !result.character}, engine_path)
+			export, export_error := retarget_export(s, source.path, out, {dry_run = request.dry_run, static_meshes = true, no_clips = !gibs_has_limbs(session)}, engine_path)
 			if export_error != "" {
 				return {}, export_error
 			}
@@ -507,6 +508,10 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 				if !slice.contains(session.notes, n) {
 					append(&notes, n)
 				}
+			}
+			// The model is there and is this tool's, whatever stops the rest.
+			if !request.dry_run {
+				_ = write_bytes(s, gibs_record_path(out, context.temp_allocator), transmute([]byte)gibs_record_text(settings, {source = from}))
 			}
 		}
 	} else {
@@ -581,6 +586,11 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		}
 		label := domain.FRACTURE_INSIDE_NAMES[slot.kind]
 		target := forward(slot.from)
+		if strings.has_suffix(strings.to_lower(target, context.temp_allocator), ".vmat") && filepath.is_abs(slot.from) {
+			if target = asset_path_of(s, slot.from); target == "" {
+				return {}, fmt.aprintf("%s is in no project's Assets folder, where s&box would find it", slot.from)
+			}
+		}
 		if slot.from == "" || gibs_is_picture(slot.from) {
 			look := domain.FRACTURE_LOOKS[slot.kind]
 			color, normal := domain.fracture_inside_images(slot.kind, context.temp_allocator)
@@ -793,6 +803,12 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 			return
 		}
 	}
+	if text != "" && result.character && ours && len(before.pieces) + before.embedded > 0 {
+		// It was a prop the last time, whose pieces go now.
+		if spliced, error = vmdl.clear_break(text, record.collision); error != "" {
+			return
+		}
+	}
 
 	// The prefab: a Prop with this model. A Prop read from a file keeps the
 	// health written there, so it is.
@@ -830,7 +846,11 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		backup = backup_path(s, out, backup_stamp())
 		append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(out)})
 	}
-	if !result.character {
+	if result.character {
+		if !exists || !written.unchanged {
+			append(&files, Output_File{path = out, kind = .Model, note = exists ? "no prop any more" : "the character"})
+		}
+	} else {
 		append(&files, Output_File{path = out, kind = .Model, note = fmt.aprintf("%d pieces, %g health", len(result.bodies), settings.health)})
 	}
 	record_path := gibs_record_path(out)
@@ -991,7 +1011,7 @@ gibs_inside_looks :: proc(s: Services, session: Gibs_Session, settings: Gibs_Set
 			}
 		case:
 			roots := source.roots != nil ? source.roots : content_roots(s, source.path, "")
-			file := resolve(s, roots, slot.from)
+			file := filepath.is_abs(slot.from) ? slot.from : resolve(s, roots, slot.from)
 			if file == "" {
 				break
 			}

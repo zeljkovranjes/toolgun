@@ -466,14 +466,14 @@ fracture_build :: proc(meshes: []Mesh, materials: []Material, scale: f32, option
 				for s, i in solids {
 					one := make([dynamic]int)
 					append(&one, i)
-					append(&sections, Frac_Section{s.name, "", -1, one, -1})
+					append(&sections, Frac_Section{s.name, "", -1, one, -1, styles[i]})
 				}
 			} else {
 				every := make([dynamic]int)
 				for i in 0 ..< len(solids) {
 					append(&every, i)
 				}
-				append(&sections, Frac_Section{"", "", -1, every, -1})
+				append(&sections, Frac_Section{"", "", -1, every, -1, main})
 			}
 			parted := slice.clone_to_dynamic(solids)
 			frac_slice(&source, &parted, &sections, o.slices, o.skin, result.sliced)
@@ -502,8 +502,8 @@ fracture_build :: proc(meshes: []Mesh, materials: []Material, scale: f32, option
 		total = 0
 		for section, k in sections {
 			style := main
-			if by_parts && o.style == .Auto && section.solids[0] < len(styles) {
-				style = styles[section.solids[0]]
+			if by_parts && o.style == .Auto {
+				style = section.style
 			}
 			share := max(1, int(math.round(f64(shared_count) * volumes[k] / max(whole, 1e-300))))
 			if section.choice >= 0 {
@@ -609,7 +609,11 @@ fracture_build :: proc(meshes: []Mesh, materials: []Material, scale: f32, option
 			context.temp_allocator = context.allocator
 			solid := Frac_Solid{chain = s.chains[item], hollow = true, material = p.material}
 			for &t in solid.chain.tris {
-				t.key, t.solid = -1, 0
+				t.solid = 0
+				// A slice's face stays one, with the texture laid out about it.
+				if t.kind != .Slice {
+					t.key = -1
+				}
 				if t.kind == .Cut {
 					t.kind = .Wall
 				}

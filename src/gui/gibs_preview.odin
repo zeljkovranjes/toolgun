@@ -470,7 +470,7 @@ gibs_view :: proc() -> Gibs_View {
 // The piece under the pointer and the place on the model it covers.
 gibs_pick :: proc(at: [2]f32) -> (piece: int, point: [3]f32, found: bool) {
 	view := &preview.view
-	if len(preview.bodies) == 0 || preview.scale <= 0 {
+	if len(preview.bodies) == 0 || preview.scale <= 0 || preview.stale || preview.of != app.gibs.built {
 		return
 	}
 	near := -max(f32)

@@ -169,6 +169,7 @@ Usage:
                           [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
   toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]] [--clear]
+                          [--soft X,Y,Z,NX,NY,NZ,RADIUS[,alone]] [--remove-soft BONE]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun lod MODEL [--to NEW.vmdl] [--levels 0.5,0.25,0.12] [--thresholds T,...]
                           [--max-error PERCENT] [--pixel-error PX] [--no-lods]

@@ -96,7 +96,10 @@ gibs_open_window :: proc() {
 // Takes settings over, their fields with them.
 gibs_use :: proc(settings: usecases.Gibs_Settings) {
 	s := &app.gibs
-	s.settings = gibs_settings_clone(settings)
+	s.settings = gibs_settings_clone(settings, ui.ctx.allocator)
+	if s.cut >= len(s.settings.cut.slices) {
+		s.cut = -1
+	}
 	field_set(&s.surface, settings.surface)
 	field_set(&s.sound, settings.break_sound == "auto" || settings.break_sound == "none" ? "" : settings.break_sound)
 	s.stale = true
@@ -231,7 +234,7 @@ gibs_poll :: proc() {
 			if anew {
 				s.output_for = s.path
 				// Its text is the job's own, which goes with the job.
-				s.start = gibs_settings_clone(session.fresh)
+				s.start = gibs_settings_clone(session.fresh, ui.ctx.allocator)
 				gibs_use(session.settings)
 				gibs_history_start()
 				// A body's few settings first.
@@ -281,12 +284,8 @@ gibs_poll :: proc() {
 // The settings with their text in the job's own memory.
 @(private = "file")
 gibs_job_settings :: proc(job: ^Job) -> usecases.Gibs_Settings {
-	settings := app.gibs.settings
-	settings.inside = job_text(job, settings.inside)
-	settings.surface = job_text(job, settings.surface)
-	settings.break_sound = job_text(job, settings.break_sound)
+	settings := gibs_settings_clone(app.gibs.settings, job_allocator(job))
 	settings.cut.surfaces, settings.cut.name = nil, ""
-	// The cuts and choices are never changed in place, and outlive the job.
 	return settings
 }
 
@@ -393,7 +392,7 @@ gibs_command :: proc() -> string {
 	session := gibs_session()
 	// With settings kept beside the model the command would start from those.
 	kept := session != nil && session.saved
-	return presenters.gibs_command(s.path, gibs_to(), s.settings, kept ? usecases.gibs_defaults() : s.start, kept)
+	return presenters.gibs_command(s.path, gibs_to(), s.settings, s.start, kept)
 }
 
 // ---- the window -------------------------------------------------------------------------------
@@ -839,7 +838,6 @@ int_scrub :: proc(id, caption: string, value: ^int, lo, hi: int) -> bool {
 	return false
 }
 
-@(private = "file")
 switch_row :: proc(id, caption: string, value: ^bool) -> bool {
 	if row() {
 		label(caption, ui.theme.text, SIZE_SMALL)
@@ -1207,6 +1205,7 @@ gibs_pieces :: proc() {
 	result := gibs_result()
 	list := clay.ID("gibs-list")
 	if _, changed := list_keys(list, &s.selected, len(result.bodies)); changed {
+		s.part, s.cut = -1, -1
 		windows[.Gibs].again = true
 	}
 	if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {

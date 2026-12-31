@@ -224,6 +224,36 @@ a_body_is_cut_as_a_solid_and_its_hair_comes_along :: proc(t: ^testing.T) {
 }
 
 @(test)
+sliced_pieces_break_again :: proc(t: ^testing.T) {
+	o := domain.FRACTURE_DEFAULTS
+	o.style, o.rough, o.second_count, o.second_share = .Stone, 0, 4, 0.01
+	o.slices = {{name = "arm", at = {0.5, 0.5, 2.5}, normal = {0, 0, 1}, along = {1, 0, 0}, reach = {1, 1}}}
+	r := domain.fracture_build({blocks(FORK)}, {{name = "skin"}}, 1, o, context.temp_allocator)
+	testing.expect_value(t, r.error, "")
+	again := 0
+	for p in r.pieces {
+		again += len(p.pieces) > 0 ? 1 : 0
+	}
+	testing.expect(t, again > 0, "a large piece breaks again")
+	volumes_add_up(t, r)
+}
+
+@(test)
+cuts_and_choices_read_back :: proc(t: ^testing.T) {
+	s := usecases.gibs_defaults()
+	s.cut.slices = {{name = "arm_l", bone = "a;b|c", at = {1, 2, 3}, normal = {0, 0, 1}, along = {1, 0, 0}, reach = {4, 5}}}
+	s.cut.choices = {{at = {1, 2, 3}, style = .Wood, count = 4, inside = "C:\\art;v2\\100%|cut.png", surface = "flesh"}}
+	back := usecases.gibs_defaults()
+	for key in ([?]string{"slices", "choices"}) {
+		testing.expect_value(t, usecases.gibs_set(&back, key, usecases.gibs_get(s, key), context.temp_allocator), "")
+	}
+	if testing.expect_value(t, len(back.cut.slices), 1) && testing.expect_value(t, len(back.cut.choices), 1) {
+		testing.expect_value(t, back.cut.slices[0], s.cut.slices[0])
+		testing.expect_value(t, back.cut.choices[0], s.cut.choices[0])
+	}
+}
+
+@(test)
 what_lies_before_a_cut_stays_on_the_body :: proc(t: ^testing.T) {
 	// A leg of three shells on a trunk, as a crab has them: the cut goes
 	// through the second.
@@ -376,4 +406,21 @@ a_character_is_written_in_its_parts :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(read_text(out), "BreakPiece"), "a character is not a prop as well")
 	testing.expect(t, strings.contains(read_text(join(folder, "Code", "Toolgun", "ToolgunGibs.cs")), "class ToolgunGibs"))
 	testing.expect(t, strings.contains(read_text(join(folder, "Assets", "models", "person_gibs.prefab")), "ToolgunGibs"))
+
+	// As a prop it breaks by itself, and as a character again nothing of that
+	// is left in it.
+	settings.made_for = .Prop
+	result = usecases.gibs_build(session, settings)
+	_, problem = usecases.gibs_write(s, session, settings, result, {to = out, no_backup = true}, "")
+	testing.expect_value(t, problem, "")
+	testing.expect(t, strings.contains(read_text(out), "BreakPiece") && strings.contains(read_text(out), "prop_data"))
+	settings.made_for = .Character
+	result = usecases.gibs_build(session, settings)
+	_, problem = usecases.gibs_write(s, session, settings, result, {to = out, no_backup = true}, "")
+	testing.expect_value(t, problem, "")
+	text := read_text(out)
+	testing.expect(t, !strings.contains(text, "BreakPiece") && !strings.contains(text, "prop_data") && !strings.contains(text, "_gib_01"), "the prop's pieces are still listed")
+	for file in ([?]string{"person_gibs.vmdl", "person_gibs.dmx"}) {
+		testing.expect(t, read_text(join(folder, "Assets", "models", "gibs", file)) != "")
+	}
 }

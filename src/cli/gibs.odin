@@ -84,7 +84,7 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 	}
 	if reset {
-		settings = usecases.gibs_defaults()
+		settings = session.fresh
 		saved = false
 	}
 	if p, has := preset.?; has {

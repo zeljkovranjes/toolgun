@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace Sandbox;
 
@@ -65,11 +66,11 @@ public sealed class ToolgunGibHull
 
 /// <summary>
 /// Makes a character come apart: a limb when it is shot off, all of it when it dies. Works by itself with anything
-/// that sends s&amp;box's damage events, such as the players and NPCs of Sandbox. For your own character, give it
-/// Health here, or call BreakApart and TakeOff.
+/// that sends s&amp;box's damage events, such as the players and NPCs of Sandbox. A character without health of its
+/// own takes a Gibs Health beside this. Your own code can also call Hit, TakeOff, BreakApart and Restore.
 /// </summary>
 [Title( "Gibs" ), Category( "Toolgun" ), Icon( "scatter_plot" )]
-public sealed class ToolgunGibs : Component, Component.IDamageable, Component.IDamageable.IEvents
+public sealed class ToolgunGibs : Component, Component.IDamageable.IEvents
 {
 	public enum BreakRule
 	{
@@ -106,24 +107,18 @@ public sealed class ToolgunGibs : Component, Component.IDamageable, Component.ID
 	/// <summary>Made where a part comes off, such as a burst of blood or sparks.</summary>
 	[Property, Group( "Pieces" )] public GameObject Effect { get; set; }
 
-	/// <summary>
-	/// Damage this character can take, for one that has no health of its own. 0 when something else has it.
-	/// </summary>
-	[Property, Group( "Own health" ), Sync( SyncFlags.FromHost )] public float Health { get; set; }
-
 	/// <summary>Which parts are gone, a bit each.</summary>
 	[Sync( SyncFlags.FromHost ), Change( nameof( OnGoneChanged ) )] public ulong Gone { get; private set; }
 
+	/// <summary>It has come apart. Someone who joins later sees it gone, without the pieces.</summary>
+	[Sync( SyncFlags.FromHost ), Change( nameof( OnGoneChanged ) )] public bool Broken { get; private set; }
+
 	private readonly Dictionary<int, float> _hurt = new();
 	private SkinnedModelRenderer _parted;
+	// The pieces were made here: the break may come before or after Broken does.
 	private bool _broken;
-	private bool _tracksHealth;
 
-	protected override void OnStart()
-	{
-		_tracksHealth = Health > 0;
-		Show();
-	}
+	protected override void OnStart() => Show();
 
 	protected override void OnDestroy()
 	{
@@ -143,8 +138,33 @@ public sealed class ToolgunGibs : Component, Component.IDamageable, Component.ID
 	/// </summary>
 	public void BreakApart( Vector3 from, Vector3 push = default )
 	{
-		if ( _broken || !Ready ) return;
+		if ( _broken || Broken || !Ready ) return;
 		BroadcastBreak( from, push );
+		Broken = true;
+	}
+
+	/// <summary>
+	/// Puts the character back together, for one that is used again. Call it on the host.
+	/// </summary>
+	public void Restore()
+	{
+		_hurt.Clear();
+		Gone = 0;
+		Broken = false;
+		BroadcastRestore();
+	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	private void BroadcastRestore()
+	{
+		_broken = false;
+		if ( _parted.IsValid() )
+			_parted.GameObject.Destroy();
+		_parted = null;
+		if ( !FindBody().IsValid() ) return;
+		Body.RenderOptions.Game = true;
+		foreach ( var worn in Worn( Body ) )
+			worn.RenderOptions.Game = true;
 	}
 
 	/// <summary>
@@ -152,7 +172,7 @@ public sealed class ToolgunGibs : Component, Component.IDamageable, Component.ID
 	/// </summary>
 	public bool TakeOff( string part, Vector3 push = default )
 	{
-		if ( _broken || !Ready ) return false;
+		if ( _broken || Broken || !Ready ) return false;
 		var index = Gibs.Parts.FindIndex( p => string.Equals( p.Name, part, StringComparison.OrdinalIgnoreCase ) );
 		if ( index < 0 || Gibs.Parts[index].On < 0 || IsGone( index ) ) return false;
 		TakeOff( index, push );
@@ -196,6 +216,11 @@ public sealed class ToolgunGibs : Component, Component.IDamageable, Component.ID
 		for ( var i = 0; i < Gibs.Parts.Count; i++ )
 			if ( !IsGone( i ) ) left |= 1UL << i;
 		Spawn( left, push, from, true );
+		HideBody();
+	}
+
+	private void HideBody()
+	{
 		if ( _parted.IsValid() )
 			_parted.GameObject.Destroy();
 		Body.RenderOptions.Game = false;
@@ -210,18 +235,26 @@ public sealed class ToolgunGibs : Component, Component.IDamageable, Component.ID
 	/// </summary>
 	private void Show()
 	{
-		if ( Gone == 0 || _broken || !Ready ) return;
+		if ( _broken || !Ready ) return;
+		if ( Broken )
+		{
+			HideBody();
+			return;
+		}
+		if ( Gone == 0 ) return;
 		_parted = Parted( Body, _parted );
 		Hide( _parted, Gone );
 	}
 
-	private SkinnedModelRenderer Parted( SkinnedModelRenderer body, SkinnedModelRenderer parted )
+	private SkinnedModelRenderer Parted( SkinnedModelRenderer body, SkinnedModelRenderer parted ) => Parted( Gibs, body, parted );
+
+	private static SkinnedModelRenderer Parted( ToolgunGibSet gibs, SkinnedModelRenderer body, SkinnedModelRenderer parted )
 	{
 		if ( parted.IsValid() ) return parted;
 		var holder = new GameObject( body.GameObject, true, "Gibs body" );
 		holder.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 		parted = holder.AddComponent<SkinnedModelRenderer>( false );
-		parted.Model = Gibs.Model;
+		parted.Model = gibs.Model;
 		parted.MaterialGroup = body.MaterialGroup;
 		parted.Tint = body.Tint;
 		parted.BoneMergeTarget = body;
@@ -230,10 +263,12 @@ public sealed class ToolgunGibs : Component, Component.IDamageable, Component.ID
 		return parted;
 	}
 
-	private void Hide( SkinnedModelRenderer parted, ulong gone )
+	private void Hide( SkinnedModelRenderer parted, ulong gone ) => Hide( Gibs, parted, gone );
+
+	private static void Hide( ToolgunGibSet gibs, SkinnedModelRenderer parted, ulong gone )
 	{
-		for ( var i = 0; i < Gibs.Parts.Count; i++ )
-			foreach ( var piece in Gibs.Parts[i].Pieces )
+		for ( var i = 0; i < gibs.Parts.Count; i++ )
+			foreach ( var piece in gibs.Parts[i].Pieces )
 				parted.SetBodyGroup( piece.Group, (gone & (1UL << i)) != 0 ? 1 : 0 );
 	}
 
@@ -344,10 +379,12 @@ public sealed class ToolgunGibs : Component, Component.IDamageable, Component.ID
 		return way * Throw;
 	}
 
-	/// <summary>Counts a hit against the limb it was on.</summary>
-	private void HitLimb( DamageInfo damage )
+	/// <summary>
+	/// Counts a hit against the limb it was on, which comes off when it had enough. Call it on the host.
+	/// </summary>
+	public void Hit( DamageInfo damage )
 	{
-		if ( !LimbsComeOff || _broken || !Ready ) return;
+		if ( !LimbsComeOff || _broken || Broken || !Ready ) return;
 		var part = PartOf( damage );
 		// The part shot, or the one it is on that can come off.
 		while ( part >= 0 && Gibs.Parts[part].ComesOff != ToolgunGibTime.Shot ) part = Gibs.Parts[part].On;
@@ -388,36 +425,107 @@ public sealed class ToolgunGibs : Component, Component.IDamageable, Component.ID
 		_ => false,
 	};
 
-	void IDamageable.OnDamage( in DamageInfo damage )
+	/// <summary>
+	/// Breaks it apart by the hit that killed it. Call it on the host.
+	/// </summary>
+	public void BreakFrom( in DamageInfo damage )
 	{
-		if ( !_tracksHealth || !Networking.IsHost || _broken || Health <= 0 ) return;
-		HitLimb( damage );
-		Health -= damage.Damage;
-		if ( Health > 0 ) return;
-		Health = 0;
-		if ( Break != BreakRule.Never )
-			BreakApart( damage.Position == Vector3.Zero ? WorldPosition : damage.Position, PushOf( damage ) * 0.5f );
+		if ( !Ready ) return;
+		BreakApart( damage.Position == Vector3.Zero ? Body.WorldPosition : damage.Position, PushOf( damage ) * 0.5f );
 	}
 
 	void IDamageable.IEvents.OnDamaged( IDamageable.DamageEvent e )
 	{
 		if ( Networking.IsHost && IsMe( e.Victim ) )
-			HitLimb( e.DamageInfo );
+			Hit( e.DamageInfo );
 	}
 
 	void IDamageable.IEvents.OnDying( IDamageable.DyingEvent e )
 	{
 		if ( !Networking.IsHost || !IsMe( e.Victim ) || e.Cancelled || !Ready || !BreaksFrom( e.DamageInfo ) ) return;
 		e.CreateRagdoll = false;
-		var damage = e.DamageInfo;
-		BreakApart( damage.Position == Vector3.Zero ? Body.WorldPosition : damage.Position, PushOf( damage ) * 0.5f );
+		BreakFrom( e.DamageInfo );
 	}
 
 	void IDamageable.IEvents.OnDied( IDamageable.DeathEvent e )
 	{
 		// The ragdoll goes without what was shot off.
-		if ( Gone == 0 || _broken || !IsMe( e.Victim ) || !e.Ragdoll.IsValid() || !Ready ) return;
-		if ( e.Ragdoll.GetComponentInChildren<SkinnedModelRenderer>() is { } ragdoll )
-			Hide( Parted( ragdoll, null ), Gone );
+		if ( Gone == 0 || _broken || !IsMe( e.Victim ) || !Ready ) return;
+		if ( e.Ragdoll.IsValid() )
+		{
+			if ( e.Ragdoll.GetComponentInChildren<SkinnedModelRenderer>() is { } ragdoll )
+				Hide( Parted( ragdoll, null ), Gone );
+			return;
+		}
+		// A player's body is made on each machine by itself, a moment later.
+		if ( Networking.IsHost )
+			BroadcastCorpse( Body.WorldPosition, Gone );
+	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	private void BroadcastCorpse( Vector3 at, ulong gone )
+	{
+		if ( Ready ) _ = HideOnCorpse( Scene, Gibs, Body.Model, at, gone );
+	}
+
+	/// <summary>
+	/// Finds the ragdoll that was made where the character died and takes the lost parts off it too. The character
+	/// may be gone by then, so nothing here is its own.
+	/// </summary>
+	private async Task HideOnCorpse( Scene scene, ToolgunGibSet gibs, Model model, Vector3 at, ulong gone )
+	{
+		for ( var tries = 0; tries < 20 && scene.IsValid(); tries++ )
+		{
+			var corpse = scene.GetAllComponents<ModelPhysics>()
+				.Where( p => !p.Tags.Has( "gibs_corpse" ) && p.WorldPosition.Distance( at ) < 100 && !IsMe( p.GameObject ) )
+				.Select( p => p.Renderer.IsValid() ? p.Renderer : p.GetComponentInChildren<SkinnedModelRenderer>() )
+				.FirstOrDefault( r => r.IsValid() && r.Model == model );
+			if ( corpse.IsValid() )
+			{
+				corpse.Tags.Add( "gibs_corpse" );
+				Hide( gibs, Parted( gibs, corpse, null ), gone );
+				return;
+			}
+			await GameTask.DelaySeconds( 0.05f );
+		}
+	}
+}
+
+/// <summary>
+/// Health for a character that has none of its own: it takes damage, loses limbs and comes apart when its health
+/// runs out, however hard the last hit was. Leave it out when something else keeps the character's health.
+/// </summary>
+[Title( "Gibs Health" ), Category( "Toolgun" ), Icon( "favorite" )]
+public sealed class ToolgunGibsHealth : Component, Component.IDamageable
+{
+	[Property, Sync( SyncFlags.FromHost )] public float Health { get; set; } = 100;
+
+	private ToolgunGibs Gibs => GetComponent<ToolgunGibs>() ?? GetComponentInParent<ToolgunGibs>() ?? GetComponentInChildren<ToolgunGibs>();
+
+	protected override void OnStart()
+	{
+		// Something for a shot to hit, when the character has nothing yet.
+		var body = Gibs?.Body ?? GetComponentInChildren<SkinnedModelRenderer>();
+		if ( !body.IsValid() || body.Model is null || GetComponentInChildren<ModelHitboxes>( true ).IsValid() || GetComponentInChildren<Collider>( true ).IsValid() ) return;
+		if ( body.Model.HitboxSet.All.Any() )
+		{
+			var hitboxes = body.GameObject.AddComponent<ModelHitboxes>( false );
+			hitboxes.Renderer = body;
+			hitboxes.Enabled = true;
+			return;
+		}
+		var bounds = body.Model.Bounds;
+		var box = body.GameObject.AddComponent<BoxCollider>( false );
+		(box.Center, box.Scale) = (bounds.Center, bounds.Size);
+		box.Enabled = true;
+	}
+
+	void IDamageable.OnDamage( in DamageInfo damage )
+	{
+		if ( !Networking.IsHost || Health <= 0 || Gibs is not { } gibs ) return;
+		gibs.Hit( damage );
+		Health = MathF.Max( Health - damage.Damage, 0 );
+		if ( Health <= 0 && gibs.Break != ToolgunGibs.BreakRule.Never )
+			gibs.BreakFrom( damage );
 	}
 }

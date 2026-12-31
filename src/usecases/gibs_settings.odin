@@ -334,8 +334,8 @@ gibs_set :: proc(s: ^Gibs_Settings, key, text: string, allocator := context.allo
 			cut: domain.Fracture_Slice
 			ok := len(fields) == 5 || len(fields) == 6
 			if ok {
-				cut.name = strings.clone(strings.trim_space(fields[0]), allocator)
-				cut.bone = len(fields) == 6 ? strings.clone(strings.trim_space(fields[5]), allocator) : ""
+				cut.name = unescaped(fields[0], allocator)
+				cut.bone = len(fields) == 6 ? unescaped(fields[5], allocator) : ""
 				a, b, c, d: bool
 				cut.at, a = gibs_point(fields[1])
 				cut.normal, b = gibs_point(fields[2])
@@ -366,8 +366,8 @@ gibs_set :: proc(s: ^Gibs_Settings, key, text: string, allocator := context.allo
 				count, whole := strconv.parse_int(strings.trim_space(fields[2]), 10)
 				ok &&= whole && count >= 0 && count <= domain.FRACTURE_MOST_PIECES
 				c.count = count
-				c.inside = strings.clone(strings.trim_space(fields[3]), allocator)
-				c.surface = strings.clone(strings.trim_space(fields[4]), allocator)
+				c.inside = unescaped(fields[3], allocator)
+				c.surface = unescaped(fields[4], allocator)
 				if c.inside != "" && !gibs_inside_reads(c.inside) {
 					return "a part's inside is auto, outside, flesh, machine, clean or another kind, a material (.vmat) or a picture"
 				}
@@ -509,13 +509,13 @@ gibs_get :: proc(settings: Gibs_Settings, key: string, allocator := context.temp
 	case "slices":
 		b := strings.builder_make(allocator)
 		for c, i in s.cut.slices {
-			fmt.sbprintf(&b, "%s%s|%s|%s|%s|%g,%g|%s", i > 0 ? ";" : "", c.name, point(c.at), point(c.normal), point(c.along), c.reach.x, c.reach.y, c.bone)
+			fmt.sbprintf(&b, "%s%s|%s|%s|%s|%g,%g|%s", i > 0 ? ";" : "", escaped(c.name), point(c.at), point(c.normal), point(c.along), c.reach.x, c.reach.y, escaped(c.bone))
 		}
 		return len(s.cut.slices) > 0 ? strings.to_string(b) : "none"
 	case "choices":
 		b := strings.builder_make(allocator)
 		for c, i in s.cut.choices {
-			fmt.sbprintf(&b, "%s%s|%s|%d|%s|%s", i > 0 ? ";" : "", point(c.at), domain.FRACTURE_STYLE_NAMES[c.style], c.count, c.inside, c.surface)
+			fmt.sbprintf(&b, "%s%s|%s|%d|%s|%s", i > 0 ? ";" : "", point(c.at), domain.FRACTURE_STYLE_NAMES[c.style], c.count, escaped(c.inside), escaped(c.surface))
 		}
 		return len(s.cut.choices) > 0 ? strings.to_string(b) : "none"
 	case "wall":
@@ -530,4 +530,31 @@ gibs_get :: proc(settings: Gibs_Settings, key: string, allocator := context.temp
 		return s.break_sound
 	}
 	return ""
+}
+
+// A material picked from the disk by the path s&box knows it by, "" for one in
+// no project's Assets folder.
+gibs_material_asset :: proc(s: Services, path: string, allocator := context.allocator) -> string {
+	context.allocator = allocator
+	return asset_path_of(s, path)
+}
+
+// The signs that part the entries of a list and their fields, in a name or a
+// path within one.
+@(private = "file")
+escaped :: proc(text: string) -> string {
+	out := text
+	for pair in ([3][2]string{{"%", "%25"}, {"|", "%7C"}, {";", "%3B"}}) {
+		out, _ = strings.replace_all(out, pair[0], pair[1], context.temp_allocator)
+	}
+	return out
+}
+
+@(private = "file")
+unescaped :: proc(text: string, allocator := context.allocator) -> string {
+	out := strings.trim_space(text)
+	for pair in ([3][2]string{{"%3B", ";"}, {"%7C", "|"}, {"%25", "%"}}) {
+		out, _ = strings.replace_all(out, pair[0], pair[1], context.temp_allocator)
+	}
+	return strings.clone(out, allocator)
 }

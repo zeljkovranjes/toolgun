@@ -257,6 +257,9 @@ Sway_Hint :: struct {
 
 @(private)
 sway_hint :: proc(name: string, kind: Role_Kind, on_wing: bool) -> (hint: Sway_Hint) {
+	if soft_is(name) {
+		return {preset = .Bounce}
+	}
 	storage: [16]string
 	words := sway_words(name, storage[:])
 	if sway_helper(words) {

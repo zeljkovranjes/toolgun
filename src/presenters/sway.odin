@@ -386,3 +386,42 @@ sway_json :: proc(session: usecases.Sway_Session, chains: []domain.Sway_Chain, w
 	jsondoc.set(&root, "notes", notes)
 	return jsondoc.to_string(root, allocator)
 }
+
+// Soft bones as the flags that ask for them: --soft X,Y,Z,NX,NY,NZ,RADIUS for
+// each spot, with ,alone for one side only, and --remove-soft for each taken out.
+soft_command :: proc(r: usecases.Soft_Request, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	for s in r.spots {
+		fmt.sbprintf(&b, " --soft %.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f%s", s.at.x, s.at.y, s.at.z, s.normal.x, s.normal.y, s.normal.z, s.radius, s.alone ? ",alone" : "")
+	}
+	for name in r.out {
+		fmt.sbprintf(&b, " --remove-soft %s", shell_word(name))
+	}
+	return strings.to_string(b)
+}
+
+// A --soft's text.
+parse_soft_spot :: proc(text: string) -> (spot: domain.Soft_Spot, error: string) {
+	usage :: "write X,Y,Z,NX,NY,NZ,RADIUS[,alone]: a place on the surface, the way out of the body there and how far it reaches, in the model's units"
+	words := strings.split(text, ",", context.temp_allocator)
+	if len(words) == 8 && strings.trim_space(words[7]) == "alone" {
+		spot.alone = true
+		words = words[:7]
+	}
+	if len(words) != 7 {
+		return {}, fmt.tprintf("--soft %s: %s", text, usage)
+	}
+	v: [7]f32
+	for w, i in words {
+		n, ok := strconv.parse_f32(strings.trim_space(w))
+		if !ok || !(abs(n) < 1e6) {
+			return {}, fmt.tprintf("--soft %s: %s", text, usage)
+		}
+		v[i] = n
+	}
+	spot.at, spot.normal, spot.radius = {v[0], v[1], v[2]}, {v[3], v[4], v[5]}, v[6]
+	if spot.normal == {} || !(spot.radius > 0) {
+		return {}, fmt.tprintf("--soft %s: %s", text, usage)
+	}
+	return spot, ""
+}
