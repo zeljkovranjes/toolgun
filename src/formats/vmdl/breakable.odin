@@ -283,6 +283,110 @@ write_piece_model :: proc(m: Piece_Model, allocator := context.allocator) -> str
 	return strings.to_string(w.b)
 }
 
+// A character in its parts: every mesh a body group of its own, shown at
+// first, off as its second choice.
+Parted_Model :: struct {
+	mesh_file:   string,
+	// The mesh nodes of the file, a piece each.
+	meshes:      []string,
+	rotation:    [3]f32,
+	translation: [3]f32,
+	scale:       f32,
+	materials:   kv3.Value,
+	remaps:      []Material_Remap,
+}
+
+// The body group that shows and hides one of its meshes.
+parted_group :: proc(mesh: string, allocator := context.temp_allocator) -> string {
+	return strings.concatenate({mesh, "_group"}, allocator)
+}
+
+write_parted_model :: proc(m: Parted_Model, allocator := context.allocator) -> string {
+	w := Writer {
+		b       = strings.builder_make(0, 8192, allocator),
+		newline = "\n",
+	}
+	strings.write_string(&w.b, MODELDOC_HEADER)
+	strings.write_string(&w.b, w.newline)
+	open_object(&w, "")
+	open_object(&w, "rootNode")
+	str_member(&w, "_class", "RootNode")
+	open_array(&w, "children")
+	open_object(&w, "")
+	str_member(&w, "_class", "RenderMeshList")
+	open_array(&w, "children")
+	for name in m.meshes {
+		open_object(&w, "")
+		str_member(&w, "_class", "RenderMeshFile")
+		str_member(&w, "name", name)
+		str_member(&w, "filename", m.mesh_file)
+		vector_member(&w, "import_translation", m.translation)
+		vector_member(&w, "import_rotation", m.rotation)
+		number(&w, "import_scale", m.scale)
+		str_member(&w, "align_origin_x_type", "None")
+		str_member(&w, "align_origin_y_type", "None")
+		str_member(&w, "align_origin_z_type", "None")
+		str_member(&w, "parent_bone", "")
+		open_object(&w, "import_filter")
+		boolean(&w, "exclude_by_default", true)
+		key_line(&w, "exception_list")
+		strings.write_string(&w.b, "[ ")
+		quoted_value(&w, name)
+		strings.write_string(&w.b, " ]")
+		strings.write_string(&w.b, w.newline)
+		close_object(&w, false)
+		close_object(&w, true)
+	}
+	close_array(&w)
+	close_object(&w, true)
+	material_groups(&w, m.materials, m.remaps)
+	// No two nodes share a name: ModelDoc renames one that does, and the group
+	// is then not found by it.
+	open_object(&w, "")
+	str_member(&w, "_class", "BodyGroupList")
+	open_array(&w, "children")
+	for name in m.meshes {
+		open_object(&w, "")
+		str_member(&w, "_class", "BodyGroup")
+		str_member(&w, "name", parted_group(name))
+		open_array(&w, "children")
+		for shown in ([2]bool{true, false}) {
+			open_object(&w, "")
+			str_member(&w, "_class", "BodyGroupChoice")
+			str_member(&w, "name", strings.concatenate({name, shown ? "_shown" : "_hidden"}, context.temp_allocator))
+			key_line(&w, "meshes")
+			strings.write_string(&w.b, "[ ")
+			if shown {
+				quoted_value(&w, name)
+			}
+			strings.write_string(&w.b, " ]")
+			strings.write_string(&w.b, w.newline)
+			close_object(&w, true)
+		}
+		close_array(&w)
+		boolean(&w, "hidden_in_tools", false)
+		close_object(&w, true)
+	}
+	close_array(&w)
+	close_object(&w, true)
+	// Every bone stays, also one with no skin of its own: the character moves
+	// them all.
+	open_object(&w, "")
+	str_member(&w, "_class", "BoneMarkupList")
+	open_array(&w, "children")
+	close_array(&w)
+	str_member(&w, "bone_cull_type", "None")
+	close_object(&w, true)
+	close_array(&w)
+	str_member(&w, "model_archetype", "")
+	str_member(&w, "primary_associated_entity", "")
+	str_member(&w, "anim_graph_name", "")
+	str_member(&w, "base_model_name", "")
+	close_object(&w, false)
+	close_object(&w, false)
+	return strings.to_string(w.b)
+}
+
 // The MaterialGroupList of a model's own text, nil without one.
 material_group_list :: proc(text: string, allocator := context.allocator) -> kv3.Value {
 	root, parse_error := kv3.parse(text, allocator)
@@ -434,4 +538,56 @@ end_node :: proc(w: ^Writer, last_comma: bool) {
 	w.depth -= 1
 	start_line(w)
 	strings.write_byte(&w.b, '}')
+}
+
+// text without its BreakPieceList and its prop_data, and without its collision
+// when that is asked for: a model that was a prop and is one no more.
+clear_break :: proc(text: string, shapes: bool, allocator := context.allocator) -> (result: string, error: string) {
+	context.allocator = allocator
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return "", parse_error
+	}
+	node := kv3.get(root, "rootNode")
+	_, member, has_children := member_of(node, "children")
+	if !has_children {
+		return strings.clone(text), ""
+	}
+	list := kv3.get_array(node, "children")
+	start, _, span_ok := kv3.member_span(text, member)
+	items, _, items_ok := kv3.item_spans(text, start, context.temp_allocator)
+	if !span_ok || !items_ok || len(items) != len(list) {
+		return "", "VMDL: its root's children cannot be located"
+	}
+	edits := make([dynamic]Edit, context.temp_allocator)
+	for item, i in list {
+		if is_disabled(item) {
+			continue
+		}
+		switch kv3.get_string(item, "_class") {
+		case "BreakPieceList":
+			append(&edits, removal(text, items[i]))
+		case PHYSICS_LIST_CLASS[.Shapes]:
+			if shapes {
+				append(&edits, removal(text, items[i]))
+			}
+		case "GameDataList":
+			_, inner_member, has_inner := member_of(item, "children")
+			if !has_inner {
+				continue
+			}
+			nodes := kv3.get_array(item, "children")
+			inner_start, _, inner_ok := kv3.member_span(text, inner_member)
+			inner, _, inner_items_ok := kv3.item_spans(text, inner_start, context.temp_allocator)
+			if !inner_ok || !inner_items_ok || len(inner) != len(nodes) {
+				return "", "VMDL: its GameDataList cannot be located"
+			}
+			for n, k in nodes {
+				if is_prop_data(n) {
+					append(&edits, removal(text, inner[k]))
+				}
+			}
+		}
+	}
+	return len(edits) > 0 ? apply(text, edits[:]) : strings.clone(text), ""
 }

@@ -46,7 +46,7 @@ Custom_Draw :: union {
 	Ragdoll_Draw,
 	Sway_Draw,
 	Lod_Draw,
-	Breakable_Draw,
+	Gibs_Draw,
 	Material_Draw,
 	Browser_Draw,
 	Model_Thumb_Draw,
@@ -149,8 +149,8 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					sway_draw(box)
 				case Lod_Draw:
 					lod_draw(box)
-				case Breakable_Draw:
-					breakable_draw(box)
+				case Gibs_Draw:
+					gibs_draw(box)
 				case Material_Draw:
 					material_draw(box, d)
 				case Browser_Draw:

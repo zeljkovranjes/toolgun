@@ -100,6 +100,8 @@ Export_Options :: struct {
 	graph_preset: string,
 	graph_slots, attachments, bodygroups, material_groups, material_overrides: []string,
 	sway, fit_collision: bool,
+	// Soft bones put into the skin as it is written.
+	soft: Soft_Request,
 }
 
 // Makes vmdl_path, a model that must not exist yet, from source_path's
@@ -121,6 +123,9 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	source, open_error := retarget_open(s, source_path, allocator, engine_path, static_meshes = options.static_meshes)
 	if open_error != "" {
 		return {}, open_error
+	}
+	if soft_asked(options.soft) {
+		source = soft_session({source = source}, options.soft).source
 	}
 	if source.kind == .VMDL {
 		return {}, fmt.aprintf("%s is an s&box model already: add its clips to another with retarget append", filepath.base(source.path))

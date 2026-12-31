@@ -20,7 +20,7 @@ import clay "../vendor/clay"
 
 // Where a list is.
 Model_List_Id :: enum u8 {
-	Breakable,
+	Gibs,
 	Lod,
 	Ragdoll,
 	Sway,
@@ -62,10 +62,10 @@ CONVERTER_LIST_READS := [?]string{".fbx", ".gltf", ".glb"}
 SHADER_LIST_READS := [?]string{".shader", ".shdrgrph"}
 
 MODEL_LISTS := [Model_List_Id]Model_List_Info {
-	.Breakable = {
-		window = .Breakable, title = "Props", drop = "Or drop a VMDL, FBX, glTF, GLB, OBJ or DMX here.", open = "Open model…", dialog = .Breakable_Model,
-		kinds = {.Prop, .Weapon, .Other_Rig}, first = {.Prop}, shows = {.Breakable, .Collision}, missing = {.Breakable},
-		of = breakable_list_jobs, changes = breakable_list_changes,
+	.Gibs = {
+		window = .Gibs, title = "Props", drop = "Or drop a VMDL, FBX, glTF, GLB, OBJ or DMX here.", open = "Open model…", dialog = .Gibs_Model,
+		kinds = {.Prop, .Weapon, .Character, .Other_Rig}, first = {.Prop}, shows = {.Breakable, .Collision}, missing = {.Breakable},
+		of = gibs_list_jobs, changes = gibs_list_changes,
 	},
 	.Lod = {
 		window = .Lod, title = "Models", drop = "Or drop a VMDL, FBX, glTF, GLB, OBJ or DMX here.", open = "Open model…", dialog = .Lod_Model,
@@ -968,7 +968,7 @@ MODEL_MARK_NAMES := [domain.Model_Mark][2]string {
 // Two lists can be in one window.
 @(private = "file")
 MODEL_SEARCH := #partial [Model_List_Id]string {
-	.Breakable       = "breakable-models",
+	.Gibs       = "gibs-models",
 	.Lod             = "lod-models",
 	.Ragdoll         = "ragdoll-models",
 	.Sway            = "sway-models",

@@ -150,7 +150,7 @@ break_material :: proc(name: string) -> []domain.Material {
 // Closed models in every style, with rough insides: the pieces are closed,
 // add up to the model, keep all of its outside, and none is too small.
 @(test)
-breakable_pieces_add_up_to_the_model :: proc(t: ^testing.T) {
+gibs_pieces_add_up_to_the_model :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
@@ -215,7 +215,7 @@ break_same :: proc(a, b: domain.Fracture_Result) -> bool {
 // A seed gives the same pieces every time, on one thread or eight; another
 // seed gives others.
 @(test)
-breakable_seed_decides_the_pieces :: proc(t: ^testing.T) {
+gibs_seed_decides_the_pieces :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
@@ -236,7 +236,7 @@ breakable_seed_decides_the_pieces :: proc(t: ^testing.T) {
 
 // A cube has no longest side to split along.
 @(test)
-breakable_cuts_a_cube :: proc(t: ^testing.T) {
+gibs_cuts_a_cube :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
@@ -249,7 +249,7 @@ breakable_cuts_a_cube :: proc(t: ^testing.T) {
 // Meshes that are no closed solid as they come: each still gives closed
 // pieces that hold what the thing they stand for does.
 @(test)
-breakable_mends_open_thin_and_inverted_parts :: proc(t: ^testing.T) {
+gibs_mends_open_thin_and_inverted_parts :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
@@ -333,7 +333,7 @@ breakable_mends_open_thin_and_inverted_parts :: proc(t: ^testing.T) {
 // Glass breaks smaller where it is hit, and a second break holds what the
 // piece did.
 @(test)
-breakable_follows_the_impact_and_breaks_twice :: proc(t: ^testing.T) {
+gibs_follows_the_impact_and_breaks_twice :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
@@ -376,7 +376,7 @@ breakable_follows_the_impact_and_breaks_twice :: proc(t: ^testing.T) {
 // The style and the surface come from the names, by whole words where they
 // are short.
 @(test)
-breakable_reads_what_a_model_is_made_of :: proc(t: ^testing.T) {
+gibs_reads_what_a_model_is_made_of :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	box := break_box({0, 0, 0}, {30, 20, 25})
 	for c in ([?]struct {
@@ -436,7 +436,7 @@ break_files :: proc(folder: string) -> []string {
 // masses and every piece are there; the second time with fewer pieces leaves
 // none of the first's behind; the same again changes nothing.
 @(test)
-breakable_model_is_written_and_replaced :: proc(t: ^testing.T) {
+gibs_model_is_written_and_replaced :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
@@ -450,19 +450,19 @@ breakable_model_is_written_and_replaced :: proc(t: ^testing.T) {
 	out := join(models, "crate.vmdl")
 	s := adapters.os_services()
 
-	session, open_error := usecases.breakable_open(s, obj, "")
+	session, open_error := usecases.gibs_open(s, obj, "")
 	if !testing.expect_value(t, open_error, "") {
 		return
 	}
-	settings := usecases.breakable_preset(.Crate, session.settings)
+	settings := usecases.gibs_preset(.Crate, session.settings)
 	settings.cut.count, settings.health, settings.mass, settings.cut.wall = 12, 85, 40, 0
 	settings.cut.second_count, settings.second_health, settings.cut.second_share = 3, 17, 0.05
-	result := usecases.breakable_build(session, settings)
-	written, write_error := usecases.breakable_write(s, session, settings, result, {to = out}, "")
+	result := usecases.gibs_build(session, settings)
+	written, write_error := usecases.gibs_write(s, session, settings, result, {to = out}, "")
 	if !testing.expect_value(t, write_error, "") || !testing.expect(t, written.written) {
 		return
 	}
-	check :: proc(t: ^testing.T, s: usecases.Services, folder, out: string, result: usecases.Breakable_Result, settings: usecases.Breakable_Settings) {
+	check :: proc(t: ^testing.T, s: usecases.Services, folder, out: string, result: usecases.Gibs_Result, settings: usecases.Gibs_Settings) {
 		model, read_error := vmdl.break_read(read_text(out))
 		testing.expect_value(t, read_error, "")
 		testing.expect_value(t, model.data.health, settings.health)
@@ -501,30 +501,30 @@ breakable_model_is_written_and_replaced :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(prefab, "\"Health\": 85"), "a Prop from a prefab without health cannot be broken")
 
 	// Opened again it is as it was left.
-	reopened, _ := usecases.breakable_open(s, out, "")
+	reopened, _ := usecases.gibs_open(s, out, "")
 	testing.expect(t, reopened.saved)
-	for key in usecases.BREAKABLE_KEYS {
-		testing.expect_value(t, usecases.breakable_get(reopened.settings, key), usecases.breakable_get(settings, key))
+	for key in usecases.GIBS_KEYS {
+		testing.expect_value(t, usecases.gibs_get(reopened.settings, key), usecases.gibs_get(settings, key))
 	}
 
 	// The same again: not a byte of the model, and no backup of it.
 	first := read_text(out)
 	files := break_files(models)
-	written, write_error = usecases.breakable_write(s, session, settings, result, {to = out}, "")
+	written, write_error = usecases.gibs_write(s, session, settings, result, {to = out}, "")
 	testing.expect_value(t, write_error, "")
 	testing.expect_value(t, read_text(out), first)
 	testing.expect_value(t, len(break_files(models)), len(files))
 
 	settings.cut.count, settings.cut.second_count = 5, 0
-	result = usecases.breakable_build(session, settings)
-	written, write_error = usecases.breakable_write(s, session, settings, result, {to = out, no_backup = true}, "")
+	result = usecases.gibs_build(session, settings)
+	written, write_error = usecases.gibs_write(s, session, settings, result, {to = out, no_backup = true}, "")
 	testing.expect_value(t, write_error, "")
 	testing.expect(t, len(written.removed) > 0)
 	check(t, s, folder, out, result, settings)
 
 	// Another file is not written over.
 	put_file(t, join(models, "other.vmdl"), "mine")
-	_, write_error = usecases.breakable_write(s, session, settings, result, {to = join(models, "other.vmdl")}, "")
+	_, write_error = usecases.gibs_write(s, session, settings, result, {to = join(models, "other.vmdl")}, "")
 	testing.expect(t, write_error != "")
 	testing.expect_value(t, read_text(join(models, "other.vmdl")), "mine")
 }
@@ -608,7 +608,7 @@ BREAK_MODEL :: `<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32a
 // Written into a model that exists: only its health and pieces change, a
 // backup has the rest as it was, and the pieces have its material groups.
 @(test)
-breakable_leaves_the_rest_of_a_model_alone :: proc(t: ^testing.T) {
+gibs_leaves_the_rest_of_a_model_alone :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
@@ -621,14 +621,14 @@ breakable_leaves_the_rest_of_a_model_alone :: proc(t: ^testing.T) {
 	put_file(t, join(models, "crate.obj"), BREAK_OBJ)
 	put_file(t, join(models, "crate.mtl"), "newmtl wood_planks\nKd 0.6 0.4 0.2\n")
 	s := adapters.os_services()
-	session, open_error := usecases.breakable_open(s, path, "")
+	session, open_error := usecases.gibs_open(s, path, "")
 	if !testing.expect_value(t, open_error, "") {
 		return
 	}
 	settings := session.settings
 	settings.cut.count = 6
-	result := usecases.breakable_build(session, settings)
-	written, write_error := usecases.breakable_write(s, session, settings, result, {}, "")
+	result := usecases.gibs_build(session, settings)
+	written, write_error := usecases.gibs_write(s, session, settings, result, {}, "")
 	testing.expect_value(t, write_error, "")
 	backup := ""
 	for f in written.files {
@@ -662,21 +662,28 @@ breakable_leaves_the_rest_of_a_model_alone :: proc(t: ^testing.T) {
 
 // Every setting's text reads back as it was written, in every preset.
 @(test)
-breakable_settings_read_back :: proc(t: ^testing.T) {
+gibs_settings_read_back :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	for preset in usecases.Breakable_Preset {
-		s := usecases.breakable_preset(preset, usecases.breakable_defaults())
+	for preset in usecases.Gibs_Preset {
+		s := usecases.gibs_preset(preset, usecases.gibs_defaults())
 		s.cut.impact, s.cut.grain, s.surface, s.inside = [3]f32{1.5, -2, 30}, [3]f32{0, 1, 0}, "wood", "materials/x.vmat"
-		back := usecases.breakable_defaults()
-		for key in usecases.BREAKABLE_KEYS {
-			text := usecases.breakable_get(s, key)
-			problem := usecases.breakable_set(&back, key, text)
+		s.cut.slices = {{name = "arm_l", at = {1, 2, 3}, normal = {0, 0, 1}, along = {1, 0, 0}, reach = {4, 5.5}, bone = "upper_arm"}, {at = {-1, 0, 0.25}, normal = {1, 0, 0}, along = {0, 0, 1}}}
+		s.cut.choices = {{at = {1, 2, 4}, style = .Wood, count = 7, inside = "meat.png", surface = "metal"}}
+		back := usecases.gibs_defaults()
+		for key in usecases.GIBS_KEYS {
+			text := usecases.gibs_get(s, key)
+			problem := usecases.gibs_set(&back, key, text)
 			testing.expectf(t, problem == "" && text != "", "%v: %s %q: %s", preset, key, text, problem)
 		}
 		testing.expect(t, back.cut.impact == s.cut.impact && back.cut.grain == s.cut.grain && back.cut.second_share == s.cut.second_share && back.inside == s.inside)
+		if testing.expect_value(t, len(back.cut.slices), 2) && testing.expect_value(t, len(back.cut.choices), 1) {
+			testing.expect_value(t, back.cut.slices[0], s.cut.slices[0])
+			testing.expect_value(t, back.cut.slices[1], s.cut.slices[1])
+			testing.expect_value(t, back.cut.choices[0], s.cut.choices[0])
+		}
 	}
-	s := usecases.breakable_defaults()
-	for bad in ([?][2]string{{"pieces", "0.5"}, {"pieces", "9999"}, {"variation", "2"}, {"impact", "1,2"}, {"grain", "0,0,0"}, {"style", "cheese"}, {"health", "0"}, {"inside", "wood.png"}, {"flammable", "yes"}, {"nothing", "1"}}) {
-		testing.expectf(t, usecases.breakable_set(&s, bad[0], bad[1]) != "", "%s takes %s", bad[0], bad[1])
+	s := usecases.gibs_defaults()
+	for bad in ([?][2]string{{"pieces", "0.5"}, {"pieces", "9999"}, {"variation", "2"}, {"impact", "1,2"}, {"grain", "0,0,0"}, {"style", "cheese"}, {"health", "0"}, {"inside", "wood.txt"}, {"flammable", "yes"}, {"nothing", "1"}}) {
+		testing.expectf(t, usecases.gibs_set(&s, bad[0], bad[1]) != "", "%s takes %s", bad[0], bad[1])
 	}
 }

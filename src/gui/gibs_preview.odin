@@ -10,14 +10,14 @@ import "../domain"
 import "../usecases"
 import clay "../vendor/clay"
 
-// Breakable Props' preview: the pieces as they will be written, put together,
+// Gibs' preview: the pieces as they will be written, put together,
 // spread apart by the Explode slider, or falling. The fall is a simple one:
 // gravity, a floor the pieces bounce and slide on, and s&box's own fade; they
 // pass through each other.
 
-Breakable_Draw :: struct {}
+Gibs_Draw :: struct {}
 
-Breakable_Show :: enum {
+Gibs_Show :: enum {
 	// Textured, as it will look.
 	Model,
 	// Each piece in a colour of its own.
@@ -26,7 +26,7 @@ Breakable_Show :: enum {
 	Inside,
 }
 
-BREAKABLE_SHOW_NAMES := [?]string{"Model", "Pieces", "Inside"}
+GIBS_SHOW_NAMES := [?]string{"Model", "Pieces", "Inside"}
 
 @(private = "file")
 canvas: Mesh_Canvas
@@ -65,8 +65,9 @@ preview: struct {
 	stale:     bool,
 	// What the view's vertices hold.
 	explode:   f32,
-	show:      Breakable_Show,
+	show:      Gibs_Show,
 	selected:  int,
+	part:      int,
 	time:      f32,
 	posed:     bool,
 	shown:     [][3]i32,
@@ -77,14 +78,14 @@ preview: struct {
 	scale:     f32,
 }
 
-breakable_preview_reset :: proc() {
+gibs_preview_reset :: proc() {
 	preview.stale = true
 }
 
 @(private = "file")
 build :: proc() {
-	s := &app.breakable
-	session := breakable_session()
+	s := &app.gibs
+	session := gibs_session()
 	preview.stale, preview.of, preview.posed = false, s.built, false
 	preview.bodies = nil
 	canvas.shown = {}
@@ -98,7 +99,7 @@ build :: proc() {
 	src.skeleton = {
 		up_axis = .Z,
 	}
-	result := breakable_result()
+	result := gibs_result()
 	if result == nil {
 		meshes := make([]domain.Mesh, len(session.whole))
 		for m, i in session.whole {
@@ -112,10 +113,10 @@ build :: proc() {
 	} else {
 		meshes := make([]domain.Mesh, len(result.cut.pieces))
 		for p, i in result.cut.pieces {
-			meshes[i] = p.mesh
+			meshes[i] = usecases.gibs_piece_mesh(session^, result^, i, p, context.allocator)
 		}
 		src.meshes = meshes
-		src.materials, src.images = s.built.breakable.materials, s.built.breakable.images
+		src.materials, src.images = s.built.gibs.materials, s.built.gibs.images
 	}
 	view := &preview.view
 	view_build(view, src)
@@ -194,9 +195,9 @@ rest :: proc() {
 @(private = "file")
 GRAVITY :: f32(850)
 
-breakable_smash :: proc() {
-	s := &app.breakable
-	result := breakable_result()
+gibs_smash :: proc() {
+	s := &app.gibs
+	result := gibs_result()
 	if preview.stale || preview.of != s.built {
 		build()
 	}
@@ -226,23 +227,23 @@ breakable_smash :: proc() {
 	s.explode = 0
 	s.smashing = true
 	s.smashed_at = sdl.GetTicks()
-	windows[.Breakable].again = true
+	windows[.Gibs].again = true
 }
 
-breakable_unsmash :: proc() {
-	s := &app.breakable
+gibs_unsmash :: proc() {
+	s := &app.gibs
 	s.smashing = false
 	rest()
-	windows[.Breakable].again = true
+	windows[.Gibs].again = true
 }
 
 // Whether the fall still moves something.
-breakable_moving :: proc() -> bool {
-	if !app.breakable.smashing {
+gibs_moving :: proc() -> bool {
+	if !app.gibs.smashing {
 		return false
 	}
 	for b in preview.bodies {
-		if b.alpha > 0 && (!b.asleep || app.breakable.settings.fade > 0) {
+		if b.alpha > 0 && (!b.asleep || app.gibs.settings.fade > 0) {
 			return true
 		}
 	}
@@ -252,7 +253,7 @@ breakable_moving :: proc() -> bool {
 @(private = "file")
 step :: proc(dt: f32) {
 	ground := linalg.dot(preview.view.center, [3]f32{0, 0, 1}) + preview.view.ground
-	fades := app.breakable.settings.fade > 0
+	fades := app.gibs.settings.fade > 0
 	preview.time += dt
 	for &b in preview.bodies {
 		if fades && preview.time > b.fade {
@@ -305,8 +306,8 @@ step :: proc(dt: f32) {
 }
 
 // Moves the fall on to now; reports whether it goes on.
-breakable_step :: proc() {
-	s := &app.breakable
+gibs_step :: proc() {
+	s := &app.gibs
 	if !s.smashing || preview.bodies == nil {
 		return
 	}
@@ -319,13 +320,13 @@ breakable_step :: proc() {
 	for preview.time + 1.0 / 240 <= now {
 		step(1.0 / 240)
 	}
-	if breakable_moving() && s.fall_to == 0 {
-		windows[.Breakable].again = true
+	if gibs_moving() && s.fall_to == 0 {
+		windows[.Gibs].again = true
 	}
 }
 
 // Colours the pieces take in turn, far apart in hue.
-breakable_color :: proc(index: int) -> [4]f32 {
+gibs_color :: proc(index: int) -> [4]f32 {
 	hue := math.mod(f32(index) * 0.61803398875 + 0.08, 1) * 6
 	light: f32 = index % 3 == 0 ? 0.85 : index % 3 == 1 ? 0.62 : 0.45
 	x := 1 - abs(math.mod(hue, 2) - 1)
@@ -358,19 +359,21 @@ spread :: proc(b: Body, explode: f32) -> [3]f32 {
 // The vertices, colours and triangles for what is shown now.
 @(private = "file")
 pose :: proc() {
-	s := &app.breakable
+	s := &app.gibs
 	view := &preview.view
-	if preview.posed && preview.explode == s.explode && preview.show == s.show && preview.selected == s.selected {
+	if preview.posed && preview.explode == s.explode && preview.show == s.show && preview.selected == s.selected && preview.part == s.part {
 		return
 	}
-	preview.posed, preview.explode, preview.show, preview.selected = true, s.explode, s.show, s.selected
+	preview.posed, preview.explode, preview.show = true, s.explode, s.show
+	preview.selected, preview.part = s.selected, s.part
+	result := gibs_result()
 	view.pose_version += 1
 	plain := len(view.materials) / 2 - 1
 	for b, i in preview.bodies {
 		offset := s.smashing ? b.at : spread(b, s.explode)
 		still := b.turn == 1
-		dim: f32 = s.selected >= 0 && s.selected != i ? 0.22 : 1
-		color := breakable_color(i)
+		dim: f32 = s.selected >= 0 && s.selected != i || s.part >= 0 && result.cut.pieces[i].section != s.part ? 0.22 : 1
+		color := gibs_color(i)
 		for v in b.first ..< b.first + b.count {
 			p := view.rest_positions[v]
 			if still {
@@ -405,8 +408,8 @@ pose :: proc() {
 	view.triangles, view.triangle_material = preview.shown[:count], preview.shown_material[:count]
 }
 
-breakable_draw :: proc(box: clay.BoundingBox) {
-	s := &app.breakable
+gibs_draw :: proc(box: clay.BoundingBox) {
+	s := &app.gibs
 	if box.width <= 0 || box.height <= 0 {
 		return
 	}
@@ -417,7 +420,7 @@ breakable_draw :: proc(box: clay.BoundingBox) {
 	if view.source == nil || len(view.positions) == 0 {
 		return
 	}
-	breakable_step()
+	gibs_step()
 	if len(preview.bodies) > 0 {
 		pose()
 	}
@@ -438,7 +441,10 @@ breakable_draw :: proc(box: clay.BoundingBox) {
 	preview.rows, preview.origin, preview.scale = rows, origin, scale
 	draw_floor(view, rows, origin, scale, to_fcolor(ui.theme.floor))
 	mesh_canvas_model(&canvas, view, rows, origin, scale, box)
-	if result := breakable_result(); result != nil && !s.smashing && s.explode == 0 {
+	if result := gibs_result(); result != nil && !s.smashing && s.explode == 0 {
+		gibs_draw_cuts({rows, origin, scale, view.look})
+	}
+	if result := gibs_result(); result != nil && !result.character && !s.smashing && s.explode == 0 && s.mode != .Slice {
 		// Where it is hit.
 		at, _ := project(rows, origin, scale, view.look, result.cut.impact)
 		_, set := s.settings.cut.impact.?
@@ -456,17 +462,27 @@ breakable_draw :: proc(box: clay.BoundingBox) {
 	studio_mesh_stats(box, len(view.triangles))
 }
 
-// The piece under the pointer and the place on the model it covers.
-breakable_pick :: proc(at: [2]f32) -> (piece: int, point: [3]f32, found: bool) {
+// The last frame's view, for what is drawn and grabbed over it.
+gibs_view :: proc() -> Gibs_View {
+	return {preview.rows, preview.origin, preview.scale, preview.view.look}
+}
+
+// The piece under the pointer and the place on the model it covers; with a
+// part, that part's alone, whatever is before it.
+gibs_pick :: proc(at: [2]f32, part := -1) -> (piece: int, point: [3]f32, found: bool) {
 	view := &preview.view
-	if len(preview.bodies) == 0 || preview.scale <= 0 {
+	if len(preview.bodies) == 0 || preview.scale <= 0 || preview.stale || preview.of != app.gibs.built {
 		return
 	}
+	pieces := gibs_result().cut.pieces
 	near := -max(f32)
 	flat :: proc(p: [3]f32) -> (q: [2]f32, depth: f32) {
 		return project(preview.rows, preview.origin, preview.scale, preview.view.look, p)
 	}
 	for t in view.triangles {
+		if part >= 0 && pieces[preview.piece_of[t[0]]].section != part {
+			continue
+		}
 		a, da := flat(view.positions[t[0]])
 		b, db := flat(view.positions[t[1]])
 		c, dc := flat(view.positions[t[2]])
@@ -489,7 +505,7 @@ breakable_pick :: proc(at: [2]f32) -> (piece: int, point: [3]f32, found: bool) {
 	return
 }
 
-breakable_preview_free :: proc() {
+gibs_preview_free :: proc() {
 	mesh_canvas_release(&canvas)
 	virtual.arena_destroy(&preview.view.arena)
 	virtual.arena_destroy(&preview.arena)

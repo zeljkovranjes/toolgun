@@ -50,7 +50,7 @@ App :: struct {
 	ragdoll:    Ragdoll_State,
 	sway:       Sway_State,
 	lod:        Lod_State,
-	breakable:  Breakable_State,
+	gibs:  Gibs_State,
 	converter:  Converter_State,
 	motion:     Motion_State,
 	// An s&box editor is running, so the MotionBricks editor has something to
@@ -119,7 +119,7 @@ app_busy :: proc() -> bool {
 	windows[.Ragdoll].busy = ragdoll_busy()
 	windows[.Sway].busy = sway_busy()
 	windows[.Lod].busy = lod_busy()
-	windows[.Breakable].busy = breakable_busy()
+	windows[.Gibs].busy = gibs_busy()
 	windows[.Motion].busy = motion_busy()
 	windows[.Converter].busy = converter_busy()
 	windows[.Material].busy = material_busy()
@@ -445,9 +445,11 @@ Dialog :: enum {
 	// LODs and collision: the model, and a new model to write.
 	Lod_Model,
 	Lod_Output,
-	// Breakable Props: the model, and a new model to write.
-	Breakable_Model,
-	Breakable_Output,
+	// Gibs: the model, and a new model to write.
+	Gibs_Model,
+	Gibs_Output,
+	Gibs_Inside,
+	Gibs_Texture,
 	// The file converter: the file, an MMD motion's model, and the new file.
 	Converter_File,
 	Converter_Model,
@@ -624,10 +626,12 @@ dialog_current :: proc(purpose: Dialog) -> (path: string, in_assets: bool) {
 		path = app.lod.path
 	case .Lod_Output:
 		path = text(&app.lod.output)
-	case .Breakable_Model:
-		path = app.breakable.path
-	case .Breakable_Output:
-		path = text(&app.breakable.output)
+	case .Gibs_Model:
+		path = app.gibs.path
+	case .Gibs_Output:
+		path = text(&app.gibs.output)
+	case .Gibs_Inside, .Gibs_Texture:
+		path = gibs_texture_path(purpose)
 	case .Converter_File:
 		path = app.converter.path
 	case .Converter_Model:
@@ -733,8 +737,11 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = sendable[:]
 	case .Hold_Model:
 		filters = lod_models[:]
-	case .Lod_Model, .Breakable_Model:
+	case .Lod_Model, .Gibs_Model:
 		filters = lod_models[:]
+	case .Gibs_Inside:
+		@(static) insides := [1]sdl.DialogFileFilter{{name = "Picture or s&box material", pattern = "png;jpg;jpeg;tga;webp;psd;tif;tiff;bmp;vmat"}}
+		filters = insides[:]
 	case .Converter_File:
 		filters = converter_files[:]
 	case .Converter_Model:
@@ -813,10 +820,13 @@ dialog_save_file :: proc(purpose: Dialog) {
 		filters = toyxyz_mapping_filter[:]
 	case .Ragdoll_Output, .Sway_Output:
 		filters = vmdl_filter[:]
-	case .Lod_Output, .Breakable_Output, .Face_Output:
+	case .Lod_Output, .Gibs_Output, .Face_Output:
 		filters = vmdl_filter[:]
 	case .Converter_Output:
 		filters = converter_outputs[app.converter.format][:]
+	case .Gibs_Texture:
+		@(static) picture := [1]sdl.DialogFileFilter{{name = "PNG picture", pattern = "png"}}
+		filters = picture[:]
 	case .Rigger_Gmod_Output:
 		@(static) override := [1]sdl.DialogFileFilter{{name = "Garry's Mod override", pattern = "gma"}}
 		filters = override[:]
@@ -915,8 +925,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		sway_dialog_answer(answer.purpose, path)
 	case .Lod_Model, .Lod_Output:
 		lod_dialog_answer(answer.purpose, path)
-	case .Breakable_Model, .Breakable_Output:
-		breakable_dialog_answer(answer.purpose, path)
+	case .Gibs_Model, .Gibs_Output, .Gibs_Inside, .Gibs_Texture:
+		gibs_dialog_answer(answer.purpose, path)
 	case .Converter_File, .Converter_Model, .Converter_Output:
 		converter_dialog_answer(answer.purpose, path)
 	case .Motion_Clip:

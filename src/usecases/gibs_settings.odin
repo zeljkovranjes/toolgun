@@ -7,11 +7,11 @@ import "core:strings"
 
 import "../domain"
 
-// Breakable Props' settings under one set of names: the command line's flags,
+// Gibs' settings under one set of names: the command line's flags,
 // the file kept beside a model and the command the window shows all read and
-// write them through breakable_set and breakable_get.
+// write them through gibs_set and gibs_get.
 
-Breakable_Collision :: enum u8 {
+Gibs_Collision :: enum u8 {
 	// The model's own, or one made when it has none.
 	Auto,
 	Keep,
@@ -19,15 +19,34 @@ Breakable_Collision :: enum u8 {
 	Make,
 }
 
-BREAKABLE_COLLISION_NAMES := [Breakable_Collision]string {
+GIBS_COLLISION_NAMES := [Gibs_Collision]string {
 	.Auto = "auto",
 	.Keep = "keep",
 	.Make = "make",
 }
 
-Breakable_Settings :: struct {
+// What the model is in the game.
+Gibs_For :: enum u8 {
+	// A character when it has limbs and is cut at chosen places.
+	Auto,
+	// s&box's own Prop breaks it.
+	Prop,
+	// Toolgun's Gibs component takes it apart.
+	Character,
+}
+
+GIBS_FOR_NAMES := [Gibs_For]string {
+	.Auto      = "auto",
+	.Prop      = "prop",
+	.Character = "character",
+}
+
+// The slices and the parts' choices are lists of their own in cut, never
+// changed in place: a copy of the settings is what they were.
+Gibs_Settings :: struct {
 	cut:              domain.Fracture_Options,
-	// "auto", "outside" or a .vmat.
+	made_for:         Gibs_For,
+	// "auto", "outside", a kind of inside by its name, a .vmat or a picture.
 	inside:           string,
 	// "" picks one from the material.
 	surface:          string,
@@ -35,7 +54,7 @@ Breakable_Settings :: struct {
 	mass:             f32,
 	// Convex hulls a piece may have.
 	hulls:            int,
-	collision:        Breakable_Collision,
+	collision:        Gibs_Collision,
 	// Played as it breaks: "auto", "none" or a .sound.
 	break_sound:      string,
 	health:           f32,
@@ -58,7 +77,7 @@ Breakable_Settings :: struct {
 	fixed:            bool,
 }
 
-breakable_defaults :: proc() -> Breakable_Settings {
+gibs_defaults :: proc() -> Gibs_Settings {
 	return {
 		cut = domain.FRACTURE_DEFAULTS,
 		inside = "auto",
@@ -76,7 +95,7 @@ breakable_defaults :: proc() -> Breakable_Settings {
 	}
 }
 
-Breakable_Preset :: enum u8 {
+Gibs_Preset :: enum u8 {
 	Window,
 	Crate,
 	Vase,
@@ -85,7 +104,7 @@ Breakable_Preset :: enum u8 {
 	Explosive_Barrel,
 }
 
-BREAKABLE_PRESET_NAMES := [Breakable_Preset]string {
+GIBS_PRESET_NAMES := [Gibs_Preset]string {
 	.Window           = "window",
 	.Crate            = "crate",
 	.Vase             = "vase",
@@ -97,7 +116,7 @@ BREAKABLE_PRESET_NAMES := [Breakable_Preset]string {
 // A preset is these settings over the defaults; the material, the impact
 // point and the grain, which are the model's, stay.
 @(private = "file")
-breakable_presets := [Breakable_Preset][][2]string {
+gibs_presets := [Gibs_Preset][][2]string {
 	.Window           = {{"style", "glass"}, {"pieces", "36"}, {"variation", "0.6"}, {"rough", "0"}, {"health", "10"}, {"impact-speed", "150"}, {"impact-damage", "20"}, {"fade", "12"}, {"local-below", "24"}, {"static", "on"}},
 	.Crate            = {{"style", "wood"}, {"parts", "auto"}, {"pieces", "16"}, {"rough", "0.5"}, {"health", "60"}, {"impact-speed", "400"}, {"impact-damage", "40"}, {"flammable", "on"}, {"fade", "20"}, {"local-below", "12"}},
 	.Vase             = {{"style", "stone"}, {"pieces", "18"}, {"variation", "0.7"}, {"rough", "0.2"}, {"detail", "1"}, {"wall", "0.3"}, {"health", "5"}, {"impact-speed", "150"}, {"impact-damage", "20"}, {"fade", "15"}, {"local-below", "24"}},
@@ -106,21 +125,23 @@ breakable_presets := [Breakable_Preset][][2]string {
 	.Explosive_Barrel = {{"style", "metal"}, {"pieces", "10"}, {"variation", "0.6"}, {"rough", "0.4"}, {"detail", "2"}, {"health", "50"}, {"impact-speed", "1000"}, {"flammable", "on"}, {"explosive", "on"}, {"blast-damage", "100"}, {"blast-radius", "250"}, {"blast-force", "1"}, {"fade", "15"}, {"local-below", "12"}},
 }
 
-breakable_preset :: proc(preset: Breakable_Preset, from: Breakable_Settings) -> Breakable_Settings {
-	out := breakable_defaults()
+gibs_preset :: proc(preset: Gibs_Preset, from: Gibs_Settings) -> Gibs_Settings {
+	out := gibs_defaults()
 	out.cut.seed, out.cut.impact, out.cut.grain = from.cut.seed, from.cut.impact, from.cut.grain
 	out.cut.surfaces, out.cut.name, out.cut.threads = from.cut.surfaces, from.cut.name, from.cut.threads
+	out.cut.slices, out.cut.choices = from.cut.slices, from.cut.choices
 	out.inside, out.surface, out.break_sound = from.inside, from.surface, from.break_sound
-	out.collision, out.prefab = from.collision, from.prefab
-	for pair in breakable_presets[preset] {
-		problem := breakable_set(&out, pair[0], pair[1])
+	out.collision, out.prefab, out.made_for = from.collision, from.prefab, from.made_for
+	for pair in gibs_presets[preset] {
+		problem := gibs_set(&out, pair[0], pair[1])
 		assert(problem == "", problem)
 	}
 	return out
 }
 
 // Every setting's name, in the order they are listed.
-BREAKABLE_KEYS := [?]string {
+GIBS_KEYS := [?]string {
+	"for",
 	"style",
 	"parts",
 	"pieces",
@@ -129,6 +150,8 @@ BREAKABLE_KEYS := [?]string {
 	"seed",
 	"impact",
 	"grain",
+	"slices",
+	"choices",
 	"rough",
 	"detail",
 	"openings",
@@ -159,7 +182,7 @@ BREAKABLE_KEYS := [?]string {
 }
 
 @(private = "file")
-number_slot :: proc(s: ^Breakable_Settings, key: string) -> (slot: ^f32, low, high: f32) {
+number_slot :: proc(s: ^Gibs_Settings, key: string) -> (slot: ^f32, low, high: f32) {
 	switch key {
 	case "variation":
 		return &s.cut.variation, 0, 1
@@ -196,7 +219,7 @@ number_slot :: proc(s: ^Breakable_Settings, key: string) -> (slot: ^f32, low, hi
 }
 
 @(private = "file")
-count_slot :: proc(s: ^Breakable_Settings, key: string) -> (slot: ^int, low, high: int) {
+count_slot :: proc(s: ^Gibs_Settings, key: string) -> (slot: ^int, low, high: int) {
 	switch key {
 	case "pieces":
 		return &s.cut.count, 0, domain.FRACTURE_MOST_PIECES
@@ -213,7 +236,7 @@ count_slot :: proc(s: ^Breakable_Settings, key: string) -> (slot: ^int, low, hig
 }
 
 @(private = "file")
-switch_slot :: proc(s: ^Breakable_Settings, key: string) -> ^bool {
+switch_slot :: proc(s: ^Gibs_Settings, key: string) -> ^bool {
 	switch key {
 	case "flammable":
 		return &s.flammable
@@ -228,7 +251,7 @@ switch_slot :: proc(s: ^Breakable_Settings, key: string) -> ^bool {
 }
 
 // Sets one setting from its text; "" or what is wrong with it.
-breakable_set :: proc(s: ^Breakable_Settings, key, text: string, allocator := context.allocator) -> (problem: string) {
+gibs_set :: proc(s: ^Gibs_Settings, key, text: string, allocator := context.allocator) -> (problem: string) {
 	value := strings.trim_space(text)
 	if slot, low, high := number_slot(s, key); slot != nil {
 		v, ok := strconv.parse_f32(value)
@@ -267,6 +290,8 @@ breakable_set :: proc(s: ^Breakable_Settings, key, text: string, allocator := co
 		return now, fmt.tprintf("%s is one of %s", key, strings.join(list[:], ", ", context.temp_allocator))
 	}
 	switch key {
+	case "for":
+		s.made_for, problem = choose(GIBS_FOR_NAMES, key, value, s.made_for)
 	case "style":
 		s.cut.style, problem = choose(domain.FRACTURE_STYLE_NAMES, key, value, s.cut.style)
 	case "parts":
@@ -274,13 +299,13 @@ breakable_set :: proc(s: ^Breakable_Settings, key, text: string, allocator := co
 	case "openings":
 		s.cut.openings, problem = choose(domain.FRACTURE_OPENING_NAMES, key, value, s.cut.openings)
 	case "collision":
-		s.collision, problem = choose(BREAKABLE_COLLISION_NAMES, key, value, s.collision)
+		s.collision, problem = choose(GIBS_COLLISION_NAMES, key, value, s.collision)
 	case "impact":
 		if value == "centre" || value == "center" {
 			s.cut.impact = nil
 			return ""
 		}
-		p, ok := breakable_point(value)
+		p, ok := gibs_point(value)
 		if !ok {
 			return "impact is a point X,Y,Z in the model's inches, or centre"
 		}
@@ -296,12 +321,67 @@ breakable_set :: proc(s: ^Breakable_Settings, key, text: string, allocator := co
 		case "z":
 			s.cut.grain = [3]f32{0, 0, 1}
 		case:
-			p, ok := breakable_point(value)
+			p, ok := gibs_point(value)
 			if !ok || p == {} {
 				return "grain is auto, x, y, z or a direction X,Y,Z"
 			}
 			s.cut.grain = p
 		}
+	case "slices":
+		slices := make([dynamic]domain.Fracture_Slice, allocator)
+		for entry in list_entries(value) {
+			fields := strings.split(entry, "|", context.temp_allocator)
+			cut: domain.Fracture_Slice
+			ok := len(fields) >= 5 && len(fields) <= 7
+			if ok {
+				cut.name = unescaped(fields[0], allocator)
+				cut.bone = len(fields) >= 6 ? unescaped(fields[5], allocator) : ""
+				a, b, c, d: bool
+				cut.at, a = gibs_point(fields[1])
+				cut.normal, b = gibs_point(fields[2])
+				cut.along, c = gibs_point(fields[3])
+				reach: [3]f32
+				reach, d = gibs_point(strings.concatenate({fields[4], ",0"}, context.temp_allocator))
+				cut.reach = reach.xy
+				ok = a && b && c && d && cut.normal != {} && reach.x >= 0 && reach.y >= 0
+				if len(fields) == 7 {
+					on, e := gibs_point(fields[6])
+					cut.on, ok = on, ok && e
+				}
+			}
+			if !ok {
+				return "slices is a list of NAME|X,Y,Z|FACING|ALONG|REACH,REACH|BONE|ON, one after the other with ; between"
+			}
+			append(&slices, cut)
+		}
+		s.cut.slices = slices[:]
+	case "choices":
+		choices := make([dynamic]domain.Fracture_Choice, allocator)
+		for entry in list_entries(value) {
+			fields := strings.split(entry, "|", context.temp_allocator)
+			c: domain.Fracture_Choice
+			ok := len(fields) == 5
+			if ok {
+				c.at, ok = gibs_point(fields[0])
+				c.style, problem = choose(domain.FRACTURE_STYLE_NAMES, "a part's style", strings.trim_space(fields[1]), domain.Fracture_Style.Auto)
+				if problem != "" {
+					return
+				}
+				count, whole := strconv.parse_int(strings.trim_space(fields[2]), 10)
+				ok &&= whole && count >= 0 && count <= domain.FRACTURE_MOST_PIECES
+				c.count = count
+				c.inside = unescaped(fields[3], allocator)
+				c.surface = unescaped(fields[4], allocator)
+				if c.inside != "" && !gibs_inside_reads(c.inside) {
+					return "a part's inside is auto, outside, flesh, machine, clean or another kind, a material (.vmat) or a picture"
+				}
+			}
+			if !ok {
+				return "choices is a list of X,Y,Z|STYLE|PIECES|INSIDE|SURFACE, one after the other with ; between"
+			}
+			append(&choices, c)
+		}
+		s.cut.choices = choices[:]
 	case "wall":
 		switch value {
 		case "auto":
@@ -322,8 +402,8 @@ breakable_set :: proc(s: ^Breakable_Settings, key, text: string, allocator := co
 		}
 		s.cut.second_share = v / 100
 	case "inside":
-		if value != "auto" && value != "outside" && !strings.has_suffix(strings.to_lower(value, context.temp_allocator), ".vmat") {
-			return "inside is auto, outside or a material, a .vmat"
+		if !gibs_inside_reads(value) {
+			return "inside is auto, outside, flesh, machine, clean or another kind, a material (.vmat) or a picture (.png, .jpg, .tga, .webp)"
 		}
 		s.inside = strings.clone(value, allocator)
 	case "surface":
@@ -339,8 +419,42 @@ breakable_set :: proc(s: ^Breakable_Settings, key, text: string, allocator := co
 	return
 }
 
+// The pictures a cut can wear.
+GIBS_PICTURES := [?]string{".png", ".jpg", ".jpeg", ".tga", ".webp", ".psd", ".tif", ".tiff", ".bmp"}
+
+gibs_is_picture :: proc(path: string) -> bool {
+	lower := strings.to_lower(path, context.temp_allocator)
+	for e in GIBS_PICTURES {
+		if strings.has_suffix(lower, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether text names an inside: a way of making one, a material, a picture.
+gibs_inside_reads :: proc(text: string) -> bool {
+	for name in domain.FRACTURE_INSIDE_NAMES {
+		if name == text {
+			return true
+		}
+	}
+	return text == "auto" || text == "outside" || strings.has_suffix(strings.to_lower(text, context.temp_allocator), ".vmat") || gibs_is_picture(text)
+}
+
 @(private = "file")
-breakable_point :: proc(text: string) -> (p: [3]f32, ok: bool) {
+list_entries :: proc(text: string) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	for entry in strings.split(text, ";", context.temp_allocator) {
+		if trimmed := strings.trim_space(entry); trimmed != "" && trimmed != "none" {
+			append(&out, trimmed)
+		}
+	}
+	return out[:]
+}
+
+@(private = "file")
+gibs_point :: proc(text: string) -> (p: [3]f32, ok: bool) {
 	words := strings.split(text, ",", context.temp_allocator)
 	if len(words) != 3 {
 		return
@@ -354,8 +468,8 @@ breakable_point :: proc(text: string) -> (p: [3]f32, ok: bool) {
 	return p, true
 }
 
-// One setting's text, as breakable_set takes it.
-breakable_get :: proc(settings: Breakable_Settings, key: string, allocator := context.temp_allocator) -> string {
+// One setting's text, as gibs_set takes it.
+gibs_get :: proc(settings: Gibs_Settings, key: string, allocator := context.temp_allocator) -> string {
 	s := settings
 	if slot, _, _ := number_slot(&s, key); slot != nil {
 		return fmt.aprintf("%g", slot^, allocator = allocator)
@@ -370,6 +484,8 @@ breakable_get :: proc(settings: Breakable_Settings, key: string, allocator := co
 		return fmt.aprintf("%g,%g,%g", p.x, p.y, p.z, allocator = allocator)
 	}
 	switch key {
+	case "for":
+		return GIBS_FOR_NAMES[s.made_for]
 	case "style":
 		return domain.FRACTURE_STYLE_NAMES[s.cut.style]
 	case "parts":
@@ -377,7 +493,7 @@ breakable_get :: proc(settings: Breakable_Settings, key: string, allocator := co
 	case "openings":
 		return domain.FRACTURE_OPENING_NAMES[s.cut.openings]
 	case "collision":
-		return BREAKABLE_COLLISION_NAMES[s.collision]
+		return GIBS_COLLISION_NAMES[s.collision]
 	case "impact":
 		p, set := s.cut.impact.?
 		return set ? point(p, allocator) : "centre"
@@ -394,6 +510,21 @@ breakable_get :: proc(settings: Breakable_Settings, key: string, allocator := co
 			return "z"
 		}
 		return point(p, allocator)
+	case "slices":
+		b := strings.builder_make(allocator)
+		for c, i in s.cut.slices {
+			fmt.sbprintf(&b, "%s%s|%s|%s|%s|%g,%g|%s", i > 0 ? ";" : "", escaped(c.name), point(c.at), point(c.normal), point(c.along), c.reach.x, c.reach.y, escaped(c.bone))
+			if p, has := c.on.?; has {
+				fmt.sbprintf(&b, "|%s", point(p))
+			}
+		}
+		return len(s.cut.slices) > 0 ? strings.to_string(b) : "none"
+	case "choices":
+		b := strings.builder_make(allocator)
+		for c, i in s.cut.choices {
+			fmt.sbprintf(&b, "%s%s|%s|%d|%s|%s", i > 0 ? ";" : "", point(c.at), domain.FRACTURE_STYLE_NAMES[c.style], c.count, escaped(c.inside), escaped(c.surface))
+		}
+		return len(s.cut.choices) > 0 ? strings.to_string(b) : "none"
 	case "wall":
 		return s.cut.wall < 0 ? "auto" : s.cut.wall == 0 ? "solid" : fmt.aprintf("%g", s.cut.wall, allocator = allocator)
 	case "second-share":
@@ -406,4 +537,31 @@ breakable_get :: proc(settings: Breakable_Settings, key: string, allocator := co
 		return s.break_sound
 	}
 	return ""
+}
+
+// A material picked from the disk by the path s&box knows it by, "" for one in
+// no project's Assets folder.
+gibs_material_asset :: proc(s: Services, path: string, allocator := context.allocator) -> string {
+	context.allocator = allocator
+	return asset_path_of(s, path)
+}
+
+// The signs that part the entries of a list and their fields, in a name or a
+// path within one.
+@(private = "file")
+escaped :: proc(text: string) -> string {
+	out := text
+	for pair in ([3][2]string{{"%", "%25"}, {"|", "%7C"}, {";", "%3B"}}) {
+		out, _ = strings.replace_all(out, pair[0], pair[1], context.temp_allocator)
+	}
+	return out
+}
+
+@(private = "file")
+unescaped :: proc(text: string, allocator := context.allocator) -> string {
+	out := strings.trim_space(text)
+	for pair in ([3][2]string{{"%3B", ";"}, {"%7C", "|"}, {"%25", "%"}}) {
+		out, _ = strings.replace_all(out, pair[0], pair[1], context.temp_allocator)
+	}
+	return strings.clone(out, allocator)
 }

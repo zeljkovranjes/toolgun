@@ -5,6 +5,7 @@ import "core:slice"
 import "core:strings"
 import "core:time"
 
+import "../domain"
 import "../presenters"
 import "../usecases"
 
@@ -15,15 +16,33 @@ import "../usecases"
 // VMDL (backed up first) or, for a mesh file, into a new one. --set names a
 // chain by its first bone, or any bone to set that bone alone (BONE:off
 // takes one bone out of the sway); --clear switches every chain off first,
-// so alone it takes all sway out of the model.
+// so alone it takes all sway out of the model. --soft puts a soft bone under a
+// spot on the skin and --remove-soft takes one out.
 sway_command :: proc(s: usecases.Services, args: []string) -> int {
 	// --set repeats; the parser keeps one value per flag.
 	edits := make([dynamic]usecases.Sway_Chain_Edit, context.temp_allocator)
+	spots := make([dynamic]domain.Soft_Spot, context.temp_allocator)
+	out := make([dynamic]string, context.temp_allocator)
 	rest := make([dynamic]string, context.temp_allocator)
 	for i := 0; i < len(args); i += 1 {
 		arg := args[i]
 		value := ""
 		switch {
+		case arg == "--soft", arg == "--remove-soft":
+			if i + 1 >= len(args) {
+				return usage_error(fmt.tprintf("%s needs a value", arg))
+			}
+			i += 1
+			if arg == "--remove-soft" {
+				append(&out, args[i])
+				continue
+			}
+			spot, spot_error := presenters.parse_soft_spot(args[i])
+			if spot_error != "" {
+				return usage_error(spot_error)
+			}
+			append(&spots, spot)
+			continue
 		case arg == "--set":
 			if i + 1 >= len(args) {
 				return usage_error("--set needs a value")
@@ -62,8 +81,38 @@ sway_command :: proc(s: usecases.Services, args: []string) -> int {
 	if open_error != "" {
 		return failure(open_error)
 	}
+	before := session
+	if len(spots) > 0 || len(out) > 0 {
+		for name in out {
+			known := false
+			for b in session.source.skeleton.bones {
+				known ||= b.name == name && domain.soft_is(name)
+			}
+			if !known {
+				return failure(fmt.tprintf("%s has no soft bone named %s", parsed.positional[0], name))
+			}
+		}
+		for &spot, i in spots {
+			if spot.name == "" {
+				spot.name = domain.soft_name(session.source.skeleton, spots[:], context.temp_allocator)
+			}
+			taken := domain.soft_taken(session.source.skeleton, spot.name, out[:])
+			for other, k in spots {
+				taken ||= k != i && strings.equal_fold(domain.soft_stem(other.name), domain.soft_stem(spot.name))
+			}
+			if taken {
+				return failure(fmt.tprintf("there is a soft bone named %s already", spot.name))
+			}
+			if len(domain.soft_bones(session.source.skeleton, session.source.meshes, spots[i:][:1], context.temp_allocator)) == 0 {
+				return failure(fmt.tprintf("no bone moves the skin around %g, %g, %g", spot.at.x, spot.at.y, spot.at.z))
+			}
+		}
+		request.soft, request.before = {spots[:], out[:]}, &before
+		session = usecases.soft_session(before, request.soft)
+	}
 	detect := time.tick_now()
 	chains, height := usecases.sway_chains(session)
+	usecases.soft_bounce(before, out[:], chains[:], height)
 	if _, clear := parsed.flags["clear"]; clear {
 		for &c in chains {
 			c.settings, c.custom, c.edited = {}, false, true
@@ -75,7 +124,7 @@ sway_command :: proc(s: usecases.Services, args: []string) -> int {
 	detect_seconds := time.duration_seconds(time.tick_since(detect))
 	written: usecases.Sway_Write_Result
 	write_error := ""
-	if len(chains) > 0 {
+	if len(chains) > 0 || usecases.soft_asked(request.soft) {
 		written, write_error = usecases.sway_write(s, session, chains[:], height, request, engine_path)
 	} else {
 		written.notes = {"No loose chains detected. Use --set BONE:PRESET to start one at a bone with a parent, for example --set Wing_L:wingtip."}

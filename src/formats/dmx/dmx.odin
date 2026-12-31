@@ -940,6 +940,23 @@ Shape :: struct {
 	mesh:  ^Element,
 	world: model.Transform,
 	name:  string,
+	// The bone it lies under, -1 for none.
+	bone:  int,
+}
+
+// The forward parity a model DMX states; 0 when it states none or cannot be
+// read. Files of one model that differ in it compile a quarter turn apart.
+forward_parity :: proc(data: []byte) -> i32 {
+	context.allocator = context.temp_allocator
+	root, error := parse(data)
+	if error != "" || root == nil {
+		return 0
+	}
+	axis := element_of(get(root, "axisSystem"))
+	if m := element_of(get(root, "skeleton")); axis == nil && m != nil {
+		axis = element_of(get(m, "axisSystem"))
+	}
+	return axis != nil ? i32(number_of(get(axis, "forwardParity"), 0)) : 0
 }
 
 // The joint tree under a model; its nodes holding meshes become shapes.
@@ -987,7 +1004,7 @@ visit :: proc(b: ^Building, bones: ^[dynamic]model.Bone, e: ^Element, parent: in
 	}
 	world := model.transform_mul(parent_world, local)
 	if shape := element_of(get(e, "shape")); shape != nil && shape.type == "DmeMesh" {
-		append(&b.shapes, Shape{mesh = shape, world = world, name = e.name})
+		append(&b.shapes, Shape{mesh = shape, world = world, name = e.name, bone = parent})
 		return
 	}
 	index := len(bones)
@@ -1057,6 +1074,16 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 		}
 	}
 	mesh.extra_uvs = extra[:]
+	if colors := floats_of(get(state, "color$0")); len(colors) >= 4 {
+		if indices := ints_of(get(state, "color$0Indices")); len(indices) == corners {
+			mesh.colors = make([][4]f32, corners)
+			for index, c in indices {
+				if ci := int(index); ci >= 0 && ci < len(colors) / 4 {
+					copy(mesh.colors[c][:], colors[ci * 4:][:4])
+				}
+			}
+		}
+	}
 	skinned := per_vertex > 0 && len(weights) >= vertex_count * per_vertex && len(joint_list) >= vertex_count * per_vertex
 	if skinned {
 		mesh.joints = make([][4]u16, corners)
@@ -1076,13 +1103,22 @@ read_mesh :: proc(shape: Shape, joint_bone: []int, materials: ^[dynamic]model.Ma
 			}
 		}
 		if skinned {
-			for k in 0 ..< min(per_vertex, 4) {
+			strongest: model.Source_Influence
+			for k in 0 ..< per_vertex {
 				w := weights[pi * per_vertex + k]
 				j := int(joint_list[pi * per_vertex + k])
 				if w > 0 && j >= 0 && j < len(joint_bone) && joint_bone[j] >= 0 {
+					if per_vertex > 4 {
+						// Any four of them may be the ones that count.
+						model.add_influence(&strongest, u16(joint_bone[j]), w)
+						continue
+					}
 					mesh.joints[c][k] = u16(joint_bone[j])
 					mesh.weights[c][k] = w
 				}
+			}
+			if per_vertex > 4 {
+				mesh.joints[c], mesh.weights[c] = strongest.joints, strongest.weights
 			}
 		}
 	}
@@ -1164,4 +1200,74 @@ base_name :: proc(path: string) -> string {
 		name = name[i + 1:]
 	}
 	return strings.trim_suffix(name, ".vmat")
+}
+
+@(private = "file")
+any_set :: proc(values: []f32) -> bool {
+	for v in values {
+		if v != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// What of a model's file read does not take, so that writing the model again
+// would lose it; "" for nothing.
+kept_out :: proc(data: []byte) -> string {
+	context.allocator = context.temp_allocator
+	root, error := parse(data)
+	if error != "" || root == nil {
+		return ""
+	}
+	combination := element_of(get(root, "combinationOperator"))
+	for control in elements_of(get(combination, "controls")) {
+		names, _ := get(control, "rawControlNames").([]string)
+		if bool_of(get(control, "stereo")) || len(names) > 1 {
+			return "face controls that move several shapes at once"
+		}
+		if bool_of(get(control, "eyelid")) || any_set(floats_of(get(control, "wrinkleScales"))) {
+			return "face controls for eyelids or wrinkles"
+		}
+	}
+	if len(elements_of(get(combination, "dominators"))) > 0 {
+		return "face controls that hold others back"
+	}
+	m := resolve_model(root)
+	if m == nil {
+		return ""
+	}
+	b := build_skeleton(root, m)
+	for e in b.bone_of {
+		if element_of(get(e, "shape")) != nil {
+			return "attachments"
+		}
+	}
+	for shape in b.shapes {
+		state := element_of(get(shape.mesh, "bindState"))
+		if state == nil {
+			state = element_of(get(shape.mesh, "currentState"))
+		}
+		format, _ := get(state, "vertexFormat").([]string)
+		for field in format {
+			at := strings.index_byte(field, '$')
+			switch at < 0 ? field : field[:at] {
+			case "position", "normal", "tangent", "texcoord", "blendweights", "blendindices", "jointWeights", "jointIndices", "balance":
+				continue
+			}
+			// All nothing is what it has without it.
+			values := floats_of(get(state, field))
+			if field == "color$0" || len(values) > 0 && !any_set(values) {
+				continue
+			}
+			return fmt.tprintf("painted vertex data (%s)", field)
+		}
+		if get(state, "color$0") != nil && len(floats_of(get(state, "color$0"))) == 0 {
+			return "vertex colours Toolgun does not read"
+		}
+		if shape.bone >= 0 && number_of(get(state, "jointCount"), 0) == 0 {
+			return "a part without skin that is fixed to a bone"
+		}
+	}
+	return ""
 }

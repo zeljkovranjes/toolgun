@@ -7,13 +7,13 @@ import "../domain"
 import "../jsondoc"
 import "../usecases"
 
-// Breakable Props in the words the CLI and the window share.
+// Gibs in the words the CLI and the window share.
 
-breakable_inches :: proc(v: f32, allocator := context.temp_allocator) -> string {
+gibs_inches :: proc(v: f32, allocator := context.temp_allocator) -> string {
 	return v >= 10 ? fmt.aprintf("%.1f in", v, allocator = allocator) : fmt.aprintf("%.2f in", v, allocator = allocator)
 }
 
-breakable_kilograms :: proc(v: f32, allocator := context.temp_allocator) -> string {
+gibs_kilograms :: proc(v: f32, allocator := context.temp_allocator) -> string {
 	switch {
 	case v >= 100:
 		return fmt.aprintf("%.0f kg", v, allocator = allocator)
@@ -24,7 +24,7 @@ breakable_kilograms :: proc(v: f32, allocator := context.temp_allocator) -> stri
 }
 
 // "16 pieces", with those they break into.
-breakable_count_text :: proc(r: usecases.Breakable_Result) -> string {
+gibs_count_text :: proc(r: usecases.Gibs_Result) -> string {
 	text := plural(len(r.bodies), "piece", "pieces")
 	if r.breaking > 0 {
 		return fmt.tprintf("%s, %d of them break again into %d", text, r.breaking, r.second)
@@ -33,19 +33,19 @@ breakable_count_text :: proc(r: usecases.Breakable_Result) -> string {
 }
 
 // Piece, style, size, mass, triangles, collision, surface.
-breakable_rows :: proc(r: usecases.Breakable_Result, allocator := context.temp_allocator) -> [][]string {
+gibs_rows :: proc(r: usecases.Gibs_Result, allocator := context.temp_allocator) -> [][]string {
 	context.allocator = allocator
 	rows := make([dynamic][]string)
 	append(&rows, row("piece", "cut as", "size", "mass", "triangles", "collision", "surface", "made on"))
 	for b, i in r.bodies {
 		p := r.cut.pieces[i]
 		again := len(b.pieces) > 0 ? fmt.aprintf(" (breaks into %d)", len(b.pieces)) : ""
-		append(&rows, row(fmt.aprintf("%d%s", i + 1, again), domain.FRACTURE_STYLE_NAMES[p.style], breakable_inches(domain.fracture_size(p), allocator), breakable_kilograms(b.mass, allocator), fmt.aprintf("%d", len(p.mesh.indices) / 3), strings.clone(lod_shapes_text(b.shapes)), b.surface, b.local ? "each player's machine" : "the host"))
+		append(&rows, row(fmt.aprintf("%d%s", i + 1, again), domain.FRACTURE_STYLE_NAMES[p.style], gibs_inches(domain.fracture_size(p), allocator), gibs_kilograms(b.mass, allocator), fmt.aprintf("%d", len(p.mesh.indices) / 3), strings.clone(lod_shapes_text(b.shapes)), b.surface, b.local ? "each player's machine" : "the host"))
 	}
 	return rows[:]
 }
 
-breakable_json :: proc(session: usecases.Breakable_Session, settings: usecases.Breakable_Settings, r: usecases.Breakable_Result, w: usecases.Breakable_Written, total: f64, allocator := context.temp_allocator) -> string {
+gibs_json :: proc(session: usecases.Gibs_Session, settings: usecases.Gibs_Settings, r: usecases.Gibs_Result, w: usecases.Gibs_Written, total: f64, allocator := context.temp_allocator) -> string {
 	context.allocator = allocator
 	num :: proc(v: f64) -> jsondoc.Value {
 		return jsondoc.Number(fmt.tprintf("%.6g", v))
@@ -58,21 +58,32 @@ breakable_json :: proc(session: usecases.Breakable_Session, settings: usecases.B
 	jsondoc.set(&root, "parts", num(f64(r.cut.parts)))
 	jsondoc.set(&root, "by_parts", r.cut.by_parts)
 	saved := make(jsondoc.Object)
-	for key in usecases.BREAKABLE_KEYS {
-		jsondoc.set(&saved, key, usecases.breakable_get(settings, key))
+	for key in usecases.GIBS_KEYS {
+		jsondoc.set(&saved, key, usecases.gibs_get(settings, key))
 	}
 	jsondoc.set(&root, "settings", saved)
+	sections := make(jsondoc.Array)
+	for s in r.cut.sections {
+		append(&sections, s.name != "" ? s.name : "rest")
+	}
+	jsondoc.set(&root, "sections", sections)
+	cut := make(jsondoc.Array)
+	for s in r.cut.sliced {
+		append(&cut, s.cut)
+	}
+	jsondoc.set(&root, "slices_cut", cut)
 	jsondoc.set(&root, "volume", num(r.cut.volume))
 	jsondoc.set(&root, "volume_error", num(r.volume_error))
 	jsondoc.set(&root, "smallest", num(f64(r.cut.smallest)))
 	jsondoc.set(&root, "mass", num(f64(r.mass)))
 	jsondoc.set(&root, "hulls", num(f64(r.hulls)))
-	list :: proc(pieces: []domain.Fracture_Piece, bodies: []usecases.Breakable_Body) -> jsondoc.Array {
+	list :: proc(pieces: []domain.Fracture_Piece, bodies: []usecases.Gibs_Body) -> jsondoc.Array {
 		out := make(jsondoc.Array)
 		for b, i in bodies {
 			p := pieces[i]
 			o := make(jsondoc.Object)
 			jsondoc.set(&o, "style", domain.FRACTURE_STYLE_NAMES[p.style])
+			jsondoc.set(&o, "part", num(f64(p.section)))
 			jsondoc.set(&o, "size", num(f64(domain.fracture_size(p))))
 			jsondoc.set(&o, "volume", num(p.volume))
 			jsondoc.set(&o, "mass", num(f64(b.mass)))
@@ -117,10 +128,10 @@ breakable_json :: proc(session: usecases.Breakable_Session, settings: usecases.B
 
 // The command that writes what the window would: the settings that are not
 // the ones the command starts from.
-breakable_command :: proc(model, to: string, settings, start: usecases.Breakable_Settings, reset: bool, allocator := context.temp_allocator) -> string {
+gibs_command :: proc(model, to: string, settings, start: usecases.Gibs_Settings, reset: bool, allocator := context.temp_allocator) -> string {
 	context.allocator = allocator
 	b := strings.builder_make()
-	strings.write_string(&b, "toolgun breakable ")
+	strings.write_string(&b, "toolgun gibs ")
 	strings.write_string(&b, shell_word(model != "" ? model : "MODEL"))
 	if to != "" {
 		fmt.sbprintf(&b, " --to %s", shell_word(to))
@@ -128,9 +139,9 @@ breakable_command :: proc(model, to: string, settings, start: usecases.Breakable
 	if reset {
 		strings.write_string(&b, " --reset")
 	}
-	for key in usecases.BREAKABLE_KEYS {
-		value := usecases.breakable_get(settings, key)
-		if value != usecases.breakable_get(start, key) {
+	for key in usecases.GIBS_KEYS {
+		value := usecases.gibs_get(settings, key)
+		if value != usecases.gibs_get(start, key) {
 			if strings.has_prefix(value, "-") {
 				// A point may start with a minus; as --impact=-1,0,0 it reads.
 				fmt.sbprintf(&b, " --%s=%s", key, shell_word(value))
@@ -140,4 +151,24 @@ breakable_command :: proc(model, to: string, settings, start: usecases.Breakable
 		}
 	}
 	return strings.to_string(b)
+}
+
+// A part's name as a person says it: "Left arm" for arm_l. Other names stay
+// as the model has them.
+gibs_part_name :: proc(name: string) -> string {
+	names := [?][2]string{{"head", "Head"}, {"chest", "Chest"}, {"arm", "arm"}, {"forearm", "forearm"}, {"hand", "hand"}, {"leg", "leg"}, {"shin", "shin"}, {"foot", "foot"}}
+	side := ""
+	stem := name
+	switch {
+	case strings.has_suffix(name, "_l"):
+		side, stem = "Left ", name[:len(name) - 2]
+	case strings.has_suffix(name, "_r"):
+		side, stem = "Right ", name[:len(name) - 2]
+	}
+	for n, i in names {
+		if n[0] == stem && (side != "") == (i > 1) {
+			return strings.concatenate({side, n[1]}, context.temp_allocator)
+		}
+	}
+	return name
 }

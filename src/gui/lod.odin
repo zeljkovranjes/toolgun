@@ -182,7 +182,7 @@ lod_result :: proc() -> ^usecases.Lod_Result {
 	return &s.built.lod.result
 }
 
-// Breakable Props reads the same.
+// Gibs reads the same.
 LOD_READS := [?]string{".vmdl", ".fbx", ".glb", ".gltf", ".obj", ".dmx"}
 
 lod_open_file :: proc(path: string, again := false) {

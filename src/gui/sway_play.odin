@@ -191,8 +191,10 @@ sway_clip_begin :: proc() {
 	clear(&p.bones)
 	p.ratio = 1
 	if p.own {
+		// Soft bones put in or taken out leave the others other numbers.
+		own := from.sway.session.source.skeleton.bones
 		for i in 0 ..< p.clip.clip.bone_count {
-			append(&p.bones, i < len(skeleton.bones) ? i : -1)
+			append(&p.bones, i < len(own) ? model.find_bone(skeleton, own[i].name) : -1)
 		}
 	} else {
 		// The model's bones beside the Human's: how much longer they are.

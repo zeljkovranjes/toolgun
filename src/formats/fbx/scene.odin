@@ -1683,3 +1683,31 @@ texture_source :: proc(s: ^Loaded, texture: int) -> (source: model.Texture_Sourc
 	}
 	return
 }
+
+// What of a model's file read does not take, so that writing the model again
+// would lose it; "" for nothing.
+kept_out :: proc(data: []byte) -> string {
+	context.allocator = context.temp_allocator
+	s: Loaded
+	if load(&s, data, true) != "" {
+		return ""
+	}
+	for object in s.objects {
+		if object.class != "Geometry" {
+			continue
+		}
+		uvs := 0
+		for c in object.node.children {
+			switch c.name {
+			case "LayerElementColor":
+				return "vertex colours"
+			case "LayerElementUV":
+				uvs += 1
+			}
+		}
+		if uvs > 1 {
+			return "a second set of texture coordinates"
+		}
+	}
+	return ""
+}

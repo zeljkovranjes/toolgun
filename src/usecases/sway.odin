@@ -326,6 +326,10 @@ Sway_Write_Request :: struct {
 	to:        string,
 	dry_run:   bool,
 	no_backup: bool,
+	// Soft bones to put in and take out; the session is the one with them in
+	// (soft_session), before the one the model was read as.
+	soft:      Soft_Request,
+	before:    ^Sway_Session,
 }
 
 Sway_Write_Result :: struct {
@@ -372,7 +376,7 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 		if result.bones == 0 {
 			return result, "nothing to write: every chain is switched off"
 		}
-		export, export_error := retarget_export(s, source.path, request.to, {dry_run = request.dry_run}, engine_path)
+		export, export_error := retarget_export(s, source.path, request.to, {dry_run = request.dry_run, soft = request.soft}, engine_path)
 		if export_error != "" {
 			return result, export_error
 		}
@@ -423,7 +427,14 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 		return result, own_error
 	}
 	result.replaced = !vmdl.sway_empty(own)
-	if result.bones == 0 && !result.replaced {
+	softened: []Soft_File
+	if soft_asked(request.soft) {
+		soft_error: string
+		if text, softened, soft_error = soft_files(s, request.before^, request.soft, text, path, engine_path); soft_error != "" {
+			return result, soft_error
+		}
+	}
+	if result.bones == 0 && !result.replaced && len(softened) == 0 {
 		return result, "nothing to write: every chain is switched off and the model sways nothing"
 	}
 	result.model_file = path
@@ -433,6 +444,15 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 		append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(path)})
 	}
 	append(&files, Output_File{path = path, kind = .Model, note = "loose-bone bodies and joints"})
+	stamp := backup_stamp()
+	old := make([]string, len(softened), context.temp_allocator)
+	for f, i in softened {
+		if f.exists && !request.no_backup {
+			old[i] = backup_path(s, f.path, stamp)
+			append(&files, Output_File{path = old[i], kind = .Backup, note = filepath.base(f.path)})
+		}
+		append(&files, Output_File{path = f.path, kind = .Mesh, note = "the skin with its soft bones"})
+	}
 	result.files, result.notes = files[:], notes[:]
 	// A bone sways or is part of a ragdoll: its other body makes way.
 	names := make([dynamic]string, context.temp_allocator)
@@ -466,6 +486,14 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	}
 	if backup != "" && !s.files.copy_file(path, backup) {
 		return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
+	}
+	for f, i in softened {
+		if old[i] != "" && !s.files.copy_file(f.path, old[i]) {
+			return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", f.path, old[i])
+		}
+		if !write_bytes(s, f.path, f.data) {
+			return result, fmt.aprintf("cannot write %s; the model is unchanged", f.path)
+		}
 	}
 	if !write_bytes(s, path, transmute([]byte)spliced) {
 		if backup == "" {
