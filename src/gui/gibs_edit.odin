@@ -530,6 +530,14 @@ part_choice :: proc() -> int {
 		return -1
 	}
 	at := result.cut.sections[part].choice
+	if at < 0 && s.part_at != {} {
+		// Chosen since these pieces were begun.
+		for c, i in s.settings.cut.choices {
+			if c.at == s.part_at {
+				return i
+			}
+		}
+	}
 	return at < len(s.settings.cut.choices) ? at : -1
 }
 
@@ -571,6 +579,8 @@ part_choose :: proc(choice: Maybe(domain.Fracture_Choice)) {
 	list := make([dynamic]domain.Fracture_Choice, context.temp_allocator)
 	append(&list, ..s.settings.cut.choices)
 	if c, given := choice.?; given {
+		// How the part is found again in the next pieces.
+		s.part_at = c.at
 		if index >= 0 {
 			list[index] = c
 		} else {
@@ -649,13 +659,13 @@ gibs_edit_built :: proc() {
 			s.selected, s.part_at = -1, {}
 		}
 	}
-	if s.part >= 0 {
-		// It may lie on the other half of a part that was sliced.
-		s.part_at = {}
-	}
 	if s.stale {
 		// Changed again meanwhile: the next pieces say what the slice left.
 		return
+	}
+	if s.part >= 0 {
+		// It may lie on the other half of a part that was sliced.
+		s.part_at = {}
 	}
 	if last := len(s.settings.cut.slices) - 1; s.longer > 0 && last >= 0 && last < len(result.cut.sliced) {
 		s.longer -= 1

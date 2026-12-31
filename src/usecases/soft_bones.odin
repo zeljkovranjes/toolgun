@@ -301,12 +301,14 @@ drawn_elsewhere :: proc(s: Services, file, out: string) -> bool {
 		s:                      Services,
 		path, name, folder, out: string,
 	}
-	look :: proc(q: ^Search, folder: string) -> bool {
+	// A link may lead back to where it is.
+	LINKS :: 2
+	look :: proc(q: ^Search, folder: string, links: int) -> bool {
 		entries, _ := q.s.files.list_directory(folder, context.temp_allocator)
 		for e in entries {
 			path := join({folder, e.name}, context.temp_allocator)
 			if e.kind == .Directory {
-				if !e.link && look(q, path) {
+				if through := links + int(e.link); through <= LINKS && look(q, path, through) {
 					return true
 				}
 				continue
@@ -329,16 +331,18 @@ drawn_elsewhere :: proc(s: Services, file, out: string) -> bool {
 		}
 		return false
 	}
-	layout := output_layout(file)
-	name := strings.to_lower(filepath.base(file), context.temp_allocator)
+	// Where Assets is shows only in the whole path.
+	whole := s.files.absolute_path(file, context.temp_allocator)
+	layout := output_layout(whole)
+	name := strings.to_lower(filepath.base(whole), context.temp_allocator)
 	q := Search {
 		s      = s,
 		path   = fmt.tprintf("\"%s\"", strings.to_lower(sbox_path({layout.prefix, name}, context.temp_allocator), context.temp_allocator)),
 		name   = fmt.tprintf("\"%s\"", name),
-		folder = filepath.dir(file),
+		folder = filepath.dir(whole),
 		out    = out,
 	}
-	return look(&q, layout.root)
+	return look(&q, layout.root, 0)
 }
 
 // A soft bone just put in bounces, also in a model that says which of its
