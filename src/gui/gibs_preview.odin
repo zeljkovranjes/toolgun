@@ -467,17 +467,22 @@ gibs_view :: proc() -> Gibs_View {
 	return {preview.rows, preview.origin, preview.scale, preview.view.look}
 }
 
-// The piece under the pointer and the place on the model it covers.
-gibs_pick :: proc(at: [2]f32) -> (piece: int, point: [3]f32, found: bool) {
+// The piece under the pointer and the place on the model it covers; with a
+// part, that part's alone, whatever is before it.
+gibs_pick :: proc(at: [2]f32, part := -1) -> (piece: int, point: [3]f32, found: bool) {
 	view := &preview.view
 	if len(preview.bodies) == 0 || preview.scale <= 0 || preview.stale || preview.of != app.gibs.built {
 		return
 	}
+	pieces := gibs_result().cut.pieces
 	near := -max(f32)
 	flat :: proc(p: [3]f32) -> (q: [2]f32, depth: f32) {
 		return project(preview.rows, preview.origin, preview.scale, preview.view.look, p)
 	}
 	for t in view.triangles {
+		if part >= 0 && pieces[preview.piece_of[t[0]]].section != part {
+			continue
+		}
 		a, da := flat(view.positions[t[0]])
 		b, db := flat(view.positions[t[1]])
 		c, dc := flat(view.positions[t[2]])

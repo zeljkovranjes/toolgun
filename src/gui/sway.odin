@@ -322,6 +322,7 @@ sway_poll :: proc() {
 			// The chains hold their bones by number.
 			// Written with its soft bones, it has them now itself.
 			written := s.soft.written
+			s.soft.unread = false
 			again := !written && job_again(s.opening, s.opened) && domain.same_bones(s.opening.sway.session.source.skeleton, s.opened.sway.session.source.skeleton)
 			s.opening.again = again
 			s.view_of = nil
@@ -352,6 +353,7 @@ sway_poll :: proc() {
 			project_model_opened(s.path, bones = true)
 		} else {
 			project_model_failed(s.path)
+			s.soft.unread ||= s.soft.written
 			s.soft.written = false
 			s.error = strings.clone(s.opening.error, ui.ctx.allocator)
 			if s.opened != nil {
@@ -429,6 +431,8 @@ sway_blocked :: proc() -> string {
 		return "Reading the model…"
 	case session == nil:
 		return "Open a rigged model first."
+	case s.soft.unread:
+		return "The model was written but could not be read again. Open it once more."
 	case len(s.chains) == 0:
 		return s.soft.made ? "" : "Add a soft bone, or a loose bone by name, first."
 	}

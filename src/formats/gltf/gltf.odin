@@ -1513,3 +1513,24 @@ int_text :: proc(value: int) -> string {
 	}
 	return string(buffer[at:])
 }
+
+// What of a model's file read does not take, so that writing the model again
+// would lose it; "" for nothing.
+kept_out :: proc(data: []byte, loader: Loader) -> string {
+	context.allocator = context.temp_allocator
+	d: Document
+	if load(&d, data, loader, true) != "" {
+		return ""
+	}
+	for mesh in array_of(d.root, "meshes") {
+		for primitive in array_of(mesh, "primitives") {
+			attributes := object_of(primitive, "attributes")
+			for field in ([?][2]string{{"COLOR_0", "vertex colours"}, {"TEXCOORD_1", "a second set of texture coordinates"}, {"JOINTS_1", "skin on more than four bones"}}) {
+				if _, has := object_get(attributes, field[0]); has {
+					return field[1]
+				}
+			}
+		}
+	}
+	return ""
+}

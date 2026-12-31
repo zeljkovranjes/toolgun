@@ -269,6 +269,14 @@ soft_bones_keep_what_a_mesh_has :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(back.colors, mesh.colors))
 	testing.expect(t, len(back.extra_uvs) == 1 && slice.equal(back.extra_uvs[0], mesh.extra_uvs[0]))
 	testing.expect_value(t, dmx.kept_out(data), "")
+	// Data painted in another program is named, unless there is nothing in it.
+	for value in ([2]string{"0", "1"}) {
+		painted, _ := strings.replace(string(data), `"color$0"`, `"cloth_enable$0"`, 1)
+		painted, _ = strings.replace(painted, `"position$0" "vector3_array"`, fmt.tprintf("\"cloth_enable$0\" \"float_array\" [ \"%s\" ]\n\"position$0\" \"vector3_array\"", value), 1)
+		if testing.expect(t, strings.contains(painted, `"cloth_enable$0" "float_array"`), "the file is written otherwise now") {
+			testing.expect_value(t, strings.contains(dmx.kept_out(transmute([]byte)painted), "cloth_enable"), value == "1")
+		}
+	}
 	stereo, _ := strings.replace_all(string(data), `"stereo" "bool" "0"`, `"stereo" "bool" "1"`)
 	testing.expect(t, stereo == string(data) || dmx.kept_out(transmute([]byte)stereo) != "")
 }
@@ -365,4 +373,33 @@ soft_bones_are_written_beside_the_models_own_mesh :: proc(t: ^testing.T) {
 	testing.expect_value(t, write(s, &fourth, {spots = {belly}}), "")
 	testing.expect(t, read_text(shared) == kept, "the other model's mesh was written over")
 	testing.expect(t, strings.contains(read_text(other), "other_soft.dmx"))
+
+	// So does a copy with the model's own name in another folder, which then
+	// writes over its own file and makes no more of them.
+	copied := join(folder, "Assets", "models", "copy", "person.vmdl")
+	put_file(t, copied, text)
+	for name in ([2]string{"soft_7", "soft_8"}) {
+		session, was_read := soft_opened(t, s, copied)
+		if !was_read {
+			return
+		}
+		belly.name = name
+		testing.expect_value(t, write(s, &session, {spots = {belly}}), "")
+		testing.expect(t, read_text(shared) == kept, "the copied model's mesh was written over")
+		testing.expect(t, strings.contains(read_text(copied), "/person_soft_2.dmx"))
+	}
+}
+
+// The same command run twice must not put a second bone of a name in, and one
+// that takes a bone out may use its name again.
+@(test)
+soft_names_are_taken_once :: proc(t: ^testing.T) {
+	skeleton := domain.Skeleton{bones = {{name = "Hips", parent = -1}, {name = "soft_1_l", parent = 0}, {name = "soft_1_r", parent = 0}, {name = "Soft_2", parent = 0}}}
+	testing.expect(t, domain.soft_taken(skeleton, "soft_1"))
+	testing.expect(t, domain.soft_taken(skeleton, "soft_1_l"))
+	testing.expect(t, domain.soft_taken(skeleton, "soft_2"))
+	testing.expect(t, !domain.soft_taken(skeleton, "soft_3"))
+	testing.expect(t, domain.soft_taken(skeleton, "soft_1", {"soft_1_l"}), "its other side stays")
+	testing.expect(t, !domain.soft_taken(skeleton, "soft_1", {"soft_1_l", "soft_1_r"}))
+	testing.expect_value(t, domain.soft_name(skeleton, {{name = "soft_3"}}, context.temp_allocator), "soft_4")
 }

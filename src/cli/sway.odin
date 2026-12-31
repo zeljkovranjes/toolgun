@@ -6,7 +6,6 @@ import "core:strings"
 import "core:time"
 
 import "../domain"
-import "../formats/model"
 import "../presenters"
 import "../usecases"
 
@@ -97,10 +96,12 @@ sway_command :: proc(s: usecases.Services, args: []string) -> int {
 			if spot.name == "" {
 				spot.name = domain.soft_name(session.source.skeleton, spots[:], context.temp_allocator)
 			}
+			taken := domain.soft_taken(session.source.skeleton, spot.name, out[:])
 			for other, k in spots {
-				if k != i && other.name == spot.name || model.find_bone(session.source.skeleton, spot.name) >= 0 {
-					return failure(fmt.tprintf("there is a soft bone named %s already", spot.name))
-				}
+				taken ||= k != i && strings.equal_fold(domain.soft_stem(other.name), domain.soft_stem(spot.name))
+			}
+			if taken {
+				return failure(fmt.tprintf("there is a soft bone named %s already", spot.name))
 			}
 			if len(domain.soft_bones(session.source.skeleton, session.source.meshes, spots[i:][:1], context.temp_allocator)) == 0 {
 				return failure(fmt.tprintf("no bone moves the skin around %g, %g, %g", spot.at.x, spot.at.y, spot.at.z))
@@ -111,7 +112,7 @@ sway_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	detect := time.tick_now()
 	chains, height := usecases.sway_chains(session)
-	usecases.soft_bounce(before, chains[:], height)
+	usecases.soft_bounce(before, out[:], chains[:], height)
 	if _, clear := parsed.flags["clear"]; clear {
 		for &c in chains {
 			c.settings, c.custom, c.edited = {}, false, true

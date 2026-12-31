@@ -511,19 +511,20 @@ public sealed class ToolgunGibsHealth : Component, Component.IDamageable
 {
 	[Property, Sync( SyncFlags.FromHost )] public float Health { get; set; } = 100;
 
-	private float _full;
+	/// <summary>The health it started with.</summary>
+	[Sync( SyncFlags.FromHost )] public float FullHealth { get; private set; }
 
 	/// <summary>Gives it the health it started with. Restore on Gibs does this.</summary>
 	public void Refill()
 	{
-		if ( _full > 0 ) Health = _full;
+		if ( FullHealth > 0 ) Health = FullHealth;
 	}
 
 	private ToolgunGibs Gibs => GetComponent<ToolgunGibs>() ?? GetComponentInParent<ToolgunGibs>() ?? GetComponentInChildren<ToolgunGibs>();
 
 	protected override void OnStart()
 	{
-		_full = Health;
+		if ( Networking.IsHost ) FullHealth = Health;
 		// Something for a shot to hit, when the character has nothing yet.
 		var body = Gibs?.Body ?? GetComponentInChildren<SkinnedModelRenderer>();
 		if ( !body.IsValid() || body.Model is null || GetComponentInChildren<ModelHitboxes>( true ).IsValid() || GetComponentInChildren<Collider>( true ).IsValid() ) return;

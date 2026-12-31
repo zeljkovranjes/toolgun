@@ -57,20 +57,43 @@ soft_is :: proc(name: string) -> bool {
 	return c >= '0' && c <= '9'
 }
 
+// A soft bone's name without its side: a pair and a single one of a name are
+// the same spot's.
+soft_stem :: proc(name: string) -> string {
+	local := name[strings.last_index_any(name, ":|") + 1:]
+	if n := len(local) - 2; n > 0 && (strings.equal_fold(local[n:], "_l") || strings.equal_fold(local[n:], "_r")) {
+		return local[:n]
+	}
+	return local
+}
+
+// Whether a bone of the model, but for those that go, has a spot's name.
+soft_taken :: proc(skeleton: Skeleton, name: string, out: []string = nil) -> bool {
+	search: for b in skeleton.bones {
+		if !strings.equal_fold(soft_stem(b.name), soft_stem(name)) {
+			continue
+		}
+		for o in out {
+			if o == b.name {
+				continue search
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // A name no bone of the model and no spot has.
 soft_name :: proc(skeleton: Skeleton, spots: []Soft_Spot, allocator := context.allocator) -> string {
 	search: for n := 1;; n += 1 {
 		name := fmt.tprintf("%s%d", SOFT_PREFIX, n)
 		for s in spots {
-			if s.name == name {
+			if strings.equal_fold(soft_stem(s.name), name) {
 				continue search
 			}
 		}
-		for b in skeleton.bones {
-			local := b.name[strings.last_index_any(b.name, ":|") + 1:]
-			if strings.equal_fold(local, name) || len(local) == len(name) + 2 && strings.equal_fold(local[:len(name)], name) && local[len(name)] == '_' {
-				continue search
-			}
+		if soft_taken(skeleton, name) {
+			continue
 		}
 		return strings.clone(name, allocator)
 	}

@@ -39,6 +39,8 @@ Sway_Soft :: struct {
 	radius:  f32,
 	// The file was written with them: they are its own once it is read again.
 	written: bool,
+	// And could not be read again, so what is shown is not what is in it.
+	unread:  bool,
 	// How much each point of the view gives, and for which bones that is.
 	shares:  []f32,
 	shared:  string,
@@ -157,7 +159,8 @@ sway_soft_build :: proc() {
 		if len(names[i]) == 1 && domain.soft_is(names[i][0]) {
 			// Measured again below: its size may be another.
 			before[names[i][0]] = c
-			before[soft_stem(names[i][0])] = c
+			// A pair keeps its settings when it becomes one.
+			before[domain.soft_stem(names[i][0])] = c
 			continue
 		}
 		moved := c
@@ -193,7 +196,7 @@ sway_soft_build :: proc() {
 		chain.reason = "its name, a soft bone's"
 		was, had := before[b.name]
 		if !had {
-			was, had = before[soft_stem(b.name)]
+			was, had = before[domain.soft_stem(b.name)]
 		}
 		if had {
 			chain.settings, chain.preset, chain.hold, chain.custom = was.settings, was.preset, was.hold, was.custom
@@ -242,12 +245,6 @@ soft_shown :: proc(bone, spot: string) -> bool {
 sway_soft_held :: proc() -> bool {
 	s := &app.sway
 	return s.soft.made && s.writing != nil || s.soft.written
-}
-
-// The spot's name in a bone's: a pair keeps its settings when it becomes one.
-@(private = "file")
-soft_stem :: proc(bone: string) -> string {
-	return strings.has_suffix(bone, "_l") || strings.has_suffix(bone, "_r") ? bone[:len(bone) - 2] : bone
 }
 
 sway_soft_keys :: proc() {

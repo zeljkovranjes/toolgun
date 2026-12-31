@@ -1202,6 +1202,16 @@ base_name :: proc(path: string) -> string {
 	return strings.trim_suffix(name, ".vmat")
 }
 
+@(private = "file")
+any_set :: proc(values: []f32) -> bool {
+	for v in values {
+		if v != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // What of a model's file read does not take, so that writing the model again
 // would lose it; "" for nothing.
 kept_out :: proc(data: []byte) -> string {
@@ -1216,6 +1226,9 @@ kept_out :: proc(data: []byte) -> string {
 		if bool_of(get(control, "stereo")) || len(names) > 1 {
 			return "face controls that move several shapes at once"
 		}
+		if bool_of(get(control, "eyelid")) || any_set(floats_of(get(control, "wrinkleScales"))) {
+			return "face controls for eyelids or wrinkles"
+		}
 	}
 	if len(elements_of(get(combination, "dominators"))) > 0 {
 		return "face controls that hold others back"
@@ -1225,10 +1238,29 @@ kept_out :: proc(data: []byte) -> string {
 		return ""
 	}
 	b := build_skeleton(root, m)
+	for e in b.bone_of {
+		if element_of(get(e, "shape")) != nil {
+			return "attachments"
+		}
+	}
 	for shape in b.shapes {
 		state := element_of(get(shape.mesh, "bindState"))
 		if state == nil {
 			state = element_of(get(shape.mesh, "currentState"))
+		}
+		format, _ := get(state, "vertexFormat").([]string)
+		for field in format {
+			at := strings.index_byte(field, '$')
+			switch at < 0 ? field : field[:at] {
+			case "position", "normal", "tangent", "texcoord", "blendweights", "blendindices", "jointWeights", "jointIndices", "balance":
+				continue
+			}
+			// All nothing is what it has without it.
+			values := floats_of(get(state, field))
+			if field == "color$0" || len(values) > 0 && !any_set(values) {
+				continue
+			}
+			return fmt.tprintf("painted vertex data (%s)", field)
 		}
 		if get(state, "color$0") != nil && len(floats_of(get(state, "color$0"))) == 0 {
 			return "vertex colours Toolgun does not read"

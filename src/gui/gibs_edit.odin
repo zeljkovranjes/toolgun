@@ -219,6 +219,8 @@ cut_delete :: proc(index: int) {
 		}
 	}
 	cuts_use(list[:])
+	// Not the cut before it.
+	s.longer = 0
 	s.cut, s.part = -1, -1
 }
 
@@ -393,15 +395,19 @@ gibs_edit_input :: proc(over: bool) -> bool {
 		// Drawn over one part it cuts that one, not what lies behind it; over
 		// several it goes all the way through.
 		over, on := s.part, Maybe([3]f32){}
+		SAMPLES :: 48
+		any := false
 		if over >= 0 {
+			for k in 0 ..= SAMPLES {
+				_, _, found := gibs_pick(linalg.lerp(s.drag_from, ui.pointer, f32(k) / SAMPLES), over)
+				any ||= found
+			}
 			if s.part_at != {} {
 				on = s.part_at
 			} else if point, ok := part_point(result, over); ok {
 				on = point
 			}
 		} else {
-			SAMPLES :: 48
-			any := false
 			for k in 0 ..= SAMPLES {
 				piece, point, found := gibs_pick(linalg.lerp(s.drag_from, ui.pointer, f32(k) / SAMPLES))
 				if !found {
@@ -415,10 +421,10 @@ gibs_edit_input :: proc(over: bool) -> bool {
 				}
 				over, on = section, point
 			}
-			if !any {
-				// Beside the model, where it would cut what lies far behind.
-				return true
-			}
+		}
+		if !any {
+			// Beside it, where the line would grow until it cuts what is far away.
+			return true
 		}
 		if over >= 0 && over < len(result.cut.sections) {
 			lo, hi = result.cut.sections[over].lo, result.cut.sections[over].hi
@@ -627,14 +633,25 @@ gibs_edit_built :: proc() {
 		s.part = -1
 	}
 	if s.part < 0 && s.selected >= 0 && len(sections) > 0 {
-		// The piece picked is of a part now.
-		if index := part_choice(); index >= 0 {
+		// The piece picked is of a part now, which has what was chosen for the
+		// place it was picked at: the pieces have other numbers.
+		for c, index in s.settings.cut.choices {
+			if s.part_at == {} || c.at != s.part_at {
+				continue
+			}
 			for section, k in sections {
 				if section.choice == index {
 					s.part, s.selected = k, -1
 				}
 			}
 		}
+		if s.selected >= 0 && !s.stale {
+			s.selected, s.part_at = -1, {}
+		}
+	}
+	if s.part >= 0 {
+		// It may lie on the other half of a part that was sliced.
+		s.part_at = {}
 	}
 	if s.stale {
 		// Changed again meanwhile: the next pieces say what the slice left.

@@ -2,6 +2,7 @@
 // written into mesh files of their own beside the model's.
 package usecases
 
+import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
 import "core:slice"
@@ -10,6 +11,7 @@ import "core:strings"
 import "../domain"
 import "../formats/dmx"
 import "../formats/fbx"
+import "../formats/gltf"
 import "../formats/model"
 import "../formats/vmdl"
 
@@ -247,6 +249,9 @@ kept_out :: proc(s: Services, file: string) -> string {
 		return dmx.kept_out(data)
 	case ".fbx":
 		return fbx.kept_out(data)
+	case ".glb", ".gltf":
+		folder := Folder_Loader{s, filepath.dir(file)}
+		return gltf.kept_out(data, {load_relative, &folder})
 	}
 	return ""
 }
@@ -254,7 +259,7 @@ kept_out :: proc(s: Services, file: string) -> string {
 // Where a model's mesh file with soft bones goes: beside the file it is made
 // from, or beside the model when that lies in the s&box install. It carries
 // the model's name, as another model may draw the same file, and only the one
-// the model draws already is written over.
+// this model alone draws already is written over.
 @(private = "file")
 soft_place :: proc(s: Services, file, out, engine_path: string, made: []Soft_File) -> (path, name: string) {
 	stem, own := filepath.stem(file), strings.to_lower(filepath.stem(out), context.temp_allocator)
@@ -264,11 +269,16 @@ soft_place :: proc(s: Services, file, out, engine_path: string, made: []Soft_Fil
 	}
 	ending := strings.concatenate({own, SOFT_SUFFIX}, context.temp_allocator)
 	base := strings.equal_fold(stem, own) ? ending : fmt.tprintf("%s_%s", stem, ending)
-	if strings.equal_fold(stem, ending) || strings.has_suffix(strings.to_lower(stem, context.temp_allocator), strings.concatenate({"_", ending}, context.temp_allocator)) {
-		if strings.equal_fold(filepath.ext(file), ".dmx") && folder == filepath.dir(file) {
+	// The number a name got because it was taken.
+	plain := stem
+	if at := strings.last_index_byte(stem, '_'); at > 0 && at + 1 < len(stem) && strings.trim_left(stem[at + 1:], "0123456789") == "" {
+		plain = stem[:at]
+	}
+	if strings.equal_fold(plain, ending) || strings.has_suffix(strings.to_lower(plain, context.temp_allocator), strings.concatenate({"_", ending}, context.temp_allocator)) {
+		if strings.equal_fold(filepath.ext(file), ".dmx") && folder == filepath.dir(file) && !drawn_elsewhere(s, file, out) {
 			return strings.clone(file), stem
 		}
-		base = stem
+		base = plain
 	}
 	for n := 1;; n += 1 {
 		name = n == 1 ? strings.clone(base) : fmt.aprintf("%s_%d", base, n)
@@ -283,11 +293,59 @@ soft_place :: proc(s: Services, file, out, engine_path: string, made: []Soft_Fil
 	}
 }
 
+// Whether a model of the project other than out draws a mesh file: a copied
+// model draws the same ones, whatever it is called.
+@(private = "file")
+drawn_elsewhere :: proc(s: Services, file, out: string) -> bool {
+	Search :: struct {
+		s:                      Services,
+		path, name, folder, out: string,
+	}
+	look :: proc(q: ^Search, folder: string) -> bool {
+		entries, _ := q.s.files.list_directory(folder, context.temp_allocator)
+		for e in entries {
+			path := join({folder, e.name}, context.temp_allocator)
+			if e.kind == .Directory {
+				if !e.link && look(q, path) {
+					return true
+				}
+				continue
+			}
+			if e.kind != .File || !strings.equal_fold(filepath.ext(e.name), ".vmdl") || q.s.files.same(path, q.out) {
+				continue
+			}
+			// A project has many models, some large: none is kept.
+			data, ok := q.s.files.read_file(path, runtime.heap_allocator())
+			if !ok {
+				continue
+			}
+			defer delete(data, runtime.heap_allocator())
+			for &c in data {
+				c = c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? c + 32 : c
+			}
+			if strings.contains(string(data), q.path) || folder == q.folder && strings.contains(string(data), q.name) {
+				return true
+			}
+		}
+		return false
+	}
+	layout := output_layout(file)
+	name := strings.to_lower(filepath.base(file), context.temp_allocator)
+	q := Search {
+		s      = s,
+		path   = fmt.tprintf("\"%s\"", strings.to_lower(sbox_path({layout.prefix, name}, context.temp_allocator), context.temp_allocator)),
+		name   = fmt.tprintf("\"%s\"", name),
+		folder = filepath.dir(file),
+		out    = out,
+	}
+	return look(&q, layout.root)
+}
+
 // A soft bone just put in bounces, also in a model that says which of its
 // chains sway: it says nothing of one it did not have.
-soft_bounce :: proc(before: Sway_Session, chains: []domain.Sway_Chain, height: f32) {
+soft_bounce :: proc(before: Sway_Session, out: []string, chains: []domain.Sway_Chain, height: f32) {
 	for &c in chains {
-		if !domain.soft_is(c.name) || model.find_bone(before.source.skeleton, c.name) >= 0 {
+		if !domain.soft_is(c.name) || model.find_bone(before.source.skeleton, c.name) >= 0 && !slice.contains(out, c.name) {
 			continue
 		}
 		domain.sway_set_preset(&c, .Bounce, height)
