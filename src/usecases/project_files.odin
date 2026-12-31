@@ -93,8 +93,8 @@ project_model_for :: proc(s: Services, project, kept: string, reads: []string, b
 }
 
 // A model with its pieces made of the same file before is replaced.
-breakable_own_output :: proc(s: Services, path, source: string) -> bool {
-	_, record, found := breakable_saved(s, path, context.temp_allocator)
+gibs_own_output :: proc(s: Services, path, source: string) -> bool {
+	_, record, found := gibs_saved(s, path, context.temp_allocator)
 	return found && record.source == s.files.absolute_path(source, context.temp_allocator)
 }
 

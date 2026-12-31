@@ -179,7 +179,7 @@ Usage:
   toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR] (disabled)
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
                           [--animation-only] [--overwrite] [--dry-run] [--json]
-  toolgun breakable MODEL [--to NEW.vmdl] [--reset]
+  toolgun gibs MODEL [--to NEW.vmdl] [--reset]
                           [--preset window|crate|vase|brick-wall|metal-barrel|explosive-barrel]
                           [--style auto|glass|wood|stone|metal|parts] [--parts auto|on|off]
                           [--pieces N] [--variation 0..1] [--smallest INCHES] [--seed N]
@@ -533,7 +533,7 @@ motionbricks clip (disabled) writes a person's motion (FBX, BVH, glTF, GLB, VRM,
 .clip.json on the skeleton MotionBricks uses, for a pose in the Motion editor. --clip
 takes one of several clips by its name; the first is taken without it.
 
-breakable cuts a model (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed pieces that
+gibs cuts a model (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed pieces that
 s&box's Prop component drops when its health runs out: no code is needed. --style
 glass cracks out from --impact, wood splits along --grain, stone breaks into chunks,
 metal into a few plates, parts takes the model's own separate parts as they are, and
@@ -834,8 +834,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return presenters.MOTIONBRICKS ? motionbricks_command(s, args[1:]) : usage_error(presenters.MOTIONBRICKS_DISABLED)
 	case "convert":
 		return convert_command(s, args[1:])
-	case "breakable":
-		return breakable_command(s, args[1:])
+	case "gibs":
+		return gibs_command(s, args[1:])
 	case "check":
 		return check_command(s, args[1:])
 	case "face":

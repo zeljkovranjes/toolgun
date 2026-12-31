@@ -16,7 +16,7 @@ Tool :: enum {
 	Hold_Item,
 	Send_Movie,
 	Lod,
-	Breakable,
+	Gibs,
 	Converter,
 	Material,
 	Unity_Importer,
@@ -130,10 +130,10 @@ TOOLS := [Tool]Tool_Info {
 		key = "lod",
 		category = .Models,
 	},
-	.Breakable = {
-		name = "Breakable Props",
+	.Gibs = {
+		name = "Gibs",
 		summary = "Cuts any model into glass shards, wood splinters, stone chunks or metal plates that fall apart in s&box when it is shot or hit.",
-		key = "breakable",
+		key = "gibs",
 		category = .Models,
 	},
 	.Converter = {

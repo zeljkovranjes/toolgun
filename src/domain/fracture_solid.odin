@@ -35,6 +35,8 @@ Frac_Source :: struct {
 	diagonal: f64,
 	// Its bounds.
 	lo, hi:   [3]f64,
+	// The faces slices made.
+	caps:     [dynamic]Frac_Cap,
 }
 
 @(private)

@@ -1,4 +1,4 @@
-// Breakable Props: a model cut into closed pieces that fall apart. Each style
+// Gibs: a model cut into closed pieces that fall apart. Each style
 // divides space into convex cells (Glass: cracks out from the impact point
 // and rings around it, through the pane; Wood: Voronoi cells drawn out along
 // the grain; Stone: Voronoi cells; Metal: few of them, through hollow walls)
@@ -26,6 +26,8 @@ Fracture_Style :: enum u8 {
 	Metal,
 	// The model's own separate parts, none of them cut.
 	Parts,
+	// Only where slices cut it; more pieces than that break as stone does.
+	Cuts,
 }
 
 FRACTURE_STYLE_NAMES := [Fracture_Style]string {
@@ -35,6 +37,7 @@ FRACTURE_STYLE_NAMES := [Fracture_Style]string {
 	.Stone = "stone",
 	.Metal = "metal",
 	.Parts = "parts",
+	.Cuts  = "cuts",
 }
 
 // Whether the model's separate parts break on their own.
@@ -103,6 +106,13 @@ Fracture_Options :: struct {
 	surfaces:      []string,
 	name:          string,
 	threads:       int,
+	// Cuts at chosen places, made one after the other before the styles
+	// break what they leave; no piece reaches across one.
+	slices:        []Fracture_Slice,
+	// What the model's bones move, for the slices that take off a limb.
+	skin:          Fracture_Skin,
+	// Parts that break in a way of their own.
+	choices:       []Fracture_Choice,
 }
 
 FRACTURE_DEFAULTS :: Fracture_Options {
@@ -125,6 +135,7 @@ FRACTURE_STYLE_COUNT := [Fracture_Style]int {
 	.Stone = 16,
 	.Metal = 8,
 	.Parts = 24,
+	.Cuts  = 1,
 }
 
 Fracture_Piece :: struct {
@@ -139,6 +150,10 @@ Fracture_Piece :: struct {
 	outside_area: f64,
 	inside_area:  f64,
 	lo, hi:       [3]f32,
+	// The part between the slices it is of, and that part's choice, -1 for
+	// none.
+	section:      int,
+	choice:       int,
 	// What it breaks into when it breaks again.
 	pieces:       []Fracture_Piece,
 }
@@ -158,6 +173,9 @@ Fracture_Result :: struct {
 	smallest: f32,
 	// Where it was hit.
 	impact:   [3]f32,
+	// The parts the slices leave, and what each slice did.
+	sections: []Fracture_Section,
+	sliced:   []Fracture_Sliced,
 	notes:    []string,
 	error:    string,
 }
@@ -233,6 +251,8 @@ Frac_Domain :: struct {
 	planes:     [][]Frac_Plane,
 	first:      int,
 	seed:       u64,
+	section:    int,
+	choice:     int,
 }
 
 @(private)
@@ -361,7 +381,7 @@ fracture_build :: proc(meshes: []Mesh, materials: []Material, scale: f32, option
 	by_parts := o.parts == .On || o.style == .Parts
 	if o.parts == .Auto && o.style != .Parts {
 		style := o.style == .Auto ? main : o.style
-		by_parts = len(solids) > 1 && (o.style == .Auto && mixed || large >= 3 && style != .Glass)
+		by_parts = len(solids) > 1 && style != .Cuts && (o.style == .Auto && mixed || large >= 3 && style != .Glass || len(o.choices) > 0 && len(o.slices) == 0)
 	}
 	reason: string
 	if o.style == .Auto {
@@ -437,7 +457,78 @@ fracture_build :: proc(meshes: []Mesh, materials: []Material, scale: f32, option
 	// The parts by the cells that cut them.
 	domains := make([dynamic]Frac_Domain, scratch)
 	total := o.count > 0 ? o.count : FRACTURE_STYLE_COUNT[main]
-	if by_parts {
+	if len(o.slices) > 0 || len(o.choices) > 0 {
+		result.sliced = make([]Fracture_Sliced, len(o.slices))
+		sections := make([dynamic]Frac_Section, scratch)
+		{
+			context.temp_allocator, context.allocator = scratch, scratch
+			if by_parts {
+				for s, i in solids {
+					one := make([dynamic]int)
+					append(&one, i)
+					append(&sections, Frac_Section{s.name, "", one, -1})
+				}
+			} else {
+				every := make([dynamic]int)
+				for i in 0 ..< len(solids) {
+					append(&every, i)
+				}
+				append(&sections, Frac_Section{"", "", every, -1})
+			}
+			parted := slice.clone_to_dynamic(solids)
+			frac_slice(&source, &parted, &sections, o.slices, o.skin, result.sliced)
+			solids = parted[:]
+			for c, i in o.choices {
+				if at := frac_section_at(solids, sections[:], frac_wide(c.at)); at >= 0 {
+					sections[at].choice = i
+				}
+			}
+		}
+		result.sections = make([]Fracture_Section, len(sections))
+		volumes := make([]f64, len(sections), scratch)
+		whole: f64
+		for section, k in sections {
+			lo, hi: [3]f64 = math.F64_MAX, -math.F64_MAX
+			for i in section.solids {
+				volumes[k] += solids[i].volume
+				for a in 0 ..< 3 {
+					lo[a], hi[a] = min(lo[a], solids[i].lo[a]), max(hi[a], solids[i].hi[a])
+				}
+			}
+			whole += volumes[k]
+			result.sections[k] = {strings.clone(section.name), strings.clone(section.bone), frac_narrow(lo), frac_narrow(hi), section.choice}
+		}
+		shared_count := total
+		total = 0
+		for section, k in sections {
+			style := main
+			if by_parts && o.style == .Auto && section.solids[0] < len(styles) {
+				style = styles[section.solids[0]]
+			}
+			share := max(1, int(math.round(f64(shared_count) * volumes[k] / max(whole, 1e-300))))
+			if section.choice >= 0 {
+				c := o.choices[section.choice]
+				if c.style != .Auto && c.style != style {
+					style = c.style
+					// A way of its own comes with that way's number.
+					share = o.count > 0 ? share : FRACTURE_STYLE_COUNT[style]
+				}
+				share = c.count > 0 ? min(c.count, FRACTURE_MOST_PIECES) : share
+			}
+			if style == .Parts {
+				for i in section.solids {
+					list := make([]int, 1, scratch)
+					list[0] = i
+					append(&domains, Frac_Domain{solids = list, style = style, count = 1, section = k, choice = section.choice})
+				}
+				total += len(section.solids)
+				continue
+			}
+			append(&domains, Frac_Domain{solids = section.solids[:], style = style, count = share, section = k, choice = section.choice})
+			total += share
+		}
+		total = max(total, len(sections))
+	} else if by_parts {
 		each := frac_shares(solids, main == .Parts ? 0 : total, scratch)
 		if o.count == 0 {
 			sum := 0
@@ -455,14 +546,14 @@ fracture_build :: proc(meshes: []Mesh, materials: []Material, scale: f32, option
 				n = max(n, FRACTURE_STYLE_COUNT[.Glass])
 				total += n - each[i]
 			}
-			append(&domains, Frac_Domain{solids = list, style = styles[i], count = main == .Parts ? 1 : n})
+			append(&domains, Frac_Domain{solids = list, style = styles[i], count = main == .Parts ? 1 : n, choice = -1})
 		}
 	} else {
 		list := make([]int, len(solids), scratch)
 		for &x, i in list {
 			x = i
 		}
-		append(&domains, Frac_Domain{solids = list, style = main, count = total})
+		append(&domains, Frac_Domain{solids = list, style = main, count = total, choice = -1})
 	}
 	total = min(total, FRACTURE_MOST_PIECES)
 	for &d, i in domains {
@@ -534,6 +625,8 @@ fracture_build :: proc(meshes: []Mesh, materials: []Material, scale: f32, option
 			d := Frac_Domain {
 				solids = {0},
 				style  = p.style == .Parts ? .Stone : p.style,
+				section = p.section,
+				choice = p.choice,
 				count  = s.o.second_count,
 				wanted = s.o.second_count,
 				axis   = thin,
@@ -578,6 +671,8 @@ fracture_style_label :: proc(s: Fracture_Style) -> string {
 		return "Metal"
 	case .Parts:
 		return "Parts"
+	case .Cuts:
+		return "Cuts"
 	}
 	return ""
 }
@@ -1364,11 +1459,17 @@ frac_group :: proc(ctx: ^Frac_Context, domains: []Frac_Domain, bits: []Frac_Bit,
 		}
 	}
 	weight := make([]f64, len(bits), context.temp_allocator)
+	// The last piece of a section stays, however small: what was sliced apart
+	// is not put together again.
+	alone := make([]bool, len(bits), context.temp_allocator)
+	section_of :: #force_inline proc(domains: []Frac_Domain, bits: []Frac_Bit, bit: int) -> int {
+		return domains[bits[bit].domain].section
+	}
 	for count > 1 {
 		tiny := 0.01 * whole / f64(max(total, 1))
 		pick, small, least := -1, false, math.F64_MAX
 		for g, i in state {
-			if parent[i] != i32(i) {
+			if parent[i] != i32(i) || alone[i] {
 				continue
 			}
 			d := g.hi - g.lo
@@ -1377,7 +1478,7 @@ frac_group :: proc(ctx: ^Frac_Context, domains: []Frac_Domain, bits: []Frac_Bit,
 				pick, small, least = i, under, g.volume
 			}
 		}
-		if !small && count <= total {
+		if pick < 0 || !small && count <= total {
 			break
 		}
 		slice.zero(weight)
@@ -1401,7 +1502,7 @@ frac_group :: proc(ctx: ^Frac_Context, domains: []Frac_Domain, bits: []Frac_Bit,
 			near := math.F64_MAX
 			p := state[pick]
 			for g, i in state {
-				if parent[i] != i32(i) || i == pick {
+				if parent[i] != i32(i) || i == pick || section_of(domains, bits, i) != section_of(domains, bits, pick) {
 					continue
 				}
 				gap := [3]f64{max(g.lo.x - p.hi.x, p.lo.x - g.hi.x, 0), max(g.lo.y - p.hi.y, p.lo.y - g.hi.y, 0), max(g.lo.z - p.hi.z, p.lo.z - g.hi.z, 0)}
@@ -1410,6 +1511,10 @@ frac_group :: proc(ctx: ^Frac_Context, domains: []Frac_Domain, bits: []Frac_Bit,
 					near, to = min(near, length), i
 				}
 			}
+		}
+		if to < 0 {
+			alone[pick] = true
+			continue
 		}
 		join_(parent, state, pick, to)
 		count -= 1

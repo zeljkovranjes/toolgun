@@ -75,7 +75,7 @@ fracture_inside :: proc(style: Fracture_Style, surface: string) -> Fracture_Insi
 		return .Wood
 	case .Metal:
 		return .Metal
-	case .Auto, .Stone, .Parts:
+	case .Auto, .Stone, .Parts, .Cuts:
 	}
 	return .Stone
 }
@@ -164,7 +164,7 @@ fracture_style_surface :: proc(style: Fracture_Style) -> string {
 		return "metal"
 	case .Stone:
 		return "concrete"
-	case .Auto, .Parts:
+	case .Auto, .Parts, .Cuts:
 	}
 	return "default"
 }

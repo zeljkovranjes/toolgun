@@ -6,21 +6,21 @@ import "core:strings"
 
 import "../usecases"
 
-// Breakable Props in shot mode (toolgun-gui --screenshot … --window
-// breakable): a model opened, settings set, the pieces spread or dropped and
+// Gibs in shot mode (toolgun-gui --screenshot … --window
+// gibs): a model opened, settings set, the pieces spread or dropped and
 // an export made, so each state is shot without anyone at the window.
 //
-//   --breakable-model PATH      the model opened
-//   --breakable-preset NAME     a preset, as the command line names them
-//   --breakable-set K=V;K=V     settings, by the command line's names
-//   --breakable-show S          model, pieces or inside
-//   --breakable-explode 0..1    the Explode slider
-//   --breakable-smash SECONDS   the fall, that long after Smash
-//   --breakable-yaw DEGREES     turns the orbit; --breakable-pitch tilts it
-//   --breakable-select N        the piece selected (from 1)
-//   --breakable-fold NAMES      sections closed (preset, cut, inside, open, …)
-//   --breakable-to PATH         a new model to write
-//   --breakable-write on        Export
+//   --gibs-model PATH      the model opened
+//   --gibs-preset NAME     a preset, as the command line names them
+//   --gibs-set K=V;K=V     settings, by the command line's names
+//   --gibs-show S          model, pieces or inside
+//   --gibs-explode 0..1    the Explode slider
+//   --gibs-smash SECONDS   the fall, that long after Smash
+//   --gibs-yaw DEGREES     turns the orbit; --gibs-pitch tilts it
+//   --gibs-select N        the piece selected (from 1)
+//   --gibs-fold NAMES      sections closed (preset, cut, inside, open, …)
+//   --gibs-to PATH         a new model to write
+//   --gibs-write on        Export
 @(private = "file")
 state: struct {
 	model, preset, set, show, explode, smash, yaw, pitch, selected, fold, to, write: string,
@@ -28,41 +28,41 @@ state: struct {
 	phase: int,
 }
 
-breakable_shot_flag :: proc(flag, value: string) {
+gibs_shot_flag :: proc(flag, value: string) {
 	switch flag {
-	case "--breakable-model":
+	case "--gibs-model":
 		state.model = value
-	case "--breakable-preset":
+	case "--gibs-preset":
 		state.preset = value
-	case "--breakable-set":
+	case "--gibs-set":
 		state.set = value
-	case "--breakable-show":
+	case "--gibs-show":
 		state.show = value
-	case "--breakable-explode":
+	case "--gibs-explode":
 		state.explode = value
-	case "--breakable-smash":
+	case "--gibs-smash":
 		state.smash = value
-	case "--breakable-yaw":
+	case "--gibs-yaw":
 		state.yaw = value
-	case "--breakable-pitch":
+	case "--gibs-pitch":
 		state.pitch = value
-	case "--breakable-select":
+	case "--gibs-select":
 		state.selected = value
-	case "--breakable-fold":
+	case "--gibs-fold":
 		state.fold = value
-	case "--breakable-to":
+	case "--gibs-to":
 		state.to = value
-	case "--breakable-write":
+	case "--gibs-write":
 		state.write = value
 	}
 }
 
-breakable_shot_start :: proc() {
-	if shot.window != .Breakable {
+gibs_shot_start :: proc() {
+	if shot.window != .Gibs {
 		return
 	}
-	breakable_open_window()
-	s := &app.breakable
+	gibs_open_window()
+	s := &app.gibs
 	if yaw, ok := strconv.parse_f32(state.yaw); ok {
 		s.camera.yaw = yaw * math.RAD_PER_DEG
 	}
@@ -72,9 +72,9 @@ breakable_shot_start :: proc() {
 	if shot.zoom > 0 {
 		s.camera.zoom = shot.zoom
 	}
-	for name, i in BREAKABLE_SHOW_NAMES {
+	for name, i in GIBS_SHOW_NAMES {
 		if strings.equal_fold(name, state.show) {
-			s.show = Breakable_Show(i)
+			s.show = Gibs_Show(i)
 		}
 	}
 	names := state.fold
@@ -103,23 +103,23 @@ breakable_shot_start :: proc() {
 	}
 }
 
-breakable_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Breakable && state.phase < 2
+gibs_shot_pending :: proc() -> bool {
+	return shot.path != "" && shot.window == .Gibs && state.phase < 2
 }
 
-breakable_shot_drive :: proc() {
-	if !breakable_shot_pending() {
+gibs_shot_drive :: proc() {
+	if !gibs_shot_pending() {
 		return
 	}
-	s := &app.breakable
+	s := &app.gibs
 	if lookup := app.install.lookup; lookup != nil && !job_done(lookup) {
 		return
 	}
 	if s.path == "" {
-		breakable_open_file(state.model)
+		gibs_open_file(state.model)
 		return
 	}
-	if s.opening != nil || breakable_session() == nil && s.open_error == "" {
+	if s.opening != nil || gibs_session() == nil && s.open_error == "" {
 		return
 	}
 	switch state.phase {
@@ -129,39 +129,39 @@ breakable_shot_drive :: proc() {
 			field_set(&s.output, state.to)
 			s.into_model = false
 		}
-		for name, p in usecases.BREAKABLE_PRESET_NAMES {
+		for name, p in usecases.GIBS_PRESET_NAMES {
 			if name == state.preset {
-				s.settings = usecases.breakable_preset(p, s.settings)
+				s.settings = usecases.gibs_preset(p, s.settings)
 				s.stale = true
 			}
 		}
 		list := state.set
 		for pair in strings.split_iterator(&list, ";") {
 			key, _, value := strings.partition(pair, "=")
-			_ = usecases.breakable_set(&s.settings, key, value)
+			_ = usecases.gibs_set(&s.settings, key, value)
 			s.stale = true
 		}
 	case 1:
-		if breakable_session() != nil && (s.building != nil || s.stale || s.built == nil) {
+		if gibs_session() != nil && (s.building != nil || s.stale || s.built == nil) {
 			return
 		}
 		state.phase = 2
-		if breakable_result() == nil {
+		if gibs_result() == nil {
 			break
 		}
 		if v, ok := strconv.parse_f32(state.explode); ok {
 			s.explode = clamp(v, 0, 1)
 		}
 		if n, ok := strconv.parse_int(state.selected); ok {
-			s.selected = clamp(n - 1, -1, len(breakable_result().bodies) - 1)
+			s.selected = clamp(n - 1, -1, len(gibs_result().bodies) - 1)
 		}
 		if v, ok := strconv.parse_f32(state.smash); ok && v > 0 {
-			breakable_smash()
+			gibs_smash()
 			s.fall_to = v
 		}
 		if state.write == "on" {
-			breakable_write_start()
+			gibs_write_start()
 		}
 	}
-	windows[.Breakable].again = true
+	windows[.Gibs].again = true
 }

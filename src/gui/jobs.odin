@@ -121,10 +121,10 @@ Job_Kind :: enum {
 	Lod_Open,
 	Lod_Build,
 	Lod_Write,
-	// Breakable Props: a model read; cut into pieces; written.
-	Breakable_Open,
-	Breakable_Build,
-	Breakable_Write,
+	// Gibs: a model read; cut into pieces; written.
+	Gibs_Open,
+	Gibs_Build,
+	Gibs_Write,
 	// The file converter: a file read; written as another.
 	Converter_Open,
 	Converter_Write,
@@ -270,7 +270,7 @@ Job :: struct {
 	ragdoll:           Ragdoll_Job,
 	sway:              Sway_Job,
 	lod:               Lod_Job,
-	breakable:         Breakable_Job,
+	gibs:         Gibs_Job,
 	converter:         Converter_Job,
 	material:          Material_Job,
 	unity:             Unity_Job,
@@ -345,7 +345,7 @@ Project_Row :: struct {
 @(private = "file")
 JOBS_THAT_WRITE :: bit_set[Job_Kind] {
 	.Retarget_Export, .Retarget_Append, .Retarget_Convert, .Retarget_Duo, .Rig_Save, .Rig_Gmod, .Smart_Port, .Mocap, .Actionmesh, .Arm_Convert, .Weapon_Bake, .Weapon_Stock,
-	.Hold_Save, .Ragdoll_Write, .Sway_Write, .Lod_Write, .Breakable_Write, .Converter_Write, .Material_Convert, .Unity_Import, .Unreal_Import, .Godot_Import,
+	.Hold_Save, .Ragdoll_Write, .Sway_Write, .Lod_Write, .Gibs_Write, .Converter_Write, .Material_Convert, .Unity_Import, .Unreal_Import, .Godot_Import,
 	.Asset_Check_Fix, .Asset_Check_Undo, .Shader_Write, .Face_Write, .Publish_Send,
 }
 
@@ -596,8 +596,8 @@ job_run :: proc(job: ^Job) {
 		sway_job_run(job, s)
 	case .Lod_Open, .Lod_Build, .Lod_Write:
 		lod_job_run(job, s)
-	case .Breakable_Open, .Breakable_Build, .Breakable_Write:
-		breakable_job_run(job, s)
+	case .Gibs_Open, .Gibs_Build, .Gibs_Write:
+		gibs_job_run(job, s)
 	case .Converter_Open, .Converter_Write:
 		converter_job_run(job, s)
 	case .Material_Scan, .Material_Thumbs, .Material_Preview, .Material_Convert:

@@ -118,8 +118,8 @@ shot_parse :: proc(args: []string) {
 				shot.window = .Sway
 			case "lod":
 				shot.window = .Lod
-			case "breakable":
-				shot.window = .Breakable
+			case "gibs":
+				shot.window = .Gibs
 			case "convert":
 				shot.window = .Converter
 			case "material":
@@ -197,8 +197,8 @@ shot_parse :: proc(args: []string) {
 			lod_shot_flag(args[i], value)
 		case "--convert-file", "--convert-model", "--convert-to", "--convert-write", "--convert-animation-only":
 			converter_shot_flag(args[i], value)
-		case "--breakable-model", "--breakable-preset", "--breakable-set", "--breakable-show", "--breakable-explode", "--breakable-smash", "--breakable-yaw", "--breakable-pitch", "--breakable-select", "--breakable-fold", "--breakable-to", "--breakable-write":
-			breakable_shot_flag(args[i], value)
+		case "--gibs-model", "--gibs-preset", "--gibs-set", "--gibs-show", "--gibs-explode", "--gibs-smash", "--gibs-yaw", "--gibs-pitch", "--gibs-select", "--gibs-fold", "--gibs-to", "--gibs-write":
+			gibs_shot_flag(args[i], value)
 		case "--material-sources", "--material-select", "--material-to", "--material-light", "--material-normal", "--material-size", "--material-target", "--material-override", "--material-models", "--material-convert":
 			material_shot_flag(args[i], value)
 		case "--unity-source", "--unity-kind", "--unity-search", "--unity-folder", "--unity-sort", "--unity-select", "--unity-cursor", "--unity-to", "--unity-import":
@@ -329,7 +329,7 @@ shot_start :: proc() {
 	ragdoll_shot_start()
 	sway_shot_start()
 	lod_shot_start()
-	breakable_shot_start()
+	gibs_shot_start()
 	converter_shot_start()
 	material_shot_start()
 	unity_shot_start()

@@ -75,7 +75,7 @@ frac_roughen :: proc(ctx: ^Frac_Context, c: ^Frac_Chain, d: Frac_Domain, size: f
 	if o.rough <= 0 || o.detail <= 0 {
 		return
 	}
-	share := [Fracture_Style]f64{.Auto = 1, .Glass = 0.4, .Wood = 0.8, .Stone = 1, .Metal = 0.5, .Parts = 0}
+	share := [Fracture_Style]f64{.Auto = 1, .Glass = 0.4, .Wood = 0.8, .Stone = 1, .Metal = 0.5, .Parts = 0, .Cuts = 0.6}
 	amount := f64(o.rough) * 0.25 * size * share[d.style]
 	if amount <= 0 {
 		return
@@ -487,6 +487,8 @@ frac_piece :: proc(ctx: ^Frac_Context, c: Frac_Chain, d: Frac_Domain, output: me
 					if hull_dot(face, n) > 0.99999 || size < 1e-9 * src.diagonal * src.diagonal {
 						face = n
 					}
+				} else if t.kind == .Slice {
+					u, v = axes(src.caps[t.key].n, d)
 				} else {
 					k := abs(face.x) >= abs(face.y) && abs(face.x) >= abs(face.z) ? 0 : abs(face.y) >= abs(face.z) ? 1 : 2
 					n: [3]f64
@@ -559,7 +561,7 @@ frac_piece :: proc(ctx: ^Frac_Context, c: Frac_Chain, d: Frac_Domain, output: me
 		}
 	}
 
-	piece.style = d.style
+	piece.style, piece.section, piece.choice = d.style, d.section, d.choice
 	piece.volume = frac_volume(c.points[:], c.tris[:])
 	lo, hi := frac_bounds(c.points[:])
 	piece.lo, piece.hi = frac_narrow(lo), frac_narrow(hi)

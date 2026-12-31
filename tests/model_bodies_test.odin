@@ -316,7 +316,7 @@ asset_check_makes_no_collision_over_a_ragdoll :: proc(t: ^testing.T) {
 }
 
 @(test)
-breakable_keeps_the_collision_a_model_has :: proc(t: ^testing.T) {
+gibs_keeps_the_collision_a_model_has :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
@@ -329,11 +329,11 @@ breakable_keeps_the_collision_a_model_has :: proc(t: ^testing.T) {
 	put_file(t, join(models, "prop.obj"), fine_box_obj())
 	put_file(t, join(models, "shapes.vmdl_prefab"), body_model("", shape_list(`{ _class = "PhysicsHullFile" filename = "models/prop/hull.fbx" }`)))
 	write :: proc(t: ^testing.T, s: usecases.Services, path: string) {
-		session, open_error := usecases.breakable_open(s, path, "")
+		session, open_error := usecases.gibs_open(s, path, "")
 		testing.expect_value(t, open_error, "")
 		settings := session.settings
 		settings.cut.count = 4
-		_, error := usecases.breakable_write(s, session, settings, usecases.breakable_build(session, settings), {no_backup = true}, "")
+		_, error := usecases.gibs_write(s, session, settings, usecases.gibs_build(session, settings), {no_backup = true}, "")
 		testing.expect_value(t, error, "")
 	}
 

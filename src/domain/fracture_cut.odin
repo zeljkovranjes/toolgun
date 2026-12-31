@@ -1,4 +1,4 @@
-// The cutting under Breakable Props: a closed surface clipped by a plane and
+// The cutting under Gibs: a closed surface clipped by a plane and
 // closed again over the cut. A surface is a chain of triangles in which every
 // edge is walked once each way ("balanced"); clipping one leaves segments on
 // the plane that always join into loops, so filling the loops closes it
@@ -21,6 +21,8 @@ Frac_Kind :: enum u8 {
 	Wall,
 	// A cut, against the cell key.
 	Cut,
+	// The face a slice made, laid out about the source's cap key.
+	Slice,
 }
 
 @(private)

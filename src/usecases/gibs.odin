@@ -1,4 +1,4 @@
-// Breakable Props: opens a model, cuts it into pieces, gives each its
+// Gibs: opens a model, cuts it into pieces, gives each its
 // collision, surface and mass, and writes them: a model per piece in a gibs
 // folder beside the prop, and into the prop's VMDL its health and the list of
 // pieces, which s&box's Prop component does the rest from. The settings and
@@ -7,6 +7,7 @@
 package usecases
 
 import "core:fmt"
+import "core:math/linalg"
 import "core:mem"
 import "core:mem/virtual"
 import "core:path/filepath"
@@ -23,7 +24,7 @@ import "../formats/texture"
 import "../formats/vmdl"
 import "../jsondoc"
 
-Breakable_Session :: struct {
+Gibs_Session :: struct {
 	using lod: Lod_Session,
 	// The meshes in s&box's space, with normals; cut.scale inches a unit.
 	whole:     []domain.Mesh,
@@ -31,14 +32,14 @@ Breakable_Session :: struct {
 	own:       vmdl.Break_Model,
 	// Its settings: those kept beside it, else the defaults with the model's
 	// own health and blast.
-	settings:  Breakable_Settings,
+	settings:  Gibs_Settings,
 	// The settings came from the file beside the model.
 	saved:     bool,
 	// Its bounds, inches.
 	lo, hi:    [3]f32,
 }
 
-breakable_open :: proc(s: Services, path, engine_path: string, images := false, allocator := context.allocator) -> (session: Breakable_Session, error: string) {
+gibs_open :: proc(s: Services, path, engine_path: string, images := false, allocator := context.allocator) -> (session: Gibs_Session, error: string) {
 	context.allocator = allocator
 	session.lod, error = lod_open(s, path, engine_path, images)
 	if error != "" {
@@ -56,7 +57,7 @@ breakable_open :: proc(s: Services, path, engine_path: string, images := false, 
 			session.hi = {max(session.hi.x, q.x), max(session.hi.y, q.y), max(session.hi.z, q.z)}
 		}
 	}
-	session.settings = breakable_defaults()
+	session.settings = gibs_defaults()
 	if source.kind == .VMDL {
 		data, ok := s.files.read_file(source.path, context.temp_allocator)
 		if !ok {
@@ -78,8 +79,16 @@ breakable_open :: proc(s: Services, path, engine_path: string, images := false, 
 				t.explosive_force = d.explosive_force > 0 ? d.explosive_force : t.explosive_force
 			}
 		}
-		if saved, _, found := breakable_saved(s, source.path); found {
+		if saved, _, found := gibs_saved(s, source.path); found {
 			session.settings, session.saved = saved, true
+		}
+	}
+	if !session.saved && gibs_has_limbs(session) {
+		// A character comes apart at its joints.
+		if slices := gibs_limb_slices(s, session, 1); len(slices) > 0 {
+			session.settings.cut.style, session.settings.cut.slices = .Cuts, slices
+			// Hair and cloth are thinner than a prop's boards.
+			session.settings.cut.thickness = max(f32(int(linalg.length(session.hi - session.lo) * 0.2)) / 100, 0.02)
 		}
 	}
 	session.settings.cut.surfaces = session.own.surfaces
@@ -89,11 +98,11 @@ breakable_open :: proc(s: Services, path, engine_path: string, images := false, 
 
 // ---- the file beside the model --------------------------------------------------------------
 
-BREAKABLE_FILE :: ".breakable.json"
+GIBS_FILE :: ".breakable.json"
 
 // What the last write left beside a model.
 @(private)
-Breakable_Record :: struct {
+Gibs_Record :: struct {
 	// The file the model was made of, "" when it was a model already.
 	source:    string,
 	// The files of the pieces, relative to the model's folder.
@@ -104,13 +113,13 @@ Breakable_Record :: struct {
 }
 
 @(private)
-breakable_record_path :: proc(model_path: string, allocator := context.allocator) -> string {
-	return strings.concatenate({model_path[:len(model_path) - len(filepath.ext(model_path))], BREAKABLE_FILE}, allocator)
+gibs_record_path :: proc(model_path: string, allocator := context.allocator) -> string {
+	return strings.concatenate({model_path[:len(model_path) - len(filepath.ext(model_path))], GIBS_FILE}, allocator)
 }
 
 // The settings and the record kept beside a model.
-breakable_saved :: proc(s: Services, model_path: string, allocator := context.allocator) -> (settings: Breakable_Settings, record: Breakable_Record, found: bool) {
-	data, ok := s.files.read_file(breakable_record_path(model_path, context.temp_allocator), context.temp_allocator)
+gibs_saved :: proc(s: Services, model_path: string, allocator := context.allocator) -> (settings: Gibs_Settings, record: Gibs_Record, found: bool) {
+	data, ok := s.files.read_file(gibs_record_path(model_path, context.temp_allocator), context.temp_allocator)
 	if !ok {
 		return
 	}
@@ -119,12 +128,12 @@ breakable_saved :: proc(s: Services, model_path: string, allocator := context.al
 	if !parsed || !is_object {
 		return
 	}
-	settings = breakable_defaults()
+	settings = gibs_defaults()
 	saved, _ := jsondoc.get(doc, "settings")
 	for member in saved.(jsondoc.Object) or_else nil {
 		// A setting another version wrote and this one lacks is passed over.
 		if text, is_text := member.value.(string); is_text {
-			_ = breakable_set(&settings, member.key, text, allocator)
+			_ = gibs_set(&settings, member.key, text, allocator)
 		}
 	}
 	text :: proc(doc: jsondoc.Object, key: string, allocator: mem.Allocator) -> string {
@@ -148,14 +157,14 @@ breakable_saved :: proc(s: Services, model_path: string, allocator := context.al
 }
 
 @(private = "file")
-breakable_record_text :: proc(settings: Breakable_Settings, record: Breakable_Record) -> string {
+gibs_record_text :: proc(settings: Gibs_Settings, record: Gibs_Record) -> string {
 	context.allocator = context.temp_allocator
 	doc := make(jsondoc.Object)
-	jsondoc.set(&doc, "tool", string("toolgun breakable"))
+	jsondoc.set(&doc, "tool", string("toolgun gibs"))
 	jsondoc.set(&doc, "source", record.source)
 	saved := make(jsondoc.Object)
-	for key in BREAKABLE_KEYS {
-		jsondoc.set(&saved, key, breakable_get(settings, key))
+	for key in GIBS_KEYS {
+		jsondoc.set(&saved, key, gibs_get(settings, key))
 	}
 	jsondoc.set(&doc, "settings", saved)
 	jsondoc.set(&doc, "collision", record.collision)
@@ -171,20 +180,20 @@ breakable_record_text :: proc(settings: Breakable_Settings, record: Breakable_Re
 // ---- cutting --------------------------------------------------------------------------------
 
 // What a piece is as a thing in the game, beside its mesh.
-Breakable_Body :: struct {
+Gibs_Body :: struct {
 	surface: string,
 	// Kilograms.
 	mass:    f32,
 	shapes:  []domain.Collision_Shape,
 	// Made on each player's own machine.
 	local:   bool,
-	pieces:  []Breakable_Body,
+	pieces:  []Gibs_Body,
 }
 
-Breakable_Result :: struct {
+Gibs_Result :: struct {
 	cut:          domain.Fracture_Result,
 	// One per piece of cut.
-	bodies:       []Breakable_Body,
+	bodies:       []Gibs_Body,
 	mass:         f32,
 	triangles:    int,
 	hulls:        int,
@@ -202,11 +211,14 @@ Breakable_Result :: struct {
 	cut_seconds:  f64,
 }
 
-breakable_build :: proc(session: Breakable_Session, settings: Breakable_Settings, allocator := context.allocator) -> (result: Breakable_Result) {
+gibs_build :: proc(session: Gibs_Session, settings: Gibs_Settings, allocator := context.allocator) -> (result: Gibs_Result) {
 	context.allocator = allocator
 	start := time.tick_now()
 	o := settings.cut
 	o.surfaces, o.name = session.settings.cut.surfaces, session.settings.cut.name
+	if len(o.slices) > 0 {
+		o.skin = gibs_skin(session, context.temp_allocator)
+	}
 	result.cut = domain.fracture_build(session.whole, session.source.materials, session.inches, o)
 	result.cut_seconds = time.duration_seconds(time.tick_since(start))
 	if result.cut.error != "" {
@@ -219,13 +231,13 @@ breakable_build :: proc(session: Breakable_Session, settings: Breakable_Settings
 	// Every piece, those of the second break too, in one list.
 	Item :: struct {
 		piece: ^domain.Fracture_Piece,
-		body:  ^Breakable_Body,
+		body:  ^Gibs_Body,
 	}
 	items := make([dynamic]Item, context.temp_allocator)
-	result.bodies = make([]Breakable_Body, len(result.cut.pieces))
+	result.bodies = make([]Gibs_Body, len(result.cut.pieces))
 	total: f64
 	surfaces := make(map[string]bool, context.temp_allocator)
-	surface_of :: proc(session: Breakable_Session, settings: Breakable_Settings, p: domain.Fracture_Piece, notes: ^[dynamic]string, seen: ^map[string]bool) -> (surface: string, density: f32) {
+	surface_of :: proc(session: Gibs_Session, settings: Gibs_Settings, p: domain.Fracture_Piece, notes: ^[dynamic]string, seen: ^map[string]bool) -> (surface: string, density: f32) {
 		if settings.surface != "" {
 			surface = settings.surface
 		} else {
@@ -271,7 +283,7 @@ breakable_build :: proc(session: Breakable_Session, settings: Breakable_Settings
 		size := domain.fracture_size(p)
 		body.local = size < settings.local_below
 		result.local += body.local ? 1 : 0
-		body.pieces = make([]Breakable_Body, len(p.pieces))
+		body.pieces = make([]Gibs_Body, len(p.pieces))
 		for &q, k in p.pieces {
 			inner := &body.pieces[k]
 			inner.surface = body.surface
@@ -373,14 +385,14 @@ breakable_build :: proc(session: Breakable_Session, settings: Breakable_Settings
 
 // ---- writing --------------------------------------------------------------------------------
 
-Breakable_Request :: struct {
+Gibs_Request :: struct {
 	// A new .vmdl to make; "" writes into the model.
 	to:        string,
 	dry_run:   bool,
 	no_backup: bool,
 }
 
-Breakable_Written :: struct {
+Gibs_Written :: struct {
 	model_file: string,
 	prefab:     string,
 	files:      []Output_File,
@@ -393,15 +405,15 @@ Breakable_Written :: struct {
 	seconds:    f64,
 }
 
-breakable_write :: proc(s: Services, session: Breakable_Session, settings: Breakable_Settings, result: Breakable_Result, request: Breakable_Request, engine_path: string, allocator := context.allocator) -> (written: Breakable_Written, error: string) {
+gibs_write :: proc(s: Services, session: Gibs_Session, settings: Gibs_Settings, result: Gibs_Result, request: Gibs_Request, engine_path: string, allocator := context.allocator) -> (written: Gibs_Written, error: string) {
 	start := time.tick_now()
-	written, error = breakable_write_files(s, session, settings, result, request, engine_path, allocator)
+	written, error = gibs_write_files(s, session, settings, result, request, engine_path, allocator)
 	written.seconds = time.duration_seconds(time.tick_since(start))
 	return
 }
 
 @(private = "file")
-breakable_write_files :: proc(s: Services, session: Breakable_Session, settings: Breakable_Settings, result: Breakable_Result, request: Breakable_Request, engine_path: string, allocator := context.allocator) -> (written: Breakable_Written, error: string) {
+gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Settings, result: Gibs_Result, request: Gibs_Request, engine_path: string, allocator := context.allocator) -> (written: Gibs_Written, error: string) {
 	context.allocator = allocator
 	if result.error != "" || len(result.bodies) == 0 {
 		return {}, result.error != "" ? result.error : "nothing to write: no pieces"
@@ -427,7 +439,7 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 
 	// What stands there now.
 	exists := s.files.kind(out) != .Missing
-	_, record, ours := breakable_saved(s, out)
+	_, record, ours := gibs_saved(s, out)
 	if exists && !into && !(ours && record.source == from) {
 		return {}, fmt.aprintf("%s exists and was not made from %s: choose a new name, or open it to write into it", out, filepath.base(from))
 	}
@@ -487,7 +499,7 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 	}
 
 	// The names the pieces take: free, or the last time's.
-	mine :: proc(record: Breakable_Record, name: string) -> bool {
+	mine :: proc(record: Gibs_Record, name: string) -> bool {
 		return slice.contains(record.files, name)
 	}
 	prefix := strings.concatenate({stem, "_gib"}, context.temp_allocator)
@@ -547,7 +559,7 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 				put(&list, &pending, &files, folder, strings.concatenate({base, "_color.png"}), texture.encode_png(color, allocator = context.temp_allocator, rgb = true), .Texture)
 				put(&list, &pending, &files, folder, strings.concatenate({base, "_normal.png"}), texture.encode_png(normal, allocator = context.temp_allocator, rgb = true), .Texture)
 				at := sbox_path({layout.prefix, base}, context.temp_allocator)
-				put(&list, &pending, &files, folder, strings.concatenate({base, ".vmat"}), transmute([]byte)breakable_inside_text(at, look), .Material, "the inside")
+				put(&list, &pending, &files, folder, strings.concatenate({base, ".vmat"}), transmute([]byte)gibs_inside_text(at, look), .Material, "the inside")
 			}
 			target = made[kind]
 		}
@@ -597,7 +609,7 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 	// The pieces.
 	Writing :: struct {
 		s:              Services,
-		settings:       Breakable_Settings,
+		settings:       Gibs_Settings,
 		folder, prefix: string,
 		at:             string,
 		names:          []string,
@@ -614,7 +626,7 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 		}
 	}
 	w := Writing{s, settings, folder, prefix, sbox_path({layout.prefix, "gibs"}, context.temp_allocator), names, len(source.materials), main_material, groups, remaps[:], settings.inside == "outside"}
-	piece_files :: proc(w: ^Writing, name: string, p: domain.Fracture_Piece, b: Breakable_Body, inner: []vmdl.Break_Piece, fallback: string) -> (dmx_data, vmdl_data: []byte) {
+	piece_files :: proc(w: ^Writing, name: string, p: domain.Fracture_Piece, b: Gibs_Body, inner: []vmdl.Break_Piece, fallback: string) -> (dmx_data, vmdl_data: []byte) {
 		mesh := p.mesh
 		mesh.name = name
 		if w.inside_out {
@@ -678,8 +690,8 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 	if collide {
 		surface := result.bodies[0].surface
 		if settings.break_sound != "none" {
-			sound := settings.break_sound == "auto" ? breakable_sound(result.cut.pieces[0].style, surface) : settings.break_sound
-			if data, ok := breakable_surface(s, engine_path, surface, sound); ok {
+			sound := settings.break_sound == "auto" ? gibs_sound(result.cut.pieces[0].style, surface) : settings.break_sound
+			if data, ok := gibs_surface(s, engine_path, surface, sound); ok {
 				name := strings.concatenate({stem, "_break"}, context.temp_allocator)
 				put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".surface"}), data, .Material, "the sound it breaks with")
 				surface = name
@@ -740,7 +752,7 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 			doc, _ := vmdl.read(text, {load_prefab, &content}, context.temp_allocator)
 			mask = doc.body_groups
 		}
-		append(&pending, Pending{prefab_name, transmute([]byte)breakable_prefab(asset, filepath.stem(out), settings, mask)})
+		append(&pending, Pending{prefab_name, transmute([]byte)gibs_prefab(asset, filepath.stem(out), settings, mask)})
 		append(&files, Output_File{path = join({folder, prefab_name}), kind = .Model, note = "a Prop with the model"})
 		written.prefab = join({folder, prefab_name})
 	}
@@ -762,7 +774,7 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 		append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(out)})
 	}
 	append(&files, Output_File{path = out, kind = .Model, note = fmt.aprintf("%d pieces, %g health", len(result.bodies), settings.health)})
-	record_path := breakable_record_path(out)
+	record_path := gibs_record_path(out)
 	append(&files, Output_File{path = record_path, kind = .Model, note = "the settings"})
 	written.model_file = out
 	if strings.to_lower(filepath.base(layout.root), context.temp_allocator) != "assets" {
@@ -797,13 +809,13 @@ breakable_write_files :: proc(s: Services, session: Breakable_Session, settings:
 			}
 		}
 	}
-	keep := Breakable_Record {
+	keep := Gibs_Record {
 		source    = source.kind == .VMDL ? (into ? record.source : from) : from,
 		files     = list[:],
 		collision = collide,
 		prefab    = prefab_name,
 	}
-	if !write_bytes(s, record_path, transmute([]byte)breakable_record_text(settings, keep)) {
+	if !write_bytes(s, record_path, transmute([]byte)gibs_record_text(settings, keep)) {
 		return written, fmt.aprintf("cannot write %s", record_path)
 	}
 	written.written = true
@@ -816,7 +828,7 @@ EMPTY_MODEL :: "{ rootNode = { _class = \"RootNode\" children = [ ] } }"
 // The inside's material: its own colour and bumps, and none of the prop's
 // tint.
 @(private = "file")
-breakable_inside_text :: proc(at: string, look: domain.Fracture_Look) -> string {
+gibs_inside_text :: proc(at: string, look: domain.Fracture_Look) -> string {
 	return fmt.tprintf(
 		"// Written by toolgun: the inside of a breakable prop.\nLayer0\n{{\n\tshader \"shaders/complex.shader\"\n\tg_flModelTintAmount \"0.000000\"\n\tTextureColor \"%s_color.png\"\n\tTextureNormal \"%s_normal.png\"\n\tg_flMetalness \"%.3f\"\n\tTextureRoughness \"[%.3f %.3f %.3f 0]\"\n}}\n",
 		at,
@@ -830,7 +842,7 @@ breakable_inside_text :: proc(at: string, look: domain.Fracture_Look) -> string 
 
 // The stock sound closest to a thing of this surface coming apart.
 @(private = "file")
-breakable_sound :: proc(style: domain.Fracture_Style, surface: string) -> string {
+gibs_sound :: proc(style: domain.Fracture_Style, surface: string) -> string {
 	switch surface {
 	case "glass":
 		return "sounds/impacts/melee/impact-melee-glass.sound"
@@ -851,7 +863,7 @@ breakable_sound :: proc(style: domain.Fracture_Style, surface: string) -> string
 
 // A stock surface with a break sound: a copy of it, falling back to it.
 @(private = "file")
-breakable_surface :: proc(s: Services, engine_path, surface, sound: string) -> (data: []byte, ok: bool) {
+gibs_surface :: proc(s: Services, engine_path, surface, sound: string) -> (data: []byte, ok: bool) {
 	if engine_path == "" {
 		return
 	}
@@ -871,7 +883,7 @@ breakable_surface :: proc(s: Services, engine_path, surface, sound: string) -> (
 }
 
 @(private = "file")
-breakable_prefab :: proc(model_path, name: string, settings: Breakable_Settings, body_groups: u64) -> string {
+gibs_prefab :: proc(model_path, name: string, settings: Gibs_Settings, body_groups: u64) -> string {
 	context.allocator = context.temp_allocator
 	tree: importer.Scene_Tree
 	root := importer.add_object(&tree, name, -1)
@@ -890,7 +902,7 @@ breakable_prefab :: proc(model_path, name: string, settings: Breakable_Settings,
 // The materials and images a preview draws the insides with, by style, after
 // the model's own (a piece's inside parts are numbered so): the material
 // chosen when it can be read, else the one that would be made.
-breakable_inside_looks :: proc(s: Services, session: Breakable_Session, settings: Breakable_Settings, result: Breakable_Result, allocator := context.allocator) -> (materials: []domain.Material, images: []domain.Image) {
+gibs_inside_looks :: proc(s: Services, session: Gibs_Session, settings: Gibs_Settings, result: Gibs_Result, allocator := context.allocator) -> (materials: []domain.Material, images: []domain.Image) {
 	context.allocator = allocator
 	source := session.source
 	all := make([dynamic]domain.Material, 0, len(source.materials) + len(domain.Fracture_Style))

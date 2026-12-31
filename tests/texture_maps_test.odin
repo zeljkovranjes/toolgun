@@ -185,7 +185,7 @@ a_new_model_keeps_every_map :: proc(t: ^testing.T) {
 	}
 }
 
-// LODs and Breakable Props write the new model through the same step.
+// LODs and Gibs write the new model through the same step.
 @(test)
 lods_and_breakables_keep_every_map :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -207,11 +207,11 @@ lods_and_breakables_keep_every_map :: proc(t: ^testing.T) {
 		expect_all_maps(t, assets, join(assets, "lods", "materials", "hull.vmat"))
 	}
 	{
-		session, error := usecases.breakable_open(s, file, "")
+		session, error := usecases.gibs_open(s, file, "")
 		testing.expect_value(t, error, "")
-		settings := usecases.breakable_preset(.Crate, session.settings)
-		result := usecases.breakable_build(session, settings)
-		_, error = usecases.breakable_write(s, session, settings, result, {to = join(assets, "breaks.vmdl")}, "")
+		settings := usecases.gibs_preset(.Crate, session.settings)
+		result := usecases.gibs_build(session, settings)
+		_, error = usecases.gibs_write(s, session, settings, result, {to = join(assets, "breaks.vmdl")}, "")
 		testing.expect_value(t, error, "")
 		expect_all_maps(t, assets, join(assets, "breaks", "materials", "hull.vmat"))
 	}
