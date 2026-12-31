@@ -405,6 +405,8 @@ LIMB_LEAST :: 0.05
 LIMB_ALL :: 0.95
 @(private = "file")
 LIMB_STUB :: 0.2
+@(private = "file")
+LIMB_AROUND :: 1.4
 
 // Parts every section a slice reaches; the solids no slice cuts go with the
 // limb they move with, or else with the side they lie by. Everything is made
@@ -460,12 +462,18 @@ frac_slice :: proc(source: ^Frac_Source, solids: ^[dynamic]Frac_Solid, sections:
 					append(&behind, i)
 					continue
 				}
-				back, off, parted := frac_slice_solid(source, solids[i], &s, cut, i32(i), &source.caps, &done[index])
-				if parted && share > LIMB_ALL && back.volume < LIMB_STUB * solids[i].volume {
+				here: Fracture_Sliced
+				back, off, parted := frac_slice_solid(source, solids[i], &s, cut, i32(i), &source.caps, &here)
+				reach := max(cut.reach.x, cut.reach.y)
+				if parted && share > LIMB_ALL && (back.volume < LIMB_STUB * solids[i].volume || reach > 0 && here.radius > LIMB_AROUND * reach) {
 					// A shell of the limb alone, cut at its very root: the sliver
-					// left would hang in the air.
+					// left would hang in the air. One wider than the cut is not
+					// what it goes through but lies around it: hair at a neck.
 					append(&whole, i)
 					continue
+				}
+				if here.cut && (!done[index].cut || here.radius > done[index].radius) {
+					done[index] = here
 				}
 				if !parted && share >= 0 {
 					append(share > 0.5 && !limb_before(solids[i], cut, n, d) ? &whole : &behind, i)

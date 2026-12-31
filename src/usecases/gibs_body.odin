@@ -251,9 +251,19 @@ gibs_body_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Setti
 						best, w = i32(at), meshes[i].weights[v][j]
 					}
 				}
-				if best >= 0 {
-					mine[best] += 1
-					weight[best] += 1
+			}
+			// By how much of its surface each bone moves, not by points: a cut
+			// has many of those in a small place.
+			mesh := meshes[i]
+			for at := 0; at + 2 < len(mesh.indices); at += 3 {
+				corner := [3]u32{mesh.indices[at], mesh.indices[at + 1], mesh.indices[at + 2]}
+				a, b, c := mesh.positions[corner[0]], mesh.positions[corner[1]], mesh.positions[corner[2]]
+				area := linalg.length(linalg.cross(b - a, c - a))
+				for v in corner {
+					if best := strongest[v]; best >= 0 {
+						mine[best] += area
+						weight[best] += area
+					}
 				}
 			}
 			hulls := piece_shapes(meshes[i], strongest, skeleton, rest, bones, session.inches)

@@ -181,11 +181,12 @@ Usage:
                           [--animation-only] [--overwrite] [--dry-run] [--json]
   toolgun gibs MODEL [--to NEW.vmdl] [--reset]
                           [--preset window|crate|vase|brick-wall|metal-barrel|explosive-barrel]
-                          [--style auto|glass|wood|stone|metal|parts] [--parts auto|on|off]
+                          [--limbs 0..3] [--slices LIST] [--choices LIST] [--for auto|prop|character]
+                          [--style auto|glass|wood|stone|metal|parts|cuts] [--parts auto|on|off]
                           [--pieces N] [--variation 0..1] [--smallest INCHES] [--seed N]
                           [--impact X,Y,Z|centre] [--grain auto|x|y|z|X,Y,Z] [--rough 0..1] [--detail 0..4]
                           [--openings auto|close|sheet] [--thickness INCHES] [--wall auto|solid|INCHES]
-                          [--inside auto|outside|PATH.vmat] [--inside-size INCHES]
+                          [--inside auto|flesh|machine|clean|outside|KIND|PATH.vmat|PATH.png] [--inside-size INCHES]
                           [--surface NAME] [--mass KG] [--hulls N] [--collision auto|keep|make]
                           [--break-sound auto|none|PATH.sound] [--health N] [--impact-speed N]
                           [--impact-damage N] [--flammable on|off] [--explosive on|off]
@@ -533,15 +534,24 @@ motionbricks clip (disabled) writes a person's motion (FBX, BVH, glTF, GLB, VRM,
 .clip.json on the skeleton MotionBricks uses, for a pose in the Motion editor. --clip
 takes one of several clips by its name; the first is taken without it.
 
-gibs cuts a model (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed pieces that
-s&box's Prop component drops when its health runs out: no code is needed. --style
+gibs cuts a prop or a character (a VMDL, FBX, glTF/GLB, OBJ or DMX) into closed
+pieces. A prop's are dropped by s&box's Prop component when its health runs out. A
+character is cut at its joints, --limbs 0 to 3 for how many of them, and comes apart
+through the ToolgunGibs component, which is written into the project's Code: a limb
+falls off where it is shot and all of it when it dies, in the pose it is in. --slices
+cuts at chosen places (NAME|X,Y,Z|FACING|ALONG|REACH,REACH|BONE, with ; between, a
+reach of 0 for all the way) and --choices gives the part at a point its own way of
+breaking (X,Y,Z|STYLE|PIECES|INSIDE|SURFACE): the window writes both for you, see
+Copy command there. --style cuts breaks only at those cuts, more --pieces than that
+into chunks. --for says which of the two it is when the guess is wrong. --style
 glass cracks out from --impact, wood splits along --grain, stone breaks into chunks,
 metal into a few plates, parts takes the model's own separate parts as they are, and
 auto picks one by the materials and says why. --parts on cuts each separate part by
 itself. --pieces is how many are aimed for, --variation how much their sizes differ;
 one shorter than --smallest is joined to a neighbour. --seed changes the cut. Lengths
-are inches in the model's space, Z up. The cuts get an --inside material (made for the
-style, the outside one, or a .vmat), --rough and --detail make them uneven. An open
+are inches in the model's space, Z up. The cuts get an --inside: made to match (auto),
+flesh, machine, clean (no blood), wood, stone and so on, the outside material, or a
+.vmat or picture of your own, --rough and --detail make them uneven. An open
 part is closed or, as a sheet, given --thickness (--openings); --wall cuts solid parts
 as hollow. Each piece gets up to --hulls convex hulls, a --surface and a mass by its
 volume, --mass for all together. --health, --impact-speed (inches a second) and
