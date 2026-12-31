@@ -39,9 +39,9 @@ Sway_Soft :: struct {
 	radius:  f32,
 	// The file was written with them: they are its own once it is read again.
 	written: bool,
-	// The skin's own colours, and what they were tinted for.
-	tints:   [][4]f32,
-	tinted:  string,
+	// How much each point of the view gives, and for which bones that is.
+	shares:  []f32,
+	shared:  string,
 }
 
 sway_soft_closed :: proc() {
@@ -59,7 +59,7 @@ sway_soft_reset :: proc() {
 	clear(&f.redo)
 	f.session, f.made, f.now = {}, false, {}
 	f.adding, f.stale, f.show, f.sizing, f.written = false, false, "", "", false
-	f.tints, f.tinted = nil, ""
+	f.shares, f.shared = nil, ""
 }
 
 // Takes other soft bones over, as one step to undo.
@@ -214,7 +214,7 @@ sway_soft_build :: proc() {
 	sway_play_reset()
 	s.view_of = nil
 	s.posed = true
-	f.tints, f.tinted = nil, ""
+	f.shares, f.shared = nil, ""
 	if f.show != "" {
 		f.show = ""
 		sway_shake()
@@ -404,13 +404,14 @@ sway_soft_panel :: proc() {
 	}
 }
 
-// Colours the skin the picked soft bones move, once the view is made.
-sway_soft_tint :: proc() {
+// How much of each point's skin the picked soft bones move, worked out when
+// others are picked or the view is made anew.
+sway_soft_shares :: proc() {
 	s := &app.sway
 	f := &s.soft
 	session := sway_session()
 	view := &s.view
-	if session == nil || view.source == nil || !f.made && f.tints == nil {
+	if session == nil || view.source == nil {
 		return
 	}
 	bones := make([]bool, len(session.source.skeleton.bones), context.temp_allocator)
@@ -421,18 +422,21 @@ sway_soft_tint :: proc() {
 			fmt.sbprintf(&key, "%d ", s.chains[i].bones[0])
 		}
 	}
-	if f.tints == nil {
-		f.tints = make([][4]f32, len(view.tints), virtual.arena_allocator(&view.arena))
-		copy(f.tints, view.tints)
-	} else if strings.to_string(key) == f.tinted {
+	if strings.to_string(key) == f.shared {
 		return
 	}
-	f.tinted = strings.clone(strings.to_string(key), virtual.arena_allocator(&view.arena))
-	mark := ui.theme.accent / 255
+	if strings.builder_len(key) == 0 {
+		f.shares, f.shared = nil, ""
+		return
+	}
+	context.allocator = virtual.arena_allocator(&view.arena)
+	f.shared = strings.clone(strings.to_string(key))
+	if len(f.shares) != len(view.positions) {
+		f.shares = make([]f32, len(view.positions))
+	}
 	base := 0
 	for m in view.meshes {
 		for _, v in m.positions {
-			tint := f.tints[base + v]
 			share: f32
 			if v < len(m.joints) && v < len(m.weights) {
 				for k in 0 ..< 4 {
@@ -441,16 +445,37 @@ sway_soft_tint :: proc() {
 					}
 				}
 			}
-			if share > 0 {
-				own := tint.r < 0 ? [3]f32{0.6, 0.6, 0.6} : tint.rgb
-				tint.rgb = linalg.lerp(own, [3]f32{mark.r, mark.g, mark.b} * 5, min(share, 1) * 0.8)
-			}
-			view.tints[base + v] = tint
+			f.shares[base + v] = share
 		}
 		base += len(m.positions)
 	}
-	s.canvas.shown = {}
-	view.pose_version += 1
+}
+
+// That skin coloured over the model, on the side that faces the viewer.
+@(private = "file")
+soft_draw_skin :: proc(rows: [3][3]f32, origin: [2]f32, scale: f32) {
+	s := &app.sway
+	f := &s.soft
+	view := &s.view
+	if len(f.shares) != len(view.positions) || !s.camera.show_mesh {
+		return
+	}
+	color := to_fcolor(ui.theme.accent)
+	corners := make([dynamic]sdl.Vertex, context.temp_allocator)
+	for t in view.triangles {
+		if f.shares[t[0]] <= 0 && f.shares[t[1]] <= 0 && f.shares[t[2]] <= 0 || linalg.dot(view.normals[t[0]] + view.normals[t[1]] + view.normals[t[2]], rows[2]) <= 0 {
+			continue
+		}
+		for v in t {
+			at, _ := project(rows, origin, scale, view.look, view.positions[v])
+			mark := color
+			mark.a = 0.6 * min(f.shares[v], 1)
+			append(&corners, sdl.Vertex{position = {at.x, at.y}, color = mark})
+		}
+	}
+	if len(corners) > 0 {
+		_ = sdl.RenderGeometry(ui.renderer, nil, raw_data(corners), i32(len(corners)), nil, 0)
+	}
 }
 
 // The size around the pointer while one is added, and around a spot whose
@@ -463,6 +488,7 @@ sway_soft_draw :: proc(box: clay.BoundingBox) {
 	dark := sdl.FColor{0, 0, 0, 0.55}
 	rows := camera_rows(view, s.camera)
 	origin, scale := camera_fit(view, s.camera, box)
+	soft_draw_skin(rows, origin, scale)
 	if f.adding && hovered(clay.ID("sway-canvas")) {
 		if _, _, found := soft_surface(box, ui.pointer); found {
 			ring(ui.pointer, soft_default_size() * scale, px(4), dark)

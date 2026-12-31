@@ -21,12 +21,13 @@ import "../usecases"
 //   --gibs-part N          the part selected (from 1)
 //   --gibs-cut N           the cut selected (from 1)
 //   --gibs-mode NAME       select, slice or hit
+//   --gibs-texture PATH    the cuts' texture saved there and used, as Edit as a picture does
 //   --gibs-fold NAMES      sections closed (preset, cut, inside, open, …)
 //   --gibs-to PATH         a new model to write
 //   --gibs-write on        Export
 @(private = "file")
 state: struct {
-	model, preset, set, show, explode, smash, yaw, pitch, selected, fold, to, write, part, cut, mode: string,
+	model, preset, set, show, explode, smash, yaw, pitch, selected, fold, to, write, part, cut, mode, texture: string,
 	// 0 waiting for the model, 1 for the pieces, 2 done.
 	phase: int,
 }
@@ -55,6 +56,8 @@ gibs_shot_flag :: proc(flag, value: string) {
 		state.part = value
 	case "--gibs-cut":
 		state.cut = value
+	case "--gibs-texture":
+		state.texture = value
 	case "--gibs-mode":
 		state.mode = value
 	case "--gibs-fold":
@@ -174,6 +177,10 @@ gibs_shot_drive :: proc() {
 		if v, ok := strconv.parse_f32(state.smash); ok && v > 0 {
 			gibs_smash()
 			s.fall_to = v
+		}
+		if state.texture != "" {
+			s.inside_part = s.part >= 0
+			gibs_texture_save(state.texture)
 		}
 		if state.write == "on" {
 			gibs_write_start()

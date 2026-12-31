@@ -382,7 +382,7 @@ sway_poll :: proc() {
 	}
 	session := sway_session()
 	if s.view_of != s.opened {
-		s.soft.tints, s.soft.tinted = nil, ""
+		s.soft.shares, s.soft.shared = nil, ""
 		view_build(&s.view, &session.source)
 		rig := domain.analyze(session.source.skeleton, context.temp_allocator)
 		view_frame(&s.view, &session.source, {up = rig.up, forward = rig.forward, left = rig.left})
@@ -393,7 +393,7 @@ sway_poll :: proc() {
 	if s.play.motion != .None || s.posed {
 		sway_view_pose()
 	}
-	sway_soft_tint()
+	sway_soft_shares()
 }
 
 // A new model's default path, named after the file.
@@ -557,6 +557,7 @@ sway_draw :: proc(box: clay.BoundingBox) {
 	if s.camera.show_mesh && len(view.triangles) > 0 {
 		mesh_canvas_model(&s.canvas, view, rows, origin, scale, box)
 	}
+	sway_soft_draw(box)
 	if s.camera.show_bones {
 		faint := to_fcolor(t.text_muted)
 		faint.a = 0.35
@@ -586,7 +587,6 @@ sway_draw :: proc(box: clay.BoundingBox) {
 			}
 		}
 	}
-	sway_soft_draw(box)
 	studio_axes(box, rows)
 	studio_mesh_stats(box, len(view.triangles))
 }
