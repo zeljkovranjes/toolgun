@@ -255,7 +255,7 @@ cuts_and_choices_read_back :: proc(t: ^testing.T) {
 
 @(test)
 what_lies_before_a_cut_stays_on_the_body :: proc(t: ^testing.T) {
-	// A leg of three shells on a trunk, as a crab has them: the cut goes
+	// A leg of three shells on a trunk, as armoured animals have: the cut goes
 	// through the second.
 	trunk := blocks({"###", "###"})
 	near := moved(blocks({"#"}), {1, 0, 2.05})

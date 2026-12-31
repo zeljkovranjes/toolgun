@@ -163,7 +163,7 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 				girth = 1.15 * apart[len(apart) * 9 / 10]
 			}
 			// Measured on the skin that goes on over the joint, not on the hair
-			// or the headphones around it; a crab's plates have none that does.
+			// or the headphones around it; armour plates have none that does.
 			clear(&around)
 			for t := 0; t + 2 < len(indices); t += 3 {
 				of := shell[indices[t]]
