@@ -1,5 +1,6 @@
 package tests
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:mem/virtual"
@@ -7,7 +8,9 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:thread"
 
 import "../src/adapters"
 import "../src/domain"
@@ -213,7 +216,8 @@ convert_keeps_what_it_replaces :: proc(t: ^testing.T) {
 	testing.expect(t, len(copies) == 1 && read_text(copies[0]) == "my other", "the other file is lost")
 
 	// A file for each clip: those that are there are asked about, and kept.
-	session.clips = slice.clone([]model.Clip{session.clips[0], session.clips[0]})
+	first := session.clips[0]
+	session.clips = slice.clone([]model.Clip{first, first})
 	session.clips[0].name, session.clips[1].name = "walk", "run"
 	each := join(root, "each.gltf")
 	taken, side := join(root, "each_run.gltf"), join(root, "each_walk.bin")
@@ -227,5 +231,163 @@ convert_keeps_what_it_replaces :: proc(t: ^testing.T) {
 	for pair in ([2][2]string{{taken, "my run"}, {side, "my walk"}}) {
 		copies, _ = filepath.glob(strings.concatenate({pair[0], ".*.bak"}), context.allocator)
 		testing.expectf(t, len(copies) == 1 && read_text(copies[0]) == pair[1] && read_text(pair[0]) != pair[1], "%s is not kept", pair[0])
+	}
+
+	// Names that come to one file, and that are one on Windows and macOS: every
+	// clip has its own, in every format.
+	names := []string{"run left", "run_left", "Run:Left", "run_left_2", "jump"}
+	session.clips = make([]model.Clip, len(names))
+	for name, i in names {
+		session.clips[i] = first
+		session.clips[i].name = name
+	}
+	for extension in ([]string{".fbx", ".glb", ".gltf", ".bvh"}) {
+		folder := join(root, strings.concatenate({"met", extension}))
+		result, error = usecases.convert_write(s, &session, {to = join(folder, strings.concatenate({"each", extension})), split_clips = true})
+		testing.expect_value(t, error, "")
+		there := 0
+		seen := make(map[string]bool)
+		for path in folder_texts(folder) {
+			there += strings.has_suffix(path, extension) ? 1 : 0
+			seen[strings.to_lower(path)] = true
+		}
+		testing.expectf(t, there == len(names) && result.clips == there && len(result.files) == there, "%s: %d files, %d clips said", extension, there, result.clips)
+		testing.expectf(t, len(seen) == len(folder_texts(folder)), "%s: two names only differ in case", extension)
+	}
+}
+
+// One file that cannot be written: none is put back and nothing is lost, and it
+// works once the file is free.
+@(test)
+a_save_goes_back_whole_or_not_at_all :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	s := adapters.os_services()
+	put_file(t, join(root, "game.sbproj"), "{}")
+	source := join(root, "Assets", "sources", "bowl.obj")
+	put_file(t, source, bowl_obj())
+	put_file(t, join(root, "Assets", "sources", "bowl.mtl"), "newmtl clay\nKd 0.8 0.6 0.4\n")
+	path := join(root, "Assets", "props", "bowl.vmdl")
+	write :: proc(t: ^testing.T, s: usecases.Services, source, to: string, loose: f32, levels: int) -> (saved: usecases.Saved, error: string) {
+		session, open_error := usecases.lod_open(s, source, "")
+		testing.expect_value(t, open_error, "")
+		choices := usecases.LOD_DEFAULT_LEVELS
+		options := usecases.Lod_Options{levels = choices[:levels], max_error = usecases.LOD_MAX_ERROR * loose, collision = domain.COLLISION_DEFAULTS}
+		_, error = usecases.lod_write(usecases.save_note(s, &saved), session, usecases.lod_build(session, options), {to = to}, "")
+		usecases.save_noted(&saved)
+		return
+	}
+	locked :: proc(t: ^testing.T, path: string, yes: bool) {
+		testing.expect(t, os.chmod(path, yes ? os.Permissions{.Read_User} : {.Read_User, .Write_User}) == nil)
+	}
+	_, error := write(t, s, source, path, 1, 1)
+	testing.expect_value(t, error, "")
+	first := folder_texts(root)
+	saved: usecases.Saved
+	saved, error = write(t, s, path, "", 4, 3)
+	testing.expect_value(t, error, "")
+	second := folder_texts(root)
+	testing.expectf(t, len(second) > len(first), "no mesh was added: the test tests nothing")
+	over := ""
+	for f in saved.files {
+		if f.backup != "" && strings.has_suffix(f.path, ".dmx") {
+			over = f.path
+		}
+	}
+	testing.expect(t, over != "", "no mesh was written over: the test tests nothing")
+	for stuck in ([]string{path, over}) {
+		locked(t, stuck, true)
+		testing.expect(t, !usecases.save_put_back(s, &saved), "it says it was put back")
+		testing.expect(t, strings.contains(saved.problem, filepath.base(stuck)) && strings.contains(saved.problem, "Nothing was put back"), saved.problem)
+		same_texts(t, second, folder_texts(root))
+		locked(t, stuck, false)
+	}
+	// Somebody put one back by hand meanwhile.
+	put_file(t, over, first[over])
+	if testing.expect(t, usecases.save_put_back(s, &saved), saved.problem) {
+		same_texts(t, first, folder_texts(root))
+	}
+
+	// A save that stops halfway has its way back as well.
+	locked(t, path, true)
+	saved, error = write(t, s, path, "", 4, 3)
+	locked(t, path, false)
+	testing.expect(t, error != "" && usecases.saved_over(&saved), "it did not stop: the test tests nothing")
+	testing.expect(t, usecases.save_put_back(s, &saved), saved.problem)
+	same_texts(t, first, folder_texts(root))
+
+	// Another model made of the added meshes keeps them.
+	saved, error = write(t, s, path, "", 4, 3)
+	testing.expect_value(t, error, "")
+	copied := join(root, "Assets", "props", "bowl_copy.vmdl")
+	put_file(t, copied, strings.to_upper(read_text(path)))
+	second = folder_texts(root)
+	testing.expect(t, usecases.save_put_back(s, &saved), saved.problem)
+	now := folder_texts(root)
+	testing.expect_value(t, now[path], first[path])
+	for file in second {
+		testing.expectf(t, file in now, "%s is gone, and the other model uses it", file)
+	}
+}
+
+// Two Toolguns that save in one second: each has a folder for its copies.
+@(test)
+saves_at_once_keep_their_copies_apart :: proc(t: ^testing.T) {
+	AT_ONCE :: 8
+	Save :: struct {
+		s:       usecases.Services,
+		barrier: ^sync.Barrier,
+		path:    string,
+		folder:  string,
+		ok:      bool,
+	}
+	context.allocator = context.temp_allocator
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	s := adapters.os_services()
+	put_file(t, fmt.tprintf("%s/game.sbproj", root), "{}")
+	paths: [AT_ONCE]string
+	for &path, i in paths {
+		path = fmt.tprintf("%s/Assets/%d/same.dmx", root, i)
+	}
+	for _ in 0 ..< 12 {
+		barrier: sync.Barrier
+		sync.barrier_init(&barrier, AT_ONCE)
+		saves: [AT_ONCE]Save
+		threads: [AT_ONCE]^thread.Thread
+		for &save, i in saves {
+			put_file(t, paths[i], "before")
+			save = {s = s, barrier = &barrier, path = paths[i]}
+			threads[i] = thread.create_and_start_with_poly_data(&save, proc(save: ^Save) {
+				arena: virtual.Arena
+				_ = virtual.arena_init_growing(&arena)
+				defer virtual.arena_destroy(&arena)
+				context.allocator = virtual.arena_allocator(&arena)
+				context.temp_allocator = context.allocator
+				saved: usecases.Saved
+				s := usecases.save_note(save.s, &saved)
+				sync.barrier_wait(save.barrier)
+				save.ok = s.files.write_file(save.path, transmute([]byte)string("after"))
+				usecases.save_noted(&saved)
+				save.folder = strings.clone(saved.folder, runtime.heap_allocator())
+			})
+		}
+		for th in threads {
+			thread.join(th)
+			thread.destroy(th)
+		}
+		for a, i in saves {
+			testing.expect(t, a.ok && a.folder != "")
+			for b in saves[:i] {
+				testing.expectf(t, a.folder != b.folder, "two saves share %s", a.folder)
+			}
+		}
+		for a in saves {
+			delete(a.folder, runtime.heap_allocator())
+		}
 	}
 }

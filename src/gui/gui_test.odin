@@ -206,8 +206,8 @@ gui_box :: proc(kind: Window, id: Element) -> (box: clay.BoundingBox, there: boo
 }
 
 // Presses the middle of something; clicks is 2 for the other half of a
-// double-click.
-gui_click :: proc(t: ^testing.T, kind: Window, id: Element, clicks: u8 = 1, loc := #caller_location) {
+// double-click, held how many frames the button stays down.
+gui_click :: proc(t: ^testing.T, kind: Window, id: Element, clicks: u8 = 1, held := 1, loc := #caller_location) {
 	box, there := gui_box(kind, id)
 	if !testing.expectf(t, there, "%s is not there to click", string(id.stringId.chars[:id.stringId.length]), loc = loc) {
 		return
@@ -223,7 +223,7 @@ gui_click :: proc(t: ^testing.T, kind: Window, id: Element, clicks: u8 = 1, loc 
 		event.type = type
 		event.button.windowID, event.button.button, event.button.clicks = w.id, 1, clicks
 		_ = handle_event(&event)
-		gui_frames(kind)
+		gui_frames(kind, type == .MOUSE_BUTTON_DOWN ? held : 1)
 	}
 }
 
