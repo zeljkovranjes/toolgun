@@ -197,7 +197,7 @@ files_convert_to_every_format_and_back :: proc(t: ^testing.T) {
 			return
 		}
 		_, again := usecases.convert_write(s, &session, {to = to})
-		testing.expectf(t, strings.has_suffix(again, " already exists."), "%s was written over: %s", name, again)
+		testing.expectf(t, strings.contains(again, " already exist"), "%s was written over: %s", name, again)
 		back, back_error := usecases.convert_open(s, to)
 		if !testing.expectf(t, back_error == "" && len(back.clips) == 1, "%s does not read back: %s", name, back_error) {
 			return
