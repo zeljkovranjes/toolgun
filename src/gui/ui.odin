@@ -363,10 +363,13 @@ paste_text :: proc() -> string {
 
 // Opens a web page in the browser.
 open_url :: proc(url: string) {
-	_ = sdl.OpenURL(strings.clone_to_cstring(url, context.temp_allocator))
+	// Not from the window of a picture or a test.
+	if shot.path == "" {
+		_ = sdl.OpenURL(strings.clone_to_cstring(url, context.temp_allocator))
+	}
 }
 
 // Opens a file or folder with the system's handler.
 open_path :: proc(path: string) {
-	_ = sdl.OpenURL(strings.clone_to_cstring(strings.concatenate({"file://", path}, context.temp_allocator), context.temp_allocator))
+	open_url(strings.concatenate({"file://", path}, context.temp_allocator))
 }

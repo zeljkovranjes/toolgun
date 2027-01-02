@@ -524,6 +524,10 @@ DIALOG_WAIT_MS :: 5000
 // the desktop is slow to show the first one, opens no second.
 @(private = "file")
 dialog_free :: proc() -> bool {
+	// Nobody sees the window of a picture or a test, nor what it would ask.
+	if shot.path != "" {
+		return false
+	}
 	now := sdl.GetTicks()
 	if ui.picking != 0 && now - ui.picking < DIALOG_WAIT_MS {
 		return false
