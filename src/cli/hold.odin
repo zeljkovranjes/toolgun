@@ -20,16 +20,17 @@ import "../usecases"
 // toolgun hold fit FOLDER [--item FILE.hold_item.json] [--action ACTION]
 // [--round]: an item a character holds in a motion, used as the action says. Movie Maker's Hold item runs the last one.
 // toolgun hold save FOLDER --to NEW.fbx|.glb: the result as an animation.
+// toolgun hold keep FOLDER [--item 2]: the hands as they are set, saved with the item.
 hold_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
-		return usage_error("hold needs item, start, send, clean, fit or save")
+		return usage_error("hold needs item, start, fit, save, keep, send or clean")
 	}
 	parsed, error, ok := parse_arguments(args[1:], {"to", "name", "use", "type", "clip", "from", "until", "item", "character", "feet", "calm", "engine", "action"}, 1, {"overwrite", "round"})
 	if !ok {
 		return usage_error(error)
 	}
 	if len(parsed.positional) == 0 {
-		return usage_error(fmt.tprintf("hold %s needs a %s", args[0], args[0] == "fit" || args[0] == "save" ? "FOLDER" : "FILE"))
+		return usage_error(fmt.tprintf("hold %s needs a %s", args[0], args[0] == "item" || args[0] == "start" || args[0] == "send" ? "FILE" : "FOLDER"))
 	}
 	path := parsed.positional[0]
 	to := parsed.flags["to"]
@@ -208,7 +209,7 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		fmt.printfln("item     put it on the bone %s", usecases.hold_carrier(&session, result.main))
 		return EXIT_OK
 	}
-	return usage_error("hold needs item, start, send, clean, fit or save")
+	return usage_error("hold needs item, start, fit, save, keep, send or clean")
 }
 
 // The item used as an action says, in this motion, as the window's tiles do it.

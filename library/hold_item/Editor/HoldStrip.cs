@@ -261,18 +261,18 @@ public sealed class HoldStrip : Widget
 			} );
 		menu.AddSeparator();
 		menu.AddOption( "Split here", "content_cut", () => _window.Split( time ) );
-		menu.AddOption( "Remove this hold", "delete", _window.RemoveBlock );
+		menu.AddOption( "Remove this piece", "delete", _window.RemoveBlock );
 		_window.AddReload( menu );
 		if ( _window.MomentAt( time ) is { } moment )
 		{
-			menu.AddOption( "Remove adjusted moment", "timer_off", () =>
+			menu.AddOption( "Remove this moment", "timer_off", () =>
 			{
 				character.Settings.Moments.Remove( moment );
 				character.Save();
 			} );
 		}
 		menu.AddSeparator();
-		menu.AddOption( "Find the holds again", "auto_fix_high", _window.FindAgain );
+		menu.AddOption( "Find again", "auto_fix_high", _window.FindAgain );
 		menu.OpenAtCursor();
 	}
 }
