@@ -177,7 +177,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 		}
 		if request.creature == .None {
-			return usage_error(fmt.tprintf("unknown profile '%s': use citizen, human-male, human-female or auto; see 'toolgun help' for anatomy overrides", profile_word))
+			return usage_error(fmt.tprintf("unknown profile '%s': use citizen, human-male, human-female or auto; see 'toolgun rig --help' for the creatures", profile_word))
 		}
 		if request.creature == .Existing && request.strip_rig {
 			return usage_error("Cannot edit a skeleton and strip it in the same run.")
