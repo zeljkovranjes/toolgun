@@ -523,7 +523,7 @@ retarget_source_proportions :: proc(s: Services, request: Source_Proportions_Req
 		result.bytes += len(outputs[k + 1])
 	}
 	if backup != "" {
-		if !s.files.copy_file(path, backup) {
+		if !backup_copy(s, path, backup) {
 			return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 		}
 	}

@@ -484,11 +484,11 @@ sway_write :: proc(s: Services, session: Sway_Session, chains: []domain.Sway_Cha
 	if request.dry_run {
 		return
 	}
-	if backup != "" && !s.files.copy_file(path, backup) {
+	if backup != "" && !backup_copy(s, path, backup) {
 		return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 	}
 	for f, i in softened {
-		if old[i] != "" && !s.files.copy_file(f.path, old[i]) {
+		if old[i] != "" && !backup_copy(s, f.path, old[i]) {
 			return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", f.path, old[i])
 		}
 		if !write_bytes(s, f.path, f.data) {

@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:crypto"
 import "core:time"
@@ -570,7 +571,7 @@ clips_move :: proc(clips: model.Skeleton, file: string, onto: model.Skeleton, pa
 // clip: then that clip alone is swapped (its AnimFile, or the graph's nodes
 // playing it); or request.note does, which says what its own earlier clips
 // are. The model (and a graph changed) is first copied to
-// <file>.<UTC time>.bak.
+// <file>.<UTC time>.bak (backup_copy).
 retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request, engine_path := "", allocator := context.allocator) -> (result: Export_Result, error: string) {
 	context.allocator = allocator
 	path := s.files.absolute_path(vmdl_path, allocator)
@@ -1057,11 +1058,11 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	if splice_error != "" {
 		return result, splice_error
 	}
-	if backup != "" && !s.files.copy_file(path, backup) {
+	if backup != "" && !backup_copy(s, path, backup) {
 		return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 	}
 	if graph_file != "" {
-		if !write_bytes(s, graph_backup, transmute([]byte)graph_text) || !write_bytes(s, graph_file, transmute([]byte)graph_new) {
+		if !backup_copy(s, graph_file, graph_backup) || !write_bytes(s, graph_file, transmute([]byte)graph_new) {
 			return result, fmt.aprintf("cannot write %s; the model is unchanged", graph_file)
 		}
 	}
@@ -1800,14 +1801,71 @@ backup_stamp :: proc() -> string {
 	return fmt.tprintf("%04d%02d%02d-%02d%02d%02d", year, int(month), day, hour, minute, second)
 }
 
-// <file>.<stamp>.bak, numbered when one exists.
+// A copy of a file beside it: <file>.<stamp>.bak, with a number when a second has
+// several.
+@(private = "file")
+Backup :: struct {
+	name, stamp: string,
+	number:      int,
+}
+
+// The copies of a file, oldest first.
+@(private = "file")
+backups_of :: proc(s: Services, file: string) -> []Backup {
+	copies := make([dynamic]Backup, context.temp_allocator)
+	entries, _ := s.files.list_directory(filepath.dir(file), context.temp_allocator)
+	before := strings.concatenate({filepath.base(file), "."}, context.temp_allocator)
+	for e in entries {
+		if e.kind != .File || !strings.has_prefix(e.name, before) || !strings.has_suffix(e.name, ".bak") || len(e.name) < len(before) + len(".bak") {
+			continue
+		}
+		said := e.name[len(before):len(e.name) - len(".bak")]
+		day, _, rest := strings.partition(said, "-")
+		time, _, again := strings.partition(rest, "-")
+		_, dated := strconv.parse_int(day, 10)
+		_, timed := strconv.parse_int(time, 10)
+		number, counted := strconv.parse_int(again, 10)
+		if len(day) == 8 && len(time) == 6 && dated && timed && (again == "" || counted) {
+			append(&copies, Backup{e.name, said[:len(day) + 1 + len(time)], number})
+		}
+	}
+	slice.sort_by(copies[:], proc(a, b: Backup) -> bool {
+		return a.stamp != b.stamp ? a.stamp < b.stamp : a.number < b.number
+	})
+	return copies[:]
+}
+
+// Where the next copy of a file goes, after those there are.
 @(private)
 backup_path :: proc(s: Services, file, stamp: string) -> string {
-	path := fmt.aprintf("%s.%s.bak", file, stamp)
-	for n := 2; s.files.kind(path) != .Missing; n += 1 {
-		path = fmt.aprintf("%s.%s-%d.bak", file, stamp, n)
+	number := 0
+	for c in backups_of(s, file) {
+		if c.stamp == stamp {
+			number = max(c.number + 1, 2)
+		}
 	}
-	return path
+	if number > 0 {
+		return fmt.aprintf("%s.%s-%d.bak", file, stamp, number)
+	}
+	return fmt.aprintf("%s.%s.bak", file, stamp)
+}
+
+// Copies of a file that stay beside it: the first, which has it as it was
+// before any tool, and the newest.
+BACKUPS_LAST :: 3
+
+// Makes the copy backup_path named, and takes away what is neither the first
+// nor one of the newest.
+@(private)
+backup_copy :: proc(s: Services, file, backup: string) -> bool {
+	if !s.files.copy_file(file, backup) {
+		return false
+	}
+	copies := backups_of(s, file)
+	for i in 1 ..< len(copies) - BACKUPS_LAST {
+		_ = s.files.remove_all(join({filepath.dir(file), copies[i].name}, context.temp_allocator))
+	}
+	return true
 }
 
 @(private)

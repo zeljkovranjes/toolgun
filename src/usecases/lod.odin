@@ -1022,7 +1022,7 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	if request.dry_run {
 		return
 	}
-	if backup != "" && !s.files.copy_file(path, backup) {
+	if backup != "" && !backup_copy(s, path, backup) {
 		return written, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 	}
 
