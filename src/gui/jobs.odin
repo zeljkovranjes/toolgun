@@ -28,6 +28,8 @@ Job_Kind :: enum {
 	// The open project's models for every tool's list; pictures of some.
 	Project_Models,
 	Model_Thumbs,
+	// The names fields suggest.
+	Suggest_Names,
 	Recent_Projects,
 	Create_Project,
 	Open_In_Editor,
@@ -538,6 +540,8 @@ job_run :: proc(job: ^Job) {
 		if load_error == "" {
 			usecases.remember_project(s, sbproj)
 		}
+	case .Suggest_Names:
+		suggest_job_run(job, s)
 	case .Project_Models, .Model_Thumbs:
 		model_job_run(job, s)
 	case .Recent_Projects:

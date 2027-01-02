@@ -245,7 +245,7 @@ update_target_list :: proc(targets: []usecases.Update_Target) -> bool {
 			updatable := target.kind != .Copy
 			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {top = pxu(SPACE_2), bottom = pxu(SPACE_2)}, childGap = pxu(SPACE_2)}}) {
 				if multi {
-					checkbox("update-choice", &m.chosen[i], updatable, u32(i))
+					check("update-choice", "", &m.chosen[i], updatable, u32(i))
 				}
 				if m.chosen[i] {
 					steam ||= target.kind == .Steam
@@ -272,7 +272,7 @@ update_target_list :: proc(targets: []usecases.Update_Target) -> bool {
 						}
 					case .Switch_Branch:
 						section_label("New branch")
-						label(break_long_words(m.branch_name, .Mono, pxu(SIZE_BODY), room), t.accent_text, SIZE_BODY, .Mono)
+						label(break_long_words(m.branch_name, .Regular, pxu(SIZE_BODY), room), t.accent_text, SIZE_BODY, .Regular)
 					case .Sync_Editor:
 						body(break_long_words(target.editor_sync.summary, .Regular, pxu(SIZE_BODY), room))
 					}
@@ -290,8 +290,7 @@ update_target_list :: proc(targets: []usecases.Update_Target) -> bool {
 	}
 	if steam {
 		if row() {
-			toggle("update-restart-steam", &m.restart_steam)
-			body(m.targets_job.steam_running ? "Restart Steam if needed (currently running)" : "Restart Steam if needed")
+			check("update-restart-steam", m.targets_job.steam_running ? "Restart Steam if needed (currently running)" : "Restart Steam if needed", &m.restart_steam)
 		}
 	}
 	switch m.mode {
@@ -327,7 +326,7 @@ update_progress_view :: proc() {
 	if maintenance_body("update-progress") {
 		if m.mode == .Switch_Branch {
 			section_label("New branch")
-			label(break_long_words(m.branch_name, .Mono, pxu(SIZE_BODY), px(maintenance_width(UPDATE_WIDTH) - 36)), t.accent_text, SIZE_BODY, .Mono)
+			label(break_long_words(m.branch_name, .Regular, pxu(SIZE_BODY), px(maintenance_width(UPDATE_WIDTH) - 36)), t.accent_text, SIZE_BODY, .Regular)
 		}
 		update_progress_targets(job)
 		if row() {
@@ -345,7 +344,7 @@ update_progress_view :: proc() {
 			if n := len(job.log); n > 0 {
 				line := job.log[n - 1]
 				text := fmt.tprintf("%s  %s", line.clock, line.text)
-				label(break_long_words(text, .Mono, pxu(SIZE_SMALL), px(maintenance_width(UPDATE_WIDTH) - 36)), t.text_muted, SIZE_SMALL, .Mono)
+				label(break_long_words(text, .Regular, pxu(SIZE_SMALL), px(maintenance_width(UPDATE_WIDTH) - 36)), t.text_muted, SIZE_SMALL, .Regular)
 			}
 			sync.mutex_unlock(&job.log_lock)
 		}
@@ -448,10 +447,10 @@ console_view :: proc(job: ^Job, name: string, unpinned: ^bool) {
 		defer sync.mutex_unlock(&job.log_lock)
 		lines := job.log[max(0, len(job.log) - CONSOLE_LINES):]
 		if len(lines) == 0 {
-			label("Waiting for output…", t.text_muted, SIZE_SMALL, .Mono, .None)
+			label("Waiting for output…", t.text_muted, SIZE_SMALL, .Regular, .None)
 		}
 		for line in lines {
-			label(fmt.tprintf("%s  %s", line.clock, line.text), t.text, SIZE_SMALL, .Mono)
+			label(fmt.tprintf("%s  %s", line.clock, line.text), t.text, SIZE_SMALL, .Regular)
 		}
 	}
 }

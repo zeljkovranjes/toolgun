@@ -794,9 +794,9 @@ weapon_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Weapon_File)
-	case key_pressed(sdl.K_F, CTRL):
+	case act(.Search):
 		if !weapon_source_docked() {
 			s.page = int(Weapon_Page.Animations)
 		}
@@ -805,7 +805,7 @@ weapon_frame :: proc() {
 	case key_pressed(sdl.K_E, CTRL):
 		s.page = int(Weapon_Page.Export)
 		focus_on(clay.ID("weapon-project"))
-	case key_pressed(sdl.K_RETURN, CTRL) || key_pressed(sdl.K_KP_ENTER, CTRL):
+	case act(.Main):
 		weapon_bake_start()
 	}
 	t := ui.theme
@@ -837,25 +837,25 @@ weapon_header :: proc() {
 	busy := s.baking != nil
 	command := weapon_command()
 	work_command(command)
-	if key_pressed(sdl.K_C, CTRL + SHIFT) {
+	if act(.Copy_Command) {
 		copy_text(command)
 	}
 	detail := weapon_summary_line()
 	switch {
 	case busy:
-		work_status("Baking…", detail)
+		work_status("Baking…")
 	case s.opening != nil:
-		work_status(s.shown == nil ? "Reading model…" : "Updating fit…", detail)
+		work_status(s.shown == nil ? "Reading model…" : "Updating fit…")
 	case s.stocking != nil:
-		work_status("Downloading animations…", detail)
+		work_status("Downloading animations…")
 	case blocked != "":
-		work_status(blocked, detail)
+		work_status(blocked)
 	case s.baked != nil && !s.baked.ok:
-		work_status("Bake failed. See Export for details.", detail, .Error)
+		work_status("Bake failed. See Export for details.", .Error)
 	case s.baked != nil:
-		work_status(fmt.tprintf("Baked %s", presenters.plural(len(s.baked.weapon.baked.files), "file", "files")), detail)
+		work_status(fmt.tprintf("Baked %s", presenters.plural(len(s.baked.weapon.baked.files), "file", "files")))
 	case:
-		work_status("", detail)
+		work_status("")
 	}
 	if workbar(s.path) {
 		if button("weapon-choose", "Open…") {
@@ -1120,7 +1120,7 @@ weapon_size_row :: proc(session: ^usecases.Weapon_Session) {
 					weapon_scale_set(setup, typed / per_scale)
 				}
 			}
-			label(fmt.tprintf("in · %.3g×", setup.scale), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(fmt.tprintf("in · %.3g×", setup.scale), t.text_muted, SIZE_SMALL, .Regular, .None)
 		}
 		// Half to twice the automatic size, even steps of size along it.
 		auto := a.auto_scale > 1e-6 ? a.auto_scale : 1
@@ -1246,7 +1246,7 @@ weapon_page_grip :: proc() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				muted(g.manual ? "Manual" : "Auto", SIZE_SMALL)
 			}
-			label(fmt.tprintf("%.1f   %.1f   %.1f in", g.contact.x, g.contact.y, g.contact.z), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(fmt.tprintf("%.1f   %.1f   %.1f in", g.contact.x, g.contact.y, g.contact.z), t.text_muted, SIZE_SMALL, .Regular, .None)
 			if source != "" {
 				muted(fmt.tprintf("Pose: %s", source), SIZE_SMALL)
 			}
@@ -1256,33 +1256,21 @@ weapon_page_grip :: proc() {
 	if sup, has := setup.support.?; has {
 		grip_row("Support hand", sup, session.has_grip ? session.grip.left_source : "")
 	}
-	if row() {
-		label("Use support hand", t.text, wrap = .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		support := setup.use_support_hand
-		if toggle("weapon-support", &support) {
-			setup.use_support_hand = support
-			weapon_setup_changed()
-		}
+	support := setup.use_support_hand
+	if check("weapon-support", "Use support hand", &support) {
+		setup.use_support_hand = support
+		weapon_setup_changed()
 	}
-	if row() {
-		label("Index finger on trigger", t.text, wrap = .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		trigger := setup.index_on_trigger
-		if toggle("weapon-trigger", &trigger) {
-			setup.index_on_trigger = trigger
-			weapon_setup_changed()
-		}
+	trigger := setup.index_on_trigger
+	if check("weapon-trigger", "Index finger on trigger", &trigger) {
+		setup.index_on_trigger = trigger
+		weapon_setup_changed()
 	}
 	if weapon.first_person_arms_missing(session.analysis, setup) {
-		if row() {
-			label("Add first-person arms", t.text, wrap = .None)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			arms := setup.export_first_person
-			if toggle("weapon-arms", &arms) {
-				setup.export_first_person = arms
-				weapon_setup_changed()
-			}
+		arms := setup.export_first_person
+		if check("weapon-arms", "Add first-person arms", &arms) {
+			setup.export_first_person = arms
+			weapon_setup_changed()
 		}
 		if text := presenters.weapon_arms_text(session); text != "" {
 			muted(text, SIZE_SMALL)
@@ -1347,7 +1335,7 @@ weapon_page_stats :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if info.kind == .Switch {
 				on := values[stat] > 0
-				if toggle(fmt.tprintf("weapon-stat-%s", info.key), &on) {
+				if check(fmt.tprintf("weapon-stat-%s", info.key), "", &on) {
 					weapon_stat_edit(setup, stat, on ? 1 : 0, stock[stat])
 				}
 			} else {
@@ -1483,9 +1471,9 @@ weapon_clip_browser :: proc(session: ^usecases.Weapon_Session, docked: bool) {
 				if clay.UI(cell)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 					// Shortened, not clipped: Clay clips 100 elements at most.
 					name := weapon.clip_label(c.name)
-					shown := elide(name, .Mono, pxu(SIZE_SMALL), px((docked ? 240 : weapon_pages_width()) - 2 * SPACE_3 - 3 * SPACE_1) - text_width("Play", .Regular, pxu(SIZE_SMALL)))
-					label(shown, t.text, SIZE_SMALL, .Mono, .None)
-					label(fmt.tprintf("%df · %.1f fps", weapon.frame_count(c), c.fps), t.text_muted, SIZE_SMALL, .Mono, .None)
+					shown := elide(name, .Regular, pxu(SIZE_SMALL), px((docked ? 240 : weapon_pages_width()) - 2 * SPACE_3 - 3 * SPACE_1) - text_width("Play", .Regular, pxu(SIZE_SMALL)))
+					label(shown, t.text, SIZE_SMALL, .Regular, .None)
+					label(fmt.tprintf("%df · %.1f fps", weapon.frame_count(c), c.fps), t.text_muted, SIZE_SMALL, .Regular, .None)
 					if name != shown && hovered(cell) {
 						tooltip(name)
 					}
@@ -1522,7 +1510,7 @@ weapon_page_animations :: proc() {
 					label(r[0], t.text_muted, SIZE_SMALL)
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(r[1], t.text, SIZE_SMALL, .Mono)
+					label(r[1], t.text, SIZE_SMALL, .Regular)
 				}
 			}
 		}
@@ -1633,7 +1621,7 @@ weapon_character_clips :: proc(session: ^usecases.Weapon_Session) {
 					cell := clay.ID("weapon-character-file", u32(i))
 					if clay.UI(cell)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
 						name := filepath.base(clip.path)
-						label(elide(name, .Mono, pxu(SIZE_SMALL), element_width(cell)), t.text, SIZE_SMALL, .Mono, .None)
+						label(elide(name, .Regular, pxu(SIZE_SMALL), element_width(cell)), t.text, SIZE_SMALL, .Regular, .None)
 						if hovered(cell) {
 							tooltip(clip.path)
 						}

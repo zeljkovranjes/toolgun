@@ -2388,7 +2388,7 @@ motion_header :: proc() {
 	} else if motion_playing() {
 		status = fmt.tprintf("Playing · %.1f s", s.view.outdated ? s.play_time : s.view.seconds)
 	}
-	work_status(status, s.connection == .Connected ? "Connected to the s&box editor" : "Not connected")
+	work_status(status)
 }
 
 @(private = "file")
@@ -3127,7 +3127,7 @@ motion_side :: proc() {
 			for pin in motion.Pin {
 				on := pin in pose.pins
 				if row(SPACE_2) {
-					if checkbox("motion-pin", &on, enabled = !s.read_only, index = u32(pin)) {
+					if check("motion-pin", motion.PIN_NAMES[pin], &on, enabled = !s.read_only, index = u32(pin)) {
 						if on {
 							pose.pins += {pin}
 						} else {
@@ -3135,7 +3135,6 @@ motion_side :: proc() {
 						}
 						motion_field(node.id, "ik_pin_mask", motion_number(int(transmute(u8)pose.pins)), "Hold still", false)
 					}
-					label(motion.PIN_NAMES[pin], t.text, SIZE_SMALL)
 				}
 			}
 		}

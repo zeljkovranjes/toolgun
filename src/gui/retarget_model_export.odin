@@ -148,10 +148,8 @@ model_export_panel :: proc(m: ^Model_Export, rig: ^Retarget_Rig) {
 	}
 	_ = field("model-materials", &m.materials, "name=source:replacement,trim:gold", path = true)
 	if row() {
-		_ = toggle("model-sway", &m.sway)
-		body("Sway")
-		_ = toggle("model-collision", &m.fit_collision)
-		body("Fit collision")
+		_ = check("model-sway", "Sway", &m.sway)
+		_ = check("model-collision", "Fit collision", &m.fit_collision)
 	}
 	muted("Sway needs a bone-merged renderer. Fit collision adds one hull for traces and selection.", SIZE_SMALL)
 }

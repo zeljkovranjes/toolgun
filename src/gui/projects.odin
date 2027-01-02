@@ -164,7 +164,7 @@ recent_project_rows :: proc(name: string, rows: []Project_Row, width: f32) {
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
 					shown := elide(r.path, .Mono, pxu(SIZE_SMALL), px(path_width), from_start = true)
-					label(shown, t.text_muted, SIZE_SMALL, .Mono, .None)
+					label(shown, t.text_muted, SIZE_SMALL, .Regular, .None)
 					if shown != r.path && hovered(id) {
 						tooltip(r.path)
 					}
@@ -264,7 +264,7 @@ project_table :: proc(rows: []Project_Row, folder: string) {
 				if full {
 					if clay.UI()(cell(ident_w)) {
 						if r.error == "" {
-							label(elide(domain.full_ident(r.settings, context.temp_allocator), .Mono, small, ident_w), t.text_muted, SIZE_SMALL, .Mono, .None)
+							label(elide(domain.full_ident(r.settings, context.temp_allocator), .Regular, small, ident_w), t.text_muted, SIZE_SMALL, .Regular, .None)
 						}
 					}
 					if clay.UI()(cell(type_w)) {

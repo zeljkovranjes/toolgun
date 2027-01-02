@@ -413,11 +413,11 @@ gibs_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Gibs_Model)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(gibs_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		gibs_write_start()
 	}
 	gibs_edit_keys()
@@ -435,7 +435,7 @@ gibs_frame :: proc() {
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
-					if clay.UI(clay.ID("gibs-tree"))(mesh_dock(true)) {
+					if clay.UI(clay.ID("gibs-tree"))(list_panel()) {
 						gibs_tree()
 					}
 				}
@@ -476,7 +476,7 @@ gibs_header :: proc() {
 			tooltip(blocked != "" ? blocked : "Write the model and its pieces · Ctrl+Enter", .Regular)
 		}
 	}
-	work_status(busy ? "Exporting…" : blocked, gibs_summary())
+	work_status(busy ? "Exporting…" : blocked)
 	work_command(gibs_command())
 }
 
@@ -513,7 +513,7 @@ gibs_main :: proc() {
 			return
 		}
 		result := gibs_result()
-		if clay.UI()(mesh_strip()) {
+		if clay.UI()(view_strip()) {
 			angle := int(s.camera.angle)
 			if segmented("gibs-angle", PREVIEW_ANGLES[:], &angle) {
 				s.camera.angle = View_Angle(angle)
@@ -558,7 +558,7 @@ gibs_main :: proc() {
 		if result == nil {
 			return
 		}
-		if clay.UI()(mesh_strip(true)) {
+		if clay.UI()(view_strip(true)) {
 			label("Explode", s.smashing ? t.disabled : t.text, SIZE_SMALL, wrap = .None)
 			if v, changed := slider("gibs-explode", s.explode); changed {
 				if s.smashing {
@@ -635,7 +635,7 @@ gibs_overlay :: proc() {
 		floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}, pointerCaptureMode = .Passthrough},
 		backgroundColor = t.viewport,
 	}) {
-		label(line, t.text, SIZE_SMALL, .Mono)
+		label(line, t.text, SIZE_SMALL, .Regular)
 		if hint != "" {
 			muted(hint, SIZE_SMALL)
 		}
@@ -847,11 +847,7 @@ int_scrub :: proc(id, caption: string, value: ^int, lo, hi: int) -> bool {
 }
 
 switch_row :: proc(id, caption: string, value: ^bool) -> bool {
-	if row() {
-		label(caption, ui.theme.text, SIZE_SMALL)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		return toggle(id, value)
-	}
+	return check(id, caption, value)
 	return false
 }
 
@@ -1237,12 +1233,12 @@ gibs_pieces :: proc() {
 				c := gibs_color(i)
 				if clay.UI()({layout = {sizing = {fixed(8), fixed(8)}}, backgroundColor = {c.r * 255, c.g * 255, c.b * 255, 255}, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
 				if clay.UI()({layout = {sizing = {fixed(40), fit()}}}) {
-					label(fmt.tprintf("%d%s", i + 1, len(b.pieces) > 0 ? " +" : ""), t.text, SIZE_SMALL, .Mono, .None)
+					label(fmt.tprintf("%d%s", i + 1, len(b.pieces) > 0 ? " +" : ""), t.text, SIZE_SMALL, .Regular, .None)
 				}
 				if clay.UI()({layout = {sizing = {fixed(60), fit()}}}) {
-					label(presenters.gibs_inches(domain.fracture_size(p)), t.text, SIZE_SMALL, .Mono, .None)
+					label(presenters.gibs_inches(domain.fracture_size(p)), t.text, SIZE_SMALL, .Regular, .None)
 				}
-				label(presenters.gibs_kilograms(b.mass), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(presenters.gibs_kilograms(b.mass), t.text_muted, SIZE_SMALL, .Regular, .None)
 			}
 			if hovered(id) {
 				again := len(b.pieces) > 0 ? fmt.tprintf(" · breaks into %d", len(b.pieces)) : ""

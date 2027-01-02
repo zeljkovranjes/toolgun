@@ -301,7 +301,7 @@ weapon_page_attach :: proc() {
 					label(weapon.ATTACH_SLOTS[part.slot].label, t.text_muted, SIZE_SMALL, wrap = .None)
 				}
 				on := part.fitted
-				if toggle("weapon-attach-on", &on, index = u32(i)) {
+				if check("weapon-attach-on", "", &on, index = u32(i)) {
 					attach_fit(i, on)
 				}
 				if link("weapon-attach-remove", "Remove", u32(i), size = SIZE_SMALL) {
@@ -636,17 +636,13 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 		}
 	}
 	if part.slot == .Sight {
-		if row(SPACE_2) {
-			label("Look through it", t.text_muted, SIZE_SMALL, wrap = .None)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			aiming := s.aiming
-			if toggle("weapon-attach-aim", &aiming) {
-				s.aiming = aiming
-				if aiming {
-					attach_fit(index, true)
-					weapon_view_first()
-					weapon_test_close()
-				}
+		aiming := s.aiming
+		if check("weapon-attach-aim", "Look through it", &aiming) {
+			s.aiming = aiming
+			if aiming {
+				attach_fit(index, true)
+				weapon_view_first()
+				weapon_test_close()
 			}
 		}
 	}

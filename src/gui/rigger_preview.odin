@@ -470,12 +470,9 @@ rigger_view_layers :: proc() {
 	s := &app.rigger
 	t := ui.theme
 	has_rig := s.wizard != nil && s.wizard.rig != nil
-	_ = checkbox("rigger-show-mesh", &s.camera.show_mesh)
-	label("Mesh", t.text, SIZE_SMALL, wrap = .None)
-	_ = checkbox("rigger-show-points", &rigger_show_points, enabled = !showing_pose())
-	label("Points", showing_pose() ? t.disabled : t.text, SIZE_SMALL, wrap = .None)
-	_ = checkbox("rigger-show-bones", &s.camera.show_bones, enabled = has_rig)
-	label("Bones", has_rig ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
+	_ = check("rigger-show-mesh", "Mesh", &s.camera.show_mesh)
+	_ = check("rigger-show-points", "Points", &rigger_show_points, enabled = !showing_pose())
+	_ = check("rigger-show-bones", "Bones", &s.camera.show_bones, enabled = has_rig)
 }
 
 @(private = "file")
@@ -541,15 +538,13 @@ rigger_view_menu :: proc(width: f32) {
 		if row(SPACE_1) {
 			line, floor := !s.view.hide_line, !s.view.hide_floor
 			if s.wizard == nil || s.wizard.creature == .None {
-				if checkbox("rigger-line", &line) {
+				if check("rigger-line", "Centerline", &line) {
 					s.view.hide_line = !line
 				}
-				label("Centerline", t.text, SIZE_SMALL, wrap = .None)
 			}
-			if checkbox("rigger-floor", &floor) {
+			if check("rigger-floor", "Floor", &floor) {
 				s.view.hide_floor = !floor
 			}
-			label("Floor", t.text, SIZE_SMALL, wrap = .None)
 		}
 		role := rigger_show_bones() ? s.selected_bone : s.selected_point
 		if row() {

@@ -43,7 +43,7 @@ preference :: proc(key, name: string, value: bool) {
 			body(name)
 		}
 		on := value
-		if toggle(key, &on) {
+		if check(key, "", &on) {
 			gui_set(key, on ? "on" : "off")
 			follow_theme()
 		}

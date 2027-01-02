@@ -164,6 +164,8 @@ STRIP_HEIGHT :: 32
 SECTION_HEIGHT :: 32
 // The well of a number beside its name, and of all numbers under it.
 NUMBER_WIDTH :: 96
+// The names of a panel's settings; what they set is right of them.
+LABEL_WIDTH :: 96
 FOCUS_RING :: 1
 WIDE_LAYOUT :: 960
 

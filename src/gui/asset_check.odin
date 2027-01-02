@@ -449,25 +449,25 @@ asset_check_frame :: proc() {
 		asset_check_scan()
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		if s.model_mode {
 			dialog_open_file(.Asset_Check_Model)
 		} else {
 			dialog_open_folder(.Asset_Check_Project)
 		}
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(asset_check_command())
-	case key_pressed(sdl.K_F5):
+	case act(.Again):
 		asset_check_scan()
 	case key_pressed(sdl.K_ESCAPE):
 		clear(&s.confirm)
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		if len(s.confirm) > 0 {
 			asset_check_fix_start()
 		} else if fixable := asset_check_fixable(); len(fixable) > 0 {
 			asset_check_ask(fixable)
 		}
-	case key_pressed(sdl.K_Z, CTRL):
+	case act(.Undo):
 		asset_check_undo_start()
 	}
 	t := ui.theme
@@ -504,10 +504,9 @@ asset_check_header :: proc() {
 			}
 		} else {
 			model_mode := s.model_mode
-			if toggle("check-contract-mode", &model_mode, enabled = s.fixing == nil && s.undoing == nil) {
+			if check("check-contract-mode", "Model contract", &model_mode, enabled = s.fixing == nil && s.undoing == nil) {
 				asset_check_mode(model_mode)
 			}
-			label("Model contract", t.text, SIZE_SMALL, wrap = .None)
 			if !s.model_mode && button("check-undo", "Undo fix", enabled = project != "" && !busy) {
 				asset_check_undo_start()
 			}
@@ -556,17 +555,17 @@ asset_check_header :: proc() {
 	}
 	switch {
 	case s.scanning != nil:
-		work_status(fmt.tprintf("Checking assets · %d files read", usecases.progress_count(&s.scanning.progress)), detail)
+		work_status(fmt.tprintf("Checking assets · %d files read", usecases.progress_count(&s.scanning.progress)))
 	case s.fixing != nil:
-		work_status(fmt.tprintf("Applying fixes · %d steps done", usecases.progress_count(&s.fixing.progress)), detail)
+		work_status(fmt.tprintf("Applying fixes · %d steps done", usecases.progress_count(&s.fixing.progress)))
 	case s.undoing != nil:
-		work_status("Undoing the last fix…", detail)
+		work_status("Undoing the last fix…")
 	case s.error != "":
-		work_status(s.error, detail, .Error)
+		work_status(s.error, .Error)
 	case len(s.confirm) > 0:
-		work_status("Ctrl+Enter to apply · Esc to cancel", detail)
+		work_status("Ctrl+Enter to apply · Esc to cancel")
 	case report != nil && asset_check_current():
-		work_status(presenters.asset_check_summary(report.findings), detail)
+		work_status(presenters.asset_check_summary(report.findings))
 	case s.model_mode:
 		work_status("Choose or drop a .vmdl and its JSON contract, then check the model.")
 	case asset_check_project() != "":
@@ -680,7 +679,7 @@ asset_check_shared_banner :: proc(report: ^usecases.Asset_Check_Report) {
 			}
 		}
 		label("Quarantine", ui.theme.text, SIZE_SMALL, wrap = .None)
-		if toggle("check-quarantine-shared", &s.quarantine_shared, enabled = asset_check_can_fix()) {
+		if check("check-quarantine-shared", "", &s.quarantine_shared, enabled = asset_check_can_fix()) {
 			asset_check_scan()
 		}
 	}
@@ -702,15 +701,13 @@ asset_check_summary_row :: proc(report: ^usecases.Asset_Check_Report) {
 		names := [3]string{"Errors", "Warnings", "Info"}
 		for level, k in ([3]ac.Severity{.Error, .Warning, .Info}) {
 			on := level not_in s.hidden
-			if toggle("check-severity", &on, index = u32(k)) {
+			if check("check-severity", fmt.tprintf("%s (%d)", names[k], counts[level]), &on, index = u32(k)) {
 				s.hidden ~= {level}
 			}
-			label(fmt.tprintf("%s (%d)", names[k], counts[level]), on ? ui.theme.text : ui.theme.text_muted, SIZE_SMALL, wrap = .None)
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if !s.model_mode {
-			_ = toggle("check-only-fixable", &s.only_fixable)
-			label("Fixable only", ui.theme.text, SIZE_SMALL, wrap = .None)
+			_ = check("check-only-fixable", "Fixable only", &s.only_fixable)
 		}
 	}
 }
@@ -835,7 +832,7 @@ asset_check_row :: proc(report: ^usecases.Asset_Check_Report, i: int) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 			place := f.line > 0 ? fmt.tprintf("%s:%d", f.file, f.line) : f.file
 			room := px(asset_check_list_width() - 296)
-			label(elide(place, .Mono, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+			label(elide(place, .Regular, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Regular, .None)
 			label(elide(f.reason, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 		if f.fix.kind != .None && button("check-fix", "Fix", enabled = asset_check_can_fix() && len(s.confirm) == 0, index = u32(i)) {
@@ -861,7 +858,7 @@ asset_check_details :: proc(f: ac.Finding, width: f32) {
 		heading(ac.KINDS[f.kind].title)
 	}
 	place := f.line > 0 ? fmt.tprintf("%s:%d", f.file, f.line) : f.file
-	label(break_long_words(place, .Mono, pxu(SIZE_SMALL), px(width)), t.text, SIZE_SMALL, .Mono)
+	label(break_long_words(place, .Regular, pxu(SIZE_SMALL), px(width)), t.text, SIZE_SMALL, .Regular)
 	body(break_long_words(f.reason, .Regular, pxu(SIZE_BODY), px(width)))
 	if f.bytes > 0 {
 		muted(ac.size_text(f.bytes), SIZE_SMALL)
@@ -916,7 +913,7 @@ asset_check_confirmation :: proc() {
 		for i in s.review_start ..< min(s.review_start + page, len(plan)) {
 			if row() {
 				if clay.UI()({layout = {sizing = {fixed(48), fit()}}}) {
-					label(fmt.tprintf("%d", i + 1), t.text_muted, SIZE_SMALL, .Mono)
+					label(fmt.tprintf("%d", i + 1), t.text_muted, SIZE_SMALL, .Regular)
 				}
 				body(break_long_words(plan[i], .Regular, pxu(SIZE_BODY), px(workspace_width() - 88)))
 			}

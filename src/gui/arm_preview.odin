@@ -485,7 +485,7 @@ arm_preview_popup :: proc(delta: f32) {
 			if row(SPACE_3) {
 				title("Preview")
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(title_text, t.text_muted, SIZE_SMALL, .Mono)
+					label(title_text, t.text_muted, SIZE_SMALL, .Regular)
 				}
 				_ = segmented("arm-preview-view", {"First person", "Third person"}, &preview.first)
 			}
@@ -537,16 +537,14 @@ preview_toolbar :: proc() {
 			}
 			label("degrees", t.text_muted, SIZE_SMALL, wrap = .None)
 			has_camera := d != nil && d.camera_bone >= 0
-			_ = checkbox("arm-preview-authored", &preview.authored, enabled = has_camera)
-			label("Authored camera", has_camera ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
+			_ = check("arm-preview-authored", "Authored camera", &preview.authored, enabled = has_camera)
 			if d != nil && !has_camera {
 				label("No camera bone", t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
 	}
 	if row(SPACE_3) {
-		_ = checkbox("arm-preview-weapon", &preview.weapon)
-		label("Weapon", t.text, SIZE_SMALL, wrap = .None)
+		_ = check("arm-preview-weapon", "Weapon", &preview.weapon)
 		if d != nil && len(d.weapon.rest) == 0 && workspace_width() > 920 {
 			label("Not loaded", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
@@ -556,12 +554,9 @@ preview_toolbar :: proc() {
 		if row := model_list_menu(.Arm_Weapon, "arm-preview-weapons", "Weapons of this project", 176); row != nil {
 			arm_preview_weapon(row.path)
 		}
-		_ = checkbox("arm-preview-ghost", &preview.ghost)
-		label("Show source", t.text, SIZE_SMALL, wrap = .None)
-		_ = checkbox("arm-preview-skeleton", &preview.skeleton)
-		label("Skeleton only", t.text, SIZE_SMALL, wrap = .None)
-		_ = checkbox("arm-preview-wire", &ui.wireframe)
-		label("Wireframe", t.text, SIZE_SMALL, wrap = .None)
+		_ = check("arm-preview-ghost", "Show source", &preview.ghost)
+		_ = check("arm-preview-skeleton", "Skeleton only", &preview.skeleton)
+		_ = check("arm-preview-wire", "Wireframe", &ui.wireframe)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("arm-preview-reset", "Reset view", size = SIZE_SMALL) {
 			preview_reset_view()
@@ -691,7 +686,7 @@ preview_transport :: proc(frames: int, fps, duration: f32) {
 			}
 		}
 		frame := frames > 0 ? min(int(preview.time * fps + 0.5), frames - 1) : 0
-		label(fmt.tprintf("Frame %d of %d · %.2f s", frame + 1, max(frames, 0), preview.time), t.text, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("Frame %d of %d · %.2f s", frame + 1, max(frames, 0), preview.time), t.text, SIZE_SMALL, .Regular, .None)
 	}
 }
 

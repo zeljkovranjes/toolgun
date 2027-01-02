@@ -509,7 +509,6 @@ project :: proc(rows: [3][3]f32, origin: [2]f32, scale: f32, center, p: [3]f32) 
 // The centre column: preview toolbar, the preview (one rig, or source and
 // target side by side), its legend and the clip's timeline.
 retarget_center :: proc() {
-	work_viewport()
 	s := &app.retarget
 	t := ui.theme
 	camera := &s.camera
@@ -631,12 +630,9 @@ toolbar_width :: proc(both: bool) -> f32 {
 @(private = "file")
 view_toggles :: proc(camera: ^Camera) {
 	t := ui.theme
-	_ = checkbox("retarget-show-mesh", &camera.show_mesh)
-	label("Mesh", t.text, SIZE_SMALL, wrap = .None)
-	_ = checkbox("retarget-show-bones", &camera.show_bones)
-	label("Bones", t.text, SIZE_SMALL, wrap = .None)
-	_ = checkbox("retarget-skin-contact", &camera.skin_contact)
-	label("Skin contact", t.text, SIZE_SMALL, wrap = .None)
+	_ = check("retarget-show-mesh", "Mesh", &camera.show_mesh)
+	_ = check("retarget-show-bones", "Bones", &camera.show_bones)
+	_ = check("retarget-skin-contact", "Skin contact", &camera.skin_contact)
 	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 	if link("retarget-reset-view", "Reset view", size = SIZE_SMALL) {
 		hide := camera^
@@ -757,7 +753,7 @@ preview_overlay :: proc(rig: ^Retarget_Rig) {
 			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 			border = {color = t.border_strong, width = clay.BorderOutside(1)},
 		}) {
-			label(source.skeleton.bones[hover].name, t.text, SIZE_SMALL, .Mono, .None)
+			label(source.skeleton.bones[hover].name, t.text, SIZE_SMALL, .Regular, .None)
 			if role := rig.role_of[hover]; role >= 0 {
 				label(presenters.role_label(domain.Role(role)), t.bones[presenters.role_group(domain.Role(role))], SIZE_SMALL, .Semibold, .None)
 			} else {
@@ -826,7 +822,7 @@ timeline :: proc(rig: ^Retarget_Rig) {
 				rig.playing = false
 			}
 			frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
-			label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Regular, .None)
 		}
 		// E opens the clip editor too, unless a field (here or in a column
 		// laid out after this one) is being typed in.
@@ -838,7 +834,7 @@ timeline :: proc(rig: ^Retarget_Rig) {
 		extras_play_controls(clip)
 	}
 	if row() {
-		label(source.clips[max(rig.clip, 0)].name, t.text, SIZE_SMALL, .Mono, .None)
+		label(source.clips[max(rig.clip, 0)].name, t.text, SIZE_SMALL, .Regular, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if edits != nil && len(edits.done) > 0 {
 			muted(presenters.trims_text(edits.done[:]), SIZE_SMALL)
@@ -1282,7 +1278,7 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 			rig.playing = false
 		}
 		frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
-		label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Regular, .None)
 	}
 	if row() {
 		extras_play_controls(clip)
@@ -1294,7 +1290,7 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 	}
 	if row() {
 		p := s.preview_shown
-		label(p.title, t.text, SIZE_SMALL, .Mono, .None)
+		label(p.title, t.text, SIZE_SMALL, .Regular, .None)
 		report := &p.retarget_report
 		step := .Patch_Match in report.passes_run ? presenters.patch_text(report.patch_match) : presenters.baseline_text(report.baseline)
 		muted(fmt.tprintf("retargeted in %.1f ms; %s", p.map_ms, step), SIZE_SMALL)

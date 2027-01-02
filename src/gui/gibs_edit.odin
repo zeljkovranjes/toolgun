@@ -176,9 +176,9 @@ gibs_edit_keys :: proc() {
 		return
 	}
 	switch {
-	case key_pressed(sdl.K_Z, CTRL):
+	case act(.Undo):
 		history_go(true)
-	case key_pressed(sdl.K_R, CTRL), key_pressed(sdl.K_Y, CTRL), key_pressed(sdl.K_Z, CTRL + SHIFT):
+	case act(.Redo):
 		history_go(false)
 	case (key_pressed(sdl.K_DELETE) || key_pressed(sdl.K_BACKSPACE)) && s.cut >= 0:
 		cut_delete(s.cut)
@@ -1076,7 +1076,7 @@ gibs_limbs_row :: proc(session: ^usecases.Gibs_Session) {
 gibs_edit_strip :: proc() {
 	s := &app.gibs
 	result := gibs_result()
-	if clay.UI()(mesh_strip()) {
+	if clay.UI()(view_strip()) {
 		mode := int(s.mode)
 		modes := [?]string{"Select", "Slice", "Hit point"}
 		if s.mode == .Hit && result.character {

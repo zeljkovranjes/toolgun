@@ -429,10 +429,7 @@ clips_tab :: proc() {
 		if f.fps == 0 {
 			muted("0 keeps the original frame rate.", SIZE_SMALL)
 		}
-		if row() {
-			option_label("Reverse", true)
-			changed |= toggle("retarget-finish-reverse", &f.reverse)
-		}
+		changed |= check("retarget-finish-reverse", "Reverse", &f.reverse)
 	}
 	if disclosure("retarget-motion-group", "Root motion", &e.folded[1]) {
 		motion := int(f.root_motion)
@@ -462,14 +459,8 @@ clips_tab :: proc() {
 		}
 	}
 	if disclosure("retarget-ground-group", "Ground and keys", &e.folded[3]) {
-		if row() {
-			option_label("Ground", true)
-			changed |= toggle("retarget-finish-ground", &f.ground)
-		}
-		if row() {
-			option_label("Reduce keys", true)
-			changed |= toggle("retarget-finish-reduce", &f.reduce)
-		}
+		changed |= check("retarget-finish-ground", "Ground", &f.ground)
+		changed |= check("retarget-finish-reduce", "Reduce keys", &f.reduce)
 		if f.reduce {
 			if row() {
 				option_label("Angle", true)
@@ -511,10 +502,7 @@ clip_naming :: proc(e: ^Retarget_Extras, s: ^Retarget_State) {
 		name := domain.motion_name(e.motion, context.temp_allocator)
 		label(fmt.tprintf("Previewed: %s%s", presenters.motion_text(e.motion), name != "" ? fmt_tprint(" → ", name) : ""), t.text_muted, SIZE_SMALL)
 	}
-	if row() {
-		option_label("Starter graph", true)
-		_ = toggle("retarget-finish-graph", &e.graph)
-	}
+	_ = check("retarget-finish-graph", "Starter graph", &e.graph)
 	if e.graph {
 		muted("Write an idle, walk and run blend to <model>_starter.ag.", SIZE_SMALL)
 	}
@@ -552,7 +540,7 @@ split_section :: proc() {
 	pieces := split_pieces(rig.clip, source)
 	for p, k in pieces {
 		if row(SPACE_2) {
-			label(fmt.tprintf("%d–%d", p.first, p.last), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(fmt.tprintf("%d–%d", p.first, p.last), t.text_muted, SIZE_SMALL, .Regular, .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				_ = field(fmt.tprintf("retarget-split-name-%d", k), &split.names[k], p.name)
 			}
@@ -604,12 +592,12 @@ quality_section :: proc() {
 				continue
 			}
 			divider()
-			label(elide(written[k].name, .Mono, pxu(SIZE_SMALL), px(256)), t.text, SIZE_SMALL, .Mono, .None)
+			label(elide(written[k].name, .Regular, pxu(SIZE_SMALL), px(256)), t.text, SIZE_SMALL, .Regular, .None)
 			for q, measure in presenters.quality_cells(c.quality) {
 				if row(SPACE_1) {
 					option_label(presenters.QUALITY_HEADINGS[measure], true)
 					glyph(q.grade == .Good ? .Success : (q.grade == .Fair ? .Warning : .Error), SIZE_SMALL)
-					label(q.text, t.text, SIZE_SMALL, .Mono)
+					label(q.text, t.text, SIZE_SMALL, .Regular)
 				}
 			}
 			label(fmt.tprintf("%s; %s; %s", presenters.motion_text(c.motion), presenters.finish_text(c.finish, c.quality.unit_mm), presenters.keys_text(c, written[k])), t.text_muted, SIZE_SMALL)

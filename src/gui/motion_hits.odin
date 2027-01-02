@@ -1138,7 +1138,7 @@ motion_hits_header :: proc() {
 	case hits_playing() && h.played != "":
 		status = fmt.tprintf("Playing %s", hits_label(h.played, h.variant))
 	}
-	work_status(status, s.connection == .Connected ? "Connected to the s&box editor" : "Not connected")
+	work_status(status)
 }
 
 @(private = "file")
@@ -1407,7 +1407,7 @@ hits_characters :: proc() {
 	ready := s.waiting[.Hits_Use] == 0
 	if !shipped {
 		if row(SPACE_2) {
-			if checkbox("motion-hits-alone", &h.alone, enabled = ready) {
+			if check("motion-hits-alone", "Without MotionBricks' own hits", &h.alone, enabled = ready) {
 				gui_set(hits_alone_setting(), h.alone ? "alone" : "")
 				for who in s.characters {
 					if user, known := hits_user(who.id); known && user.document == h.document {
@@ -1415,7 +1415,6 @@ hits_characters :: proc() {
 					}
 				}
 			}
-			label("Without MotionBricks' own hits", t.text, SIZE_SMALL)
 		}
 	}
 	for who, i in s.characters {
@@ -1485,11 +1484,10 @@ hits_reaction :: proc(at: int) {
 			for one in ([2]motion.Region{region, motion.Region(int(region) + 1)}) {
 				if clay.UI()({layout = {sizing = {clay.SizingPercent(0.48), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
 					on := one in r.regions
-					if checkbox("motion-hit-region", &on, enabled = editable, index = u32(one)) {
+					if check("motion-hit-region", motion.REGION_NAMES[one], &on, enabled = editable, index = u32(one)) {
 						r.regions ~= {one}
 						hits_regions_send(at)
 					}
-					label(motion.REGION_NAMES[one], t.text, SIZE_SMALL, wrap = .None)
 				}
 			}
 		}
@@ -1534,10 +1532,9 @@ hits_reaction :: proc(at: int) {
 	}
 	if !r.hard {
 		if row(SPACE_2) {
-			if checkbox("motion-hit-knees", &r.bend_knees, enabled = editable) {
+			if check("motion-hit-knees", "Bend the knees", &r.bend_knees, enabled = editable) {
 				hits_change(at, "Bend knees", {"bendKnees", r.bend_knees})
 			}
-			label("Bend the knees", t.text, SIZE_SMALL)
 		}
 	}
 	hits_problems()

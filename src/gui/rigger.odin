@@ -1434,19 +1434,19 @@ rigger_frame :: proc() {
 		d.menu = false
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Rigger_File)
-	case s.open == .Test && ui.work.editing == 0 && key_pressed(sdl.K_Z, CTRL) && len(s.fixes.undo) > 0 && !rigger_busy():
+	case s.open == .Test && act(.Undo) && len(s.fixes.undo) > 0 && !rigger_busy():
 		rigger_apply_bindings(s.fixes.undo[len(s.fixes.undo) - 1], true)
 	case s.fixes.picking && key_pressed(sdl.K_ESCAPE):
 		s.fixes.picking = false
-	case ui.work.editing == 0 && key_pressed(sdl.K_Z, CTRL):
+	case act(.Undo):
 		rigger_undo(false)
-	case ui.work.editing == 0 && (key_pressed(sdl.K_Z, CTRL + SHIFT) || key_pressed(sdl.K_Y, CTRL) || key_pressed(sdl.K_R, CTRL)):
+	case act(.Redo):
 		rigger_undo(true)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(rigger_command())
-	case s.wizard != nil && key_pressed(sdl.K_F, CTRL):
+	case s.wizard != nil && act(.Search):
 		d.picker, d.properties, d.menu = !tree, true, false
 		focus_on(clay.ID("rigger-search"))
 	case d.menu && key_pressed(sdl.K_ESCAPE):
@@ -1470,7 +1470,7 @@ rigger_frame :: proc() {
 		case s.dock.picker:
 			s.dock.picker = false
 		}
-	case ui.scrubbing == 0 && ui.work.editing == 0 && key_pressed(sdl.K_RETURN, CTRL):
+	case ui.scrubbing == 0 && ui.work.editing == 0 && act(.Main):
 		action, _, blocked := rigger_action()
 		if blocked == "" && !rigger_busy() {
 			rigger_primary(action)
@@ -1479,8 +1479,7 @@ rigger_frame :: proc() {
 
 	t := ui.theme
 	if clay.UI(clay.ID("rigger-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
-		work_viewport()
-		rigger_header(narrow)
+			rigger_header(narrow)
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			if row, _ := model_list_dock(.Rigger, rigger_shown_path(), rigger_none()); row != nil {
 				rigger_open_file(row.path)
@@ -1597,27 +1596,27 @@ rigger_header :: proc(narrow: bool) {
 			stage, done, total := domain.rig_progress_read(&s.working.rigger.progress)
 			line = presenters.rig_stage_text(stage, done, total)
 		}
-		work_status(line != "" ? line : rigger_busy_label(), detail)
+		work_status(line != "" ? line : rigger_busy_label())
 	case s.load_error != "" && s.open == .File:
-		work_status(s.load_error, detail, .Error)
+		work_status(s.load_error, .Error)
 	case s.work_error != "":
-		work_status(s.work_error, detail, .Error)
+		work_status(s.work_error, .Error)
 	case s.save_error != "":
-		work_status(s.save_error, detail, .Error)
+		work_status(s.save_error, .Error)
 	case s.open == .Test && s.pose_error != "":
-		work_status(s.pose_error, detail, .Error)
+		work_status(s.pose_error, .Error)
 	case s.saved != nil:
-		work_status(presenters.plural(len(s.saved.rigger.files), "file saved", "files saved"), detail, .Success)
+		work_status(presenters.plural(len(s.saved.rigger.files), "file saved", "files saved"), .Success)
 	case blocked != "":
-		work_status(blocked, detail, .Warning)
+		work_status(blocked, .Warning)
 	case s.allow_deformation_errors:
-		work_status("Force export enabled. Check the rig in motion before use.", detail, .Warning)
+		work_status("Force export enabled. Check the rig in motion before use.", .Warning)
 	case s.open == .Test:
-		work_status("Preview only · Ctrl+Left / Right to bend", detail)
+		work_status("Preview only · Ctrl+Left / Right to bend")
 	case s.open == .Body || s.open == .Hands:
-		work_status("Ctrl+arrows to move · Shift for 10 cm · Ctrl+Z to undo · Ctrl+R to redo", detail)
+		work_status("Ctrl+arrows to move · Shift for 10 cm · Ctrl+Z to undo · Ctrl+R to redo")
 	case:
-		work_status("", detail)
+		work_status("")
 	}
 }
 
@@ -2128,8 +2127,7 @@ rigger_strip_option :: proc() {
 	}
 	idle := s.working == nil && s.saving == nil
 	if row() {
-		checkbox("rigger-strip-rig", &s.strip_rig, enabled = idle)
-		label("Strip existing rig", ui.theme.text, SIZE_BODY)
+		check("rigger-strip-rig", "Strip existing rig", &s.strip_rig, enabled = idle)
 	}
 	muted("Find joints and calculate weights from the mesh alone. The original file stays unchanged.", SIZE_SMALL)
 	if loaded && s.strip_rig != active {
@@ -2246,7 +2244,7 @@ body_step :: proc() {
 					}
 				}
 			} else {
-				label(centerline_text(w.anatomy.symmetry_plane_x), t.text, SIZE_SMALL, .Mono, .None)
+				label(centerline_text(w.anatomy.symmetry_plane_x), t.text, SIZE_SMALL, .Regular, .None)
 				if !busy && link("rigger-change-centerline", "Change", size = SIZE_SMALL) {
 					for w.step != .Centerline {
 						_ = domain.rig_wizard_back(w)
@@ -2507,7 +2505,7 @@ hand_model_row :: proc() {
 	s := &app.rigger
 	t := ui.theme
 	if row() {
-		if toggle("rigger-hand-model", &s.prior_on, enabled = s.loading == nil && s.working == nil && s.saving == nil) {
+		if check("rigger-hand-model", "Refine with the hand model", &s.prior_on, enabled = s.loading == nil && s.working == nil && s.saving == nil) {
 			gui_set(RIGGER_PRIOR_SETTING, s.prior_on ? "on" : "off")
 			if s.prior_on {
 				usecases.rig_hand_prior_warmup(s.prior)
@@ -2525,7 +2523,6 @@ hand_model_row :: proc() {
 				}
 			}
 		}
-		label("Refine with the hand model", t.text, SIZE_SMALL, wrap = .None)
 	}
 	text := ""
 	if s.prior_on {
@@ -2605,7 +2602,7 @@ rig_step :: proc() {
 				if column(SPACE_1) {
 					if row() {
 						own := !s.new_skin
-						checkbox("rigger-own-skin", &own, enabled = idle)
+						check("rigger-own-skin", "", &own, enabled = idle)
 						if own == s.new_skin {
 							s.new_skin = !own
 							if own {
@@ -2626,7 +2623,7 @@ rig_step :: proc() {
 				if column(SPACE_1) {
 					if row() {
 						keep := !s.drop_extras
-						checkbox("rigger-keep-extras", &keep, enabled = idle)
+						check("rigger-keep-extras", "", &keep, enabled = idle)
 						if keep == s.drop_extras {
 							s.drop_extras = !keep
 							s.allow_deformation_errors = false
@@ -2641,11 +2638,10 @@ rig_step :: proc() {
 		if column(SPACE_1) {
 			own := kept != nil && kept.skinned && !s.new_skin
 			if row() {
-				if checkbox("rigger-joint-volume", &s.joint_volume, enabled = !own && s.working == nil && s.saving == nil) {
+				if check("rigger-joint-volume", "Preserve elbow and knee volume", &s.joint_volume, enabled = !own && s.working == nil && s.saving == nil) {
 					s.allow_deformation_errors = false
 					rigger_forget_save()
 				}
-				label("Preserve elbow and knee volume", t.text, SIZE_SMALL)
 			}
 			if own {
 				muted("Turn off Keep the file's skin weights to fit Facepunch joint helpers.", SIZE_SMALL)
@@ -2795,7 +2791,7 @@ issues_list :: proc(report: domain.Rig_Validation_Report) {
 				room := px(rigger_field_width() - 2 * SPACE_3)
 				label(break_long_words(issue.message, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
 				if issue.role != "" {
-					label(elide(issue.role, .Mono, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, .Mono, .None)
+					label(elide(issue.role, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, .Regular, .None)
 				}
 			}
 		}
@@ -2882,11 +2878,10 @@ save_step :: proc() {
 		for info, f in presenters.RIG_FORMATS {
 			if row() {
 				on := f in s.formats
-				if checkbox("rigger-format", &on, enabled = !busy, index = u32(f)) {
+				if check("rigger-format", info.name, &on, enabled = !busy, index = u32(f)) {
 					s.formats ~= {f}
 					changed = true
 				}
-				label(info.name, t.text, SIZE_SMALL, wrap = .None)
 				if info.note != "" {
 					label(info.note, t.text_muted, SIZE_SMALL)
 				}
@@ -2910,20 +2905,18 @@ save_step :: proc() {
 	}
 	if column(SPACE_1) {
 		if row() {
-			if toggle("rigger-meshopt", &s.meshopt, enabled = !busy) {
+			if check("rigger-meshopt", "Optimize mesh · meshoptimizer", &s.meshopt, enabled = !busy) {
 				rigger_forget_save()
 			}
-			label("Optimize mesh · meshoptimizer", t.text, SIZE_SMALL)
 		}
 		muted("Reorder triangles and vertices for GPU reuse. Keeps the same shape and skin weights.", SIZE_SMALL)
 	}
 	if !rigger_is_creature() {
 		if column(SPACE_1) {
 			if row() {
-				if toggle("rigger-match-height", &s.match_height, enabled = !busy) {
+				if check("rigger-match-height", "Match profile height", &s.match_height, enabled = !busy) {
 					rigger_forget_save()
 				}
-				label("Match profile height", t.text, SIZE_SMALL)
 			}
 			if s.wizard != nil && s.wizard.rig != nil && s.wizard.rig.profile != nil && s.wizard.rig.profile.reference != nil {
 				muted(fmt.tprintf("Scale mesh and skeleton to %.1f cm on export. Keeps proportions.", s.wizard.rig.profile.reference.height_cm), SIZE_SMALL)
@@ -2946,11 +2939,10 @@ save_step :: proc() {
 	if .Vmdl in s.formats || !rigger_is_creature() {
 		if column(SPACE_1) {
 			if row() {
-				if toggle("rigger-ragdoll", &s.ragdoll_on, enabled = !busy && .Vmdl in s.formats) {
+				if check("rigger-ragdoll", "Ragdoll and hitboxes", &s.ragdoll_on, enabled = !busy && .Vmdl in s.formats) {
 					gui_set(RIGGER_RAGDOLL_SETTING, s.ragdoll_on ? "on" : "off")
 					rigger_forget_save()
 				}
-				label("Ragdoll and hitboxes", t.text, SIZE_SMALL, wrap = .None)
 			}
 			if s.ragdoll_on && .Vmdl in s.formats {
 				muted("Fits physics bodies and hitboxes to the skin in the VMDL.", SIZE_SMALL)
@@ -2958,11 +2950,10 @@ save_step :: proc() {
 		}
 		if column(SPACE_1) {
 			if row() {
-				if toggle("rigger-sway", &s.sway_on, enabled = !busy && .Vmdl in s.formats) {
+				if check("rigger-sway", "Sway for loose bones", &s.sway_on, enabled = !busy && .Vmdl in s.formats) {
 					gui_set(RIGGER_SWAY_SETTING, s.sway_on ? "on" : "off")
 					rigger_forget_save()
 				}
-				label("Sway for loose bones", t.text, SIZE_SMALL, wrap = .None)
 			}
 			if s.sway_on && .Vmdl in s.formats {
 				muted("Gives a tail, hair, a skirt and other kept bones bodies and soft joints in the VMDL, so they move on their own. The Sway tool changes them.", SIZE_SMALL)
@@ -3005,7 +2996,7 @@ save_step :: proc() {
 		if column(SPACE_1) {
 			muted("Writes", SIZE_SMALL)
 			for f in files {
-				label(elide(f, .Mono, pxu(SIZE_SMALL), px(rigger_field_width()), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+				label(elide(f, .Regular, pxu(SIZE_SMALL), px(rigger_field_width()), from_start = true), t.text, SIZE_SMALL, .Regular, .None)
 			}
 		}
 	}

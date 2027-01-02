@@ -10,8 +10,10 @@ import clay "../vendor/clay"
 // The interrupted state of a tool stays in its own SDL window. Tabs raise it
 // rather than reopening the file or starting another copy of its jobs.
 Workspace :: struct {
-	tree, viewport: bool,
-	message, detail, command: string,
+	tree: bool,
+	message, command: string,
+	// The file the tool has open (work_file).
+	file: string,
 	level: Glyph,
 	fps_elapsed: f32,
 	frames, fps: int,
@@ -224,12 +226,8 @@ work_tree_toggle :: proc() {
 	ui.work.tree = true
 }
 
-work_viewport :: proc() {
-	ui.work.viewport = true
-}
-
-work_status :: proc(message: string, detail: string = "", level: Glyph = .None) {
-	ui.work.message, ui.work.detail, ui.work.level = message, detail, level
+work_status :: proc(message: string, level: Glyph = .None) {
+	ui.work.message, ui.work.level = message, level
 }
 
 work_command :: proc(command: string) {
@@ -280,7 +278,7 @@ workspace_frame :: proc(delta: f32) {
 		w.editing = 0
 	}
 	// Commands and status can be strings in the current frame's scratch arena.
-	w.message, w.detail = "", ""
+	w.message = ""
 }
 
 show_main :: proc(screen: Screen) {
@@ -319,6 +317,7 @@ workbar_end :: proc() {
 // it. Takes the room there is, so what follows is on the right.
 work_file :: proc(path: string, otherwise := "") {
 	t := ui.theme
+	ui.work.file = path
 	eid := clay.ID("work-file")
 	if clay.UI(eid)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}, clip = {horizontal = true}}) {
 		name := path != "" ? filepath.base(path) : otherwise
@@ -369,4 +368,61 @@ status_text :: proc(id: string, s: string, font: Font) {
 			}
 		}
 	}
+}
+
+// A tool without a file: what to drop, what it reads and the button that opens
+// one, in the middle of its view.
+empty_view :: proc(id, title, reads: string, ask: Dialog) {
+	t := ui.theme
+	if clay.UI(clay.ID(id))({
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = ui.dragging ? t.selection : t.viewport,
+	}) {
+		label(title, t.text, SIZE_TITLE, .Semibold)
+		muted(reads)
+		open := clay.ID(id, 1)
+		if button(id, "Open…", .Primary, index = 1) {
+			dialog_open_file(ask)
+		}
+		act_tip(open, .Open)
+	}
+}
+
+// The button at the top left that opens a tool's file, and its project's list.
+open_button :: proc(id: string, ask: Dialog, list: Maybe(Model_List_Id) = nil, text := "Open…") {
+	if button(id, text) {
+		dialog_open_file(ask)
+	}
+	act_tip(clay.ID(id), .Open)
+	if l, has := list.?; has {
+		model_list_button(l)
+	}
+}
+
+// Where a tool saves, over its button: into the model that is open, where that
+// can be (mode), or as a new one.
+save_place :: proc(id: string, f: ^Field, ask: Dialog, mode: ^int = nil, name := "Save as") -> (changed: bool) {
+	if mode != nil {
+		if property_row("Save") {
+			at := mode^
+			if choices(fmt_tprint(id, "-mode"), {"In this model", "As a new one"}, &at) {
+				mode^ = at
+				changed = true
+			}
+		}
+		tip("The model is backed up first. A new one goes into the same project and uses this one as its base.")
+		if mode^ == 0 {
+			return
+		}
+	}
+	if property_row(name) {
+		changed |= suggest_field(id, f, .Save_Path)
+		if button(fmt_tprint(id, "-choose"), "…") {
+			dialog_save_file(ask)
+		}
+		if hovered(clay.ID(fmt_tprint(id, "-choose"))) {
+			tooltip("Choose a place", .Regular)
+		}
+	}
+	return
 }

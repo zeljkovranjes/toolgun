@@ -150,6 +150,7 @@ app_poll :: proc() {
 	install_poll()
 	doctor_poll()
 	projects_poll()
+	suggest_poll()
 	project_poll()
 	new_project_poll()
 	update_poll()
@@ -280,13 +281,13 @@ screen_name :: proc(screen: Screen) -> string {
 // F5 looks again on the current screen.
 @(private = "file")
 shortcuts :: proc() {
-	if key_pressed(sdl.K_O, CTRL) {
+	if act(.Open) {
 		dialog_open_file(.Open_Project)
 	}
 	if key_pressed(sdl.K_N, CTRL) {
 		go(.New_Project)
 	}
-	if key_pressed(sdl.K_F5) {
+	if act(.Again) {
 		switch app.screen {
 		case .Projects:
 			projects_refresh()
@@ -314,7 +315,7 @@ sidebar :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_2), 0, 0, pxu(SPACE_3)}, layoutDirection = .TopToBottom}}) {
 			section_label("Workspace")
 			if engine, ok := app.engine.?; ok {
-				label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono)
+				label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Regular)
 				label(domain.engine_source_name(engine.source), t.text_muted, SIZE_SMALL)
 			} else if job_done(app.install.lookup) || app.install.lookup == nil {
 				label("No s&box install", t.text_muted, SIZE_SMALL)

@@ -395,12 +395,12 @@ weapon_test_toolbar :: proc() {
 				wt.distance = math.round(DISTANCE_LOW * math.exp(v * span))
 			}
 		}
-		label(fmt.tprintf("%.0f in · %.1f m", wt.distance, wt.distance * 0.0254), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("%.0f in · %.1f m", wt.distance, wt.distance * 0.0254), t.text_muted, SIZE_SMALL, .Regular, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if session != nil && (len(app.weapon.shown.weapon.sounds.clips) > 0 || weapon_attach_heard()) {
 			label("Sound", t.text_muted, SIZE_SMALL, wrap = .None)
 			on := !wt.muted
-			if toggle("weapon-test-sound", &on) {
+			if check("weapon-test-sound", "", &on) {
 				wt.muted = !on
 				if wt.muted {
 					weapon_audio_stop()

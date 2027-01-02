@@ -485,10 +485,10 @@ weapon_view_legend :: proc() {
 					wv.playing = !wv.playing
 				}
 				weapon_next_clip(clips, name)
-				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Mono, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Regular, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Regular, .None)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			label("16:9", t.text_muted, SIZE_SMALL, .Mono, .None)
+			label("16:9", t.text_muted, SIZE_SMALL, .Regular, .None)
 		} else {
 			// The weapon's clips play in the hands while the grip is
 			// adjusted: its parts move as the world model's do in game.
@@ -499,7 +499,7 @@ weapon_view_legend :: proc() {
 					wv.playing = !wv.playing
 				}
 				weapon_next_clip(clips, name)
-				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Mono, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Regular, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Regular, .None)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("weapon-view-reset", "Reset view", size = SIZE_SMALL) {

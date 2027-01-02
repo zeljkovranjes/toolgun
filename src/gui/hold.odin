@@ -1183,9 +1183,9 @@ hold_frame :: proc() {
 	if session := hold_session(); session != nil && ui.work.editing == 0 && !ui.text_input {
 		step := 1 / session.motion.fps
 		switch {
-		case key_pressed(sdl.K_Z, CTRL):
+		case act(.Undo):
 			hold_back(&s.undo, &s.redo)
-		case key_pressed(sdl.K_Z, CTRL + SHIFT), key_pressed(sdl.K_Y, CTRL):
+		case act(.Redo):
 			hold_back(&s.redo, &s.undo)
 		case key_pressed(sdl.K_COMMA):
 			s.playing, s.time = false, max(s.time - step, 0)

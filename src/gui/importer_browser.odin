@@ -327,18 +327,18 @@ import_frame :: proc(w: ^Import_Workspace, view: Import_View) {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL + SHIFT):
+	case act(.Open_Other):
 		dialog_open_folder(view.folder)
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(view.file)
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		view.run()
 	case loaded && !ui.text_input && key_pressed(sdl.K_A, CTRL):
 		browser_select_shown(b, view.catalog, true)
-	case loaded && key_pressed(sdl.K_F, CTRL):
+	case loaded && act(.Search):
 		focus_on(clay.ID(browser_id(b, "search")))
 		b.search.anchor, b.search.cursor = 0, len(b.search.text)
-	case w.source != "" && key_pressed(sdl.K_F5):
+	case w.source != "" && act(.Again):
 		view.open(w.source)
 	}
 
@@ -388,7 +388,7 @@ import_frame :: proc(w: ^Import_Workspace, view: Import_View) {
 		}
 		command := view.command()
 		work_command(command)
-		if key_pressed(sdl.K_C, CTRL + SHIFT) {
+		if act(.Copy_Command) {
 			copy_text(command)
 		}
 		import_status(w, view)
@@ -435,24 +435,24 @@ import_status :: proc(w: ^Import_Workspace, view: Import_View) {
 	}
 	switch {
 	case w.opening != nil:
-		work_status(fmt.tprintf("Opening %s…", w.source), detail)
+		work_status(fmt.tprintf("Opening %s…", w.source))
 	case w.importing != nil:
-		work_status(fmt.tprintf("Importing  ·  %d steps complete", usecases.progress_count(&w.importing.progress)), detail)
+		work_status(fmt.tprintf("Importing  ·  %d steps complete", usecases.progress_count(&w.importing.progress)))
 	case w.error != "":
-		work_status("Could not open source", detail, .Error)
+		work_status("Could not open source", .Error)
 	case w.imported != nil && !w.imported.ok:
-		work_status("Import failed", detail, .Error)
+		work_status("Import failed", .Error)
 	case w.imported != nil:
-		work_status("Import complete", detail, .Success)
+		work_status("Import complete", .Success)
 	case view.catalog == nil:
 		work_status("Ctrl+O  Open file     Ctrl+Shift+O  Open folder")
 	case w.thumbing != nil:
-		work_status("Loading previews…", detail)
+		work_status("Loading previews…")
 	case w.selected == 0 && w.eligible == 0 && len(w.shown) > 0:
-		work_status("These assets are preview only.", detail)
+		work_status("These assets are preview only.")
 	case:
 		reason := import_blocked(w)
-		work_status(reason != "" ? reason : "Ctrl+Enter  Import selection", detail)
+		work_status(reason != "" ? reason : "Ctrl+Enter  Import selection")
 	}
 }
 
@@ -476,11 +476,11 @@ import_main :: proc(w: ^Import_Workspace, view: Import_View) {
 					layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_2)},
 				}) {
 					heading(fmt.tprintf("Opening %s assets…", view.title))
-					browser_cut(browser_id(b, "opening"), 0, line, SIZE_SMALL, min(room - 48, 464), ui.theme.text_muted, .Mono, true)
+					browser_cut(browser_id(b, "opening"), 0, line, SIZE_SMALL, min(room - 48, 464), ui.theme.text_muted, .Regular, true)
 				}
 			} else if banner(.Info) {
 				glyph(.Info)
-				browser_cut(browser_id(b, "opening"), 0, line, SIZE_SMALL, room - 56, ui.theme.text, .Mono, true)
+				browser_cut(browser_id(b, "opening"), 0, line, SIZE_SMALL, room - 56, ui.theme.text, .Regular, true)
 			}
 		} else if w.error != "" {
 			if import_error(b, w.error, "", true) {
@@ -521,7 +521,7 @@ import_main :: proc(w: ^Import_Workspace, view: Import_View) {
 					to = w.importing.unreal.request.to
 				}
 				body("Importing to")
-				browser_cut(browser_id(b, "importing"), 0, to, SIZE_SMALL, room - 144, ui.theme.text, .Mono, true)
+				browser_cut(browser_id(b, "importing"), 0, to, SIZE_SMALL, room - 144, ui.theme.text, .Regular, true)
 			}
 		} else if w.imported != nil {
 			import_result(w)
@@ -845,7 +845,7 @@ browser_folders :: proc(b: ^Browser, catalog: ^importer.Catalog, docked: bool) {
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 						label(elide(text, .Regular, pxu(SIZE_BODY), room, query != ""), active ? t.accent_text : t.text, wrap = .None)
 					}
-					label(count, t.text_muted, SIZE_SMALL, .Mono, .None)
+					label(count, t.text_muted, SIZE_SMALL, .Regular, .None)
 					if hovered(eid) && !hovered(fold) && path != "" && (text != path || text_width(text, .Regular, pxu(SIZE_BODY)) > room) {
 						tooltip(path)
 					}
@@ -911,7 +911,7 @@ browser_filters :: proc(b: ^Browser, catalog: ^importer.Catalog, width: f32) {
 				continue
 			}
 			counts[kind] = fmt.tprint(catalog.counts[kind])
-			w := px(16) + 2 * px(SPACE_1) + text_width(importer.ASSET_KIND_NAMES[kind], .Regular, pxu(SIZE_SMALL)) + text_width(counts[kind], .Mono, pxu(SIZE_SMALL))
+			w := px(16) + 2 * px(SPACE_1) + text_width(importer.ASSET_KIND_NAMES[kind], .Regular, pxu(SIZE_SMALL)) + text_width(counts[kind], .Regular, pxu(SIZE_SMALL))
 			if last < 0 || x + w > px(width) - 2 * px(SPACE_3) {
 				last += 1
 				x = 0
@@ -928,7 +928,7 @@ browser_filters :: proc(b: ^Browser, catalog: ^importer.Catalog, width: f32) {
 					}
 					if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_1), childAlignment = {y = .Center}}}) {
 						on := kind in b.kinds
-						changed := checkbox(kind_id, &on, index = u32(kind))
+						changed := check(kind_id, "", &on, index = u32(kind))
 						id := clay.ID(text_id, u32(kind))
 						if clicked(id) {
 							on, changed = !on, true
@@ -943,7 +943,7 @@ browser_filters :: proc(b: ^Browser, catalog: ^importer.Catalog, width: f32) {
 						}
 						if clay.UI(id)({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_1), childAlignment = {y = .Center}}}) {
 							label(importer.ASSET_KIND_NAMES[kind], on ? t.accent_text : t.text, SIZE_SMALL, wrap = .None)
-							label(counts[kind], t.text_muted, SIZE_SMALL, .Mono, .None)
+							label(counts[kind], t.text_muted, SIZE_SMALL, .Regular, .None)
 						}
 						if kind not_in importer.IMPORTABLE_KINDS && hovered(id) {
 							tooltip("Listed for reference only. These assets cannot be imported.", .Regular)
@@ -1021,7 +1021,7 @@ browser_list :: proc(b: ^Browser, catalog: ^importer.Catalog, room: f32) {
 	}) {
 		all := b.eligible > 0 && b.in_view == b.eligible
 		id := browser_id(b, "check-shown")
-		if checkbox(id, &all, enabled = b.eligible > 0) {
+		if check(id, "", &all, enabled = b.eligible > 0) {
 			browser_select_shown(b, catalog, all)
 		}
 		if hovered(clay.ID(id)) {
@@ -1084,7 +1084,7 @@ browser_list :: proc(b: ^Browser, catalog: ^importer.Catalog, room: f32) {
 			}
 			if clay.UI(id)(decl) {
 				chosen := b.chosen[i]
-				if checkbox(check_id, &chosen, enabled = importable, index = u32(i)) {
+				if check(check_id, "", &chosen, enabled = importable, index = u32(i)) {
 					browser_choose(b, catalog, i, chosen)
 					b.cursor, b.anchor = r, r
 					focus_on(list)
@@ -1101,8 +1101,8 @@ browser_list :: proc(b: ^Browser, catalog: ^importer.Catalog, room: f32) {
 					}
 				}
 				browser_cut(type_id, u32(i), presenters.importer_kind_word(a), SIZE_SMALL, kind_width, color)
-				browser_cut(tris_id, u32(i), presenters.triangles_text(a.triangles), SIZE_SMALL, tris_width, color, .Mono)
-				browser_cut(size_id, u32(i), presenters.size_cell(a.size), SIZE_SMALL, 68, color, .Mono)
+				browser_cut(tris_id, u32(i), presenters.triangles_text(a.triangles), SIZE_SMALL, tris_width, color, .Regular)
+				browser_cut(size_id, u32(i), presenters.size_cell(a.size), SIZE_SMALL, 68, color, .Regular)
 				if with_path {
 					browser_cut(path_id, u32(i), a.folder, SIZE_SMALL, path_width, t.text_muted, from_start = true)
 				}
@@ -1216,8 +1216,7 @@ import_inspector :: proc(w: ^Import_Workspace, view: Import_View) {
 					muted(fmt.tprintf("Projects use Assets/%s/<source>/. Folders inside Assets are used directly.", b.name), SIZE_SMALL)
 					if view.presets != nil {
 						if row() {
-							_ = toggle(browser_id(b, "presets"), view.presets)
-							label("Save humanoid presets for Retargeter", t.text, SIZE_SMALL)
+							_ = check(browser_id(b, "presets"), "Save humanoid presets for Retargeter", view.presets)
 						}
 					}
 				}
@@ -1245,10 +1244,10 @@ import_inspector :: proc(w: ^Import_Workspace, view: Import_View) {
 						if column(SPACE_1) {
 							import_property(b, "Source", view.catalog.kind)
 							if view.version != "" {
-								import_property(b, "Version", view.version, .Mono)
+								import_property(b, "Version", view.version, .Regular)
 							}
-							import_property(b, "Opened", fmt.tprintf("%.2f s", view.seconds), .Mono)
-							import_property(b, "Assets", fmt.tprint(len(view.catalog.assets)), .Mono)
+							import_property(b, "Opened", fmt.tprintf("%.2f s", view.seconds), .Regular)
+							import_property(b, "Assets", fmt.tprint(len(view.catalog.assets)), .Regular)
 						}
 						path_line(browser_id(b, "source-path"), view.path, t.text_muted)
 					}
@@ -1276,32 +1275,31 @@ browser_asset_panel :: proc(b: ^Browser, view: Import_View) {
 			import_property(b, "Name", a.name)
 			import_property(b, "Type", presenters.importer_kind_word(a))
 			if a.triangles >= 0 {
-				import_property(b, "Triangles", presenters.triangles_text(a.triangles), .Mono)
+				import_property(b, "Triangles", presenters.triangles_text(a.triangles), .Regular)
 			}
 			if a.width > 0 && a.height > 0 {
-				import_property(b, "Pixels", fmt.tprintf("%d × %d", a.width, a.height), .Mono)
+				import_property(b, "Pixels", fmt.tprintf("%d × %d", a.width, a.height), .Regular)
 			}
 			if a.frames > 0 {
-				import_property(b, "Frames", fmt.tprint(a.frames), .Mono)
+				import_property(b, "Frames", fmt.tprint(a.frames), .Regular)
 			}
-			import_property(b, "Size", presenters.size_cell(a.size), .Mono)
+			import_property(b, "Size", presenters.size_cell(a.size), .Regular)
 			#partial switch view.file {
 			case .Unity_Package:
 				import_property(b, "Path", a.path, .Mono, true)
-				import_property(b, "ID", a.id, .Mono)
+				import_property(b, "ID", a.id, .Regular)
 			case .Godot_File:
 				import_property(b, "Path", a.id, .Mono, true)
 			case .Unreal_File:
-				import_property(b, "Package", a.id, .Mono, true)
+				import_property(b, "Package", a.id, .Regular, true)
 			}
 		}
 		if row() {
 			if a.kind in importer.IMPORTABLE_KINDS {
 				chosen := b.chosen[i]
-				if toggle(browser_id(b, "asset-choose"), &chosen) {
+				if check(browser_id(b, "asset-choose"), "Include in import", &chosen) {
 					browser_choose(b, view.catalog, i, chosen)
 				}
-				body("Include in import")
 			} else {
 				muted("Preview only")
 			}

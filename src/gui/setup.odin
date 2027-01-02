@@ -269,12 +269,11 @@ setup_plan_view :: proc() {
 		if has_dotnet {
 			if row() {
 				use_hook := !m.no_hook
-				if toggle("setup-hook", &use_hook) {
+				if check("setup-hook", "Use the toolgun hook to clear .NET variables instead of env -u", &use_hook) {
 					m.no_hook = !use_hook
 					setup_replan()
 					return
 				}
-				body("Use the toolgun hook to clear .NET variables instead of env -u")
 			}
 		}
 		setup_steps(plan)

@@ -253,9 +253,9 @@ sway_soft_keys :: proc() {
 		return
 	}
 	switch {
-	case key_pressed(sdl.K_Z, CTRL):
+	case act(.Undo):
 		soft_go(true)
-	case key_pressed(sdl.K_R, CTRL), key_pressed(sdl.K_Y, CTRL), key_pressed(sdl.K_Z, CTRL + SHIFT):
+	case act(.Redo):
 		soft_go(false)
 	case f.adding && key_pressed(sdl.K_ESCAPE):
 		f.adding = false

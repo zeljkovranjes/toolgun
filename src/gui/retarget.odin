@@ -951,10 +951,10 @@ retarget_frame :: proc() {
 			extras_take_drops()
 		}
 	}
-	if key_pressed(sdl.K_O, CTRL) {
+	if act(.Open) {
 		dialog_open_file(.Retarget_Source)
 	}
-	if !s.duo.on && key_pressed(sdl.K_F, CTRL) {
+	if !s.duo.on && act(.Search) {
 		if stock_picker_shown() {
 			focus_on(clay.ID("stock-search"))
 		} else {
@@ -1007,7 +1007,7 @@ retarget_header :: proc() {
 		}
 		retarget_file_actions()
 		problem := convert_problem()
-		if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && key_pressed(sdl.K_RETURN, CTRL) {
+		if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && act(.Main) {
 			convert_start()
 		}
 		rig := &s.rigs[s.side]
@@ -1023,30 +1023,30 @@ retarget_header :: proc() {
 		}
 		switch {
 		case rig.wait_for_install:
-			work_status("Finding s&box content…", detail)
+			work_status("Finding s&box content…")
 		case rig.loading != nil:
-			work_status(fmt_tprint("Reading ", filepath.base(rig.path), "…"), detail)
+			work_status(fmt_tprint("Reading ", filepath.base(rig.path), "…"))
 		case rig.error != "":
-			work_status(rig.error, detail, .Error)
+			work_status(rig.error, .Error)
 		case s.writing != nil && !job_done(s.writing):
-			work_status("Writing animations…", detail)
+			work_status("Writing animations…")
 		case s.writing != nil && !s.writing.ok:
-			work_status(s.writing.error, detail, .Error)
+			work_status(s.writing.error, .Error)
 		case s.writing != nil:
-			work_status(fmt_tprint("Wrote ", filepath.base(s.writing.written.vmdl)), detail, .Success)
+			work_status(fmt_tprint("Wrote ", filepath.base(s.writing.written.vmdl)), .Success)
 		case s.tab == .Export && model_export_ready():
-			work_status("Export the source with its own bones. Convert uses the target instead.", detail)
+			work_status("Export the source with its own bones. Convert uses the target instead.")
 		case problem != "":
-			work_status(problem, detail)
+			work_status(problem)
 		case s.preview != nil && !job_done(s.preview):
-			work_status("Retargeting preview…", detail)
+			work_status("Retargeting preview…")
 		case s.preview != nil && !s.preview.ok:
-			work_status(s.preview.error, detail, .Error)
+			work_status(s.preview.error, .Error)
 		case:
 			if compat, ok := s.compat.?; ok {
-				work_status(presenters.verdict_word(compat.verdict), detail, verdict_glyph(compat.verdict))
+				work_status(presenters.verdict_word(compat.verdict), verdict_glyph(compat.verdict))
 			} else {
-				work_status("", detail)
+				work_status("")
 			}
 		}
 	}
@@ -1308,7 +1308,7 @@ clip_page :: proc(list: Clip_List, count: int) -> (first, end: int) {
 			ui.again = true
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		label(fmt.tprintf("Page %d / %d", page^ + 1, last + 1), ui.theme.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("Page %d / %d", page^ + 1, last + 1), ui.theme.text_muted, SIZE_SMALL, .Regular, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if button("retarget-page-next", "Next", enabled = page^ < last, index = u32(list)) {
 			page^ += 1
@@ -1373,7 +1373,7 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 			decl := list_row(id, i == rig.clip)
 			decl.layout.sizing.height = fixed(CONTROL_HEIGHT + SPACE_1)
 			if clay.UI(id)(decl) {
-				_ = checkbox("retarget-clip-pick", &rig.picked[i], index = u32(i))
+				_ = check("retarget-clip-pick", "", &rig.picked[i], index = u32(i))
 				name_id := clay.ID("retarget-clip-name", u32(i))
 				if clay.UI(name_id)({layout = {sizing = {grow(), fit()}, childAlignment = {y = .Center}}}) {
 					room := max(0, element_width(name_id) - px(SPACE_2))
@@ -1388,9 +1388,9 @@ clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 						}
 						detail = fmt.tprintf("%s · Split into %s", detail, strings.join(names, ", ", context.temp_allocator))
 					}
-					name := elide(clip.name, .Mono, pxu(SIZE_SMALL), room * 0.6)
-					shown := elide(detail, .Regular, pxu(SIZE_SMALL), room - text_width(name, .Mono, pxu(SIZE_SMALL)))
-					label(name, t.text, SIZE_SMALL, .Mono, .None)
+					name := elide(clip.name, .Regular, pxu(SIZE_SMALL), room * 0.6)
+					shown := elide(detail, .Regular, pxu(SIZE_SMALL), room - text_width(name, .Regular, pxu(SIZE_SMALL)))
+					label(name, t.text, SIZE_SMALL, .Regular, .None)
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 					label(shown, t.text_muted, SIZE_SMALL, .Regular, .None)
 					if (name != clip.name || shown != detail) && hovered(name_id) {
@@ -1747,7 +1747,7 @@ planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing:
 	for k in first ..< last {
 		p := names[k]
 		if row(SPACE_2) {
-			label(elide(p.name, .Mono, pxu(SIZE_SMALL), px(148)), t.text, SIZE_SMALL, .Mono, .None)
+			label(elide(p.name, .Regular, pxu(SIZE_SMALL), px(148)), t.text, SIZE_SMALL, .Regular, .None)
 			if p.renamed {
 				label(fmt_tprint("(", p.from, " is taken)"), t.warning, SIZE_SMALL)
 			}
@@ -1757,10 +1757,10 @@ planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing:
 		}
 		edits := clip_edits(picked[k])
 		if (edits != nil && edits.mirror) || app.retarget.variants.mirror {
-			label(fmt_tprint(p.name, usecases.MIRROR_SUFFIX), t.text, SIZE_SMALL, .Mono, .None)
+			label(fmt_tprint(p.name, usecases.MIRROR_SUFFIX), t.text, SIZE_SMALL, .Regular, .None)
 		}
 		if app.retarget.variants.additive != .None {
-			label(fmt_tprint(p.name, usecases.DELTA_SUFFIX), t.text, SIZE_SMALL, .Mono, .None)
+			label(fmt_tprint(p.name, usecases.DELTA_SUFFIX), t.text, SIZE_SMALL, .Regular, .None)
 		}
 	}
 }

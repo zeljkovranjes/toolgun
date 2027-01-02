@@ -141,8 +141,8 @@ hold_strip :: proc() {
 				strip_draw(id, box, width / length, side, length)
 			}
 		}
-		if clay.UI()({layout = {sizing = {clay.SizingFixed(math.ceil(text_width(fmt.tprintf("%.2f s", max(length, 10)), .Mono, pxu(SIZE_SMALL)))), fit()}, childAlignment = {x = .Right}}}) {
-			label(fmt.tprintf("%.2f s", s.time), t.text_muted, SIZE_SMALL, .Mono, .None)
+		if clay.UI()({layout = {sizing = {clay.SizingFixed(math.ceil(text_width(fmt.tprintf("%.2f s", max(length, 10)), .Regular, pxu(SIZE_SMALL)))), fit()}, childAlignment = {x = .Right}}}) {
+			label(fmt.tprintf("%.2f s", s.time), t.text_muted, SIZE_SMALL, .Regular, .None)
 		}
 	}
 	if !ui.down {

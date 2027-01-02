@@ -316,8 +316,7 @@ stock_picker_panel :: proc() {
 		changed |= segmented("stock-kind", STOCK_KIND_CHOICES[:], &p.kind)
 	}
 	if row(SPACE_2) {
-		changed |= toggle("stock-hide-duplicates", &p.hide_duplicates)
-		muted("Hide duplicates", SIZE_SMALL)
+		changed |= check("stock-hide-duplicates", "Hide duplicates", &p.hide_duplicates)
 	}
 
 	if changed {
@@ -345,7 +344,7 @@ stock_picker_panel :: proc() {
 	visible := p.visible[:]
 	muted(fmt.tprintf("%d of %d clips · %d graphs · %d duplicates", len(visible), len(c.animations), len(c.graphs), p.duplicates), SIZE_SMALL)
 	if row(SPACE_2) {
-		label(fmt.tprintf("%d selected", p.tick_count), t.text, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("%d selected", p.tick_count), t.text, SIZE_SMALL, .Regular, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("stock-all", "All", size = SIZE_SMALL) {
 			for i in visible {
@@ -424,7 +423,7 @@ stock_list :: proc(c: ^usecases.Stock_Catalog, visible: []int) {
 			decl := list_row(id, i == p.selected)
 			decl.layout.sizing.height = fixed(STOCK_HEIGHT)
 			if clay.UI(id)(decl) {
-				if checkbox("stock-tick", &p.ticked[i], index = u32(i)) {
+				if check("stock-tick", "", &p.ticked[i], index = u32(i)) {
 					if p.ticked[i] && app.retarget.rigger_target {
 						stock_preview(c, i)
 					}

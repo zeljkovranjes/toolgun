@@ -18,16 +18,13 @@ reach_options :: proc() {
 	r := &s.options.reach
 	on := .Reach in s.options.passes
 
-	if row() {
-		option_label("Limb reach", true)
-		if toggle("retarget-reach", &on) {
-			if on {
-				s.options.passes += {.Reach}
-			} else {
-				s.options.passes -= {.Reach}
-			}
-			options_changed()
+	if check("retarget-reach", "Limb reach", &on) {
+		if on {
+			s.options.passes += {.Reach}
+		} else {
+			s.options.passes -= {.Reach}
 		}
+		options_changed()
 	}
 	option_help("After the baseline, for two humanoids: the hips travel by the ratio of leg spans, each ankle follows the source's path scaled to the target, heel and ball markers stay above the floor, and the wrists can follow the source's.")
 	if !on {
@@ -72,13 +69,12 @@ reach_options :: proc() {
 	for limb, k in limbs {
 		if row() {
 			option_label(limb.name, true)
-			if checkbox("retarget-reach-split", &reach_split[k], index = u32(k)) {
+			if check("retarget-reach-split", "Separate sides", &reach_split[k], index = u32(k)) {
 				if !reach_split[k] {
 					limb.weights[1] = limb.weights[0]
 					options_changed()
 				}
 			}
-			label("Separate sides", t.text, SIZE_SMALL)
 		}
 		sides := reach_split[k] ? 2 : 1
 		for side in 0 ..< sides {
@@ -128,11 +124,8 @@ reach_options :: proc() {
 	}
 	option_help("An airborne leg follows the source's bend, easing into the floor correction.")
 
-	if row() {
-		option_label("Floor contact", true)
-		if toggle("retarget-reach-floor", &r.floor_contact) {
-			options_changed()
-		}
+	if check("retarget-reach-floor", "Floor contact", &r.floor_contact) {
+		options_changed()
 	}
 	if row() {
 		option_label("Contact stiffness", r.floor_contact)

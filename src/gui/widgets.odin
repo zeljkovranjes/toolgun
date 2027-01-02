@@ -1,11 +1,15 @@
 package main
 
+import "core:fmt"
 import "core:math"
+import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
 import sdl "vendor:sdl3"
 
+import "../presenters"
 import clay "../vendor/clay"
 
 grow :: proc() -> clay.SizingAxis {
@@ -148,8 +152,8 @@ main_button :: proc(id: string, text: string, enabled := true) -> (activated: bo
 	}) {
 		label(text, enabled ? t.on_accent : t.disabled, font = .Semibold, wrap = .None)
 	}
-	if enabled && hovered(eid) {
-		tooltip("Ctrl+Enter", .Regular)
+	if enabled {
+		act_tip(eid, .Main)
 	}
 	return
 }
@@ -187,6 +191,14 @@ element_width :: proc(id: clay.ElementId) -> f32 {
 		return 0
 	}
 	return data.boundingBox.width
+}
+
+// More about the control just drawn, for who rests the pointer on it: what
+// only some need to know does not stand in the panel.
+tip :: proc(text: string) {
+	if text != "" && hovered(ui.explains) {
+		tooltip(text, .Regular)
+	}
 }
 
 // How long the pointer rests on something before it is explained. From one
@@ -314,6 +326,58 @@ command_line :: proc(id: string, command: string) {
 	}
 }
 
+// What the last run came to, over the button that made it: said in one line
+// with its mark and an X, what it noted, and the ways on. file is what was
+// made; next are the tools that can go on with it.
+result_notice :: proc(id: string, ok: bool, text: string, file := "", notes: []string = nil, next: []presenters.Tool_Part = nil) -> (closed: bool) {
+	if column(SPACE_1) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2)}}) {
+			if clay.UI()({layout = {padding = {top = pxu(SPACE_1)}}}) {
+				glyph(ok ? .Success : .Error, 16)
+			}
+			said := clay.ID(id, 9)
+			room := element_width(said)
+			if clay.UI(said)({layout = {sizing = {grow(), fit()}, padding = {top = pxu(3)}}, clip = {horizontal = true}}) {
+				if clay.UI()({layout = {sizing = {room > 0 ? clay.SizingFixed(room) : grow(), fit()}}}) {
+					body(break_long_words(text, .Regular, pxu(SIZE_BODY), room))
+				}
+			}
+			closed = close_button(id)
+		}
+		for note in notes {
+			muted(note, SIZE_SMALL)
+		}
+		if row(SPACE_3) {
+			if !ok && link(id, "Copy details", 1, SIZE_SMALL) {
+				copy_text(text)
+			}
+			if ok && file != "" {
+				if link(id, show_in_file_manager_label(), 2, SIZE_SMALL) {
+					open_path(filepath.dir(file))
+				}
+				if link(id, "Copy path", 3, SIZE_SMALL) {
+					copy_text(file)
+				}
+			}
+		}
+		if ok && file != "" && len(next) > 0 {
+			if row(SPACE_3) {
+				muted("Go on with", SIZE_SMALL)
+				for part, i in next {
+					info := presenters.TOOL_PARTS[part]
+					name := info.choice != "" ? info.choice : presenters.TOOLS[info.tool].name
+					if link(id, name, u32(10 + i), SIZE_SMALL) {
+						made := strings.clone(file, context.temp_allocator)
+						tool_open(part)
+						tool_drops_give(&windows[TOOL_WINDOW[part]], {made})
+					}
+				}
+			}
+		}
+	}
+	return
+}
+
 // A banner: a tinted line that states something about the whole screen.
 @(deferred_none = clay._CloseElement)
 banner :: proc(g: Glyph) -> bool {
@@ -395,8 +459,9 @@ check :: proc(id, text: string, checked: ^bool, enabled := true, index: u32 = 0,
 			label(text, enabled ? t.text : t.disabled, SIZE_SMALL)
 		}
 	}
-	if hint != "" && hovered(eid) {
-		tooltip(hint, .Regular)
+	ui.explains = eid
+	if hint != "" {
+		tip(hint)
 	}
 	return
 }
@@ -421,7 +486,9 @@ check_box :: proc(id: clay.ElementId, checked, enabled, focused: bool) {
 // narrower than its name in the chosen weight, so choosing does not shift the
 // rest. Reports a change.
 segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true) -> (changed: bool) {
-	if clay.UI()(choice_frame({fit(), fixed(CONTROL_HEIGHT)})) {
+	frame := clay.ID(id, CHOICE_FRAME)
+	ui.explains = frame
+	if clay.UI(frame)(choice_frame({fit(), fixed(CONTROL_HEIGHT)})) {
 		for choice, i in choices {
 			changed |= choice_cell(id, choice, i, selected, {clay.SizingFit({min = segment_width(choice)}), grow()}, enabled)
 		}
@@ -435,7 +502,9 @@ choices :: proc(id: string, names: []string, selected: ^int, per_row := 4, enabl
 	frame := choice_frame({grow(), fit()})
 	frame.layout.layoutDirection = .TopToBottom
 	across := min(per_row, len(names))
-	if clay.UI()(frame) {
+	frame_id := clay.ID(id, CHOICE_FRAME)
+	ui.explains = frame_id
+	if clay.UI(frame_id)(frame) {
 		for first := 0; first < len(names); first += across {
 			if clay.UI()({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT - 4)}, childGap = pxu(2)}}) {
 				for at in first ..< first + across {
@@ -452,6 +521,9 @@ choices :: proc(id: string, names: []string, selected: ^int, per_row := 4, enabl
 	}
 	return
 }
+
+@(private = "file")
+CHOICE_FRAME :: 1 << 16
 
 @(private = "file")
 choice_frame :: proc(sizing: clay.Sizing) -> clay.ElementDeclaration {
@@ -548,6 +620,7 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width:
 	if over {
 		pointer_shape(.TEXT)
 	}
+	ui.explains = eid
 	edge := field_edge(focused, over, invalid)
 	s := field_text(f)
 	full := s
@@ -793,4 +866,79 @@ slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 		}
 	}
 	return
+}
+
+mesh_row :: proc(id: clay.ElementId, selected: bool) -> clay.ElementDeclaration {
+	d := list_row(id, selected)
+	d.layout.childGap = pxu(SPACE_2)
+	d.layout.sizing.height = fixed(ROW_HEIGHT)
+	return d
+}
+
+// Keyboard navigation follows the matches; the preview and edits always
+// address the original item. Most frames need no index translation.
+mesh_list_keys :: proc(list: clay.ElementId, items: []$T, filter: ^Field, selected: ^int) -> (indices: []int, count: int, changed: bool) {
+	needle := strings.trim_space(field_text(filter))
+	if needle == "" {
+		_, changed = list_keys(list, selected, len(items))
+		return nil, len(items), changed
+	}
+	needle = strings.to_lower(needle, context.temp_allocator)
+	indices = make([]int, len(items), context.temp_allocator)
+	at := -1
+	for &item, i in items {
+		if strings.contains(strings.to_lower(item.name, context.temp_allocator), needle) {
+			if selected^ == i {
+				at = count
+			}
+			indices[count] = i
+			count += 1
+		}
+	}
+	_, changed = list_keys(list, &at, count)
+	if changed {
+		selected^ = indices[at]
+	}
+	return
+}
+
+mesh_reveal :: proc(list, id: clay.ElementId) -> bool {
+	box := clay.GetElementData(list)
+	item := clay.GetElementData(id)
+	data := clay.GetScrollContainerData(list)
+	if !data.found || !box.found || !item.found {
+		return false
+	}
+	top := item.boundingBox.y - box.boundingBox.y
+	if top < 0 || top + item.boundingBox.height > box.boundingBox.height {
+		data.scrollPosition.y -= top - box.boundingBox.height * 0.3
+		ui.again = true
+	}
+	return true
+}
+
+// Keep the command fields as the source of truth. Invalid imported values
+// need a plain text editor until they are back in range.
+mesh_number :: proc(id, name: string, f: ^Field, fallback, step, low, high: f32) -> bool {
+	text := strings.trim_space(field_text(f))
+	v, ok := strconv.parse_f32(text)
+	invalid := text != "" && (!ok || v < low || v > high)
+	if invalid {
+		changed: bool
+		if row(SPACE_2) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				label(name, ui.theme.text, SIZE_SMALL, wrap = .None)
+			}
+			changed = field(id, f, fmt.tprintf("%g", fallback), invalid = true, width = NUMBER_WIDTH)
+		}
+		return changed
+	}
+	if text == "" {
+		v = fallback
+	}
+	if scrub(id, name, &v, step, low, high) {
+		field_set(f, step >= 1 ? fmt.tprintf("%.0f", v) : fmt.tprintf("%g", v))
+		return true
+	}
+	return false
 }

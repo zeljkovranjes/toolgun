@@ -177,7 +177,7 @@ weapon_page_icon :: proc() {
 				label(info.label, t.text_muted, SIZE_SMALL, wrap = .None)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				on := view[value] > 0
-				if toggle("weapon-picture-white", &on) {
+				if check("weapon-picture-white", "", &on) {
 					view[value] = on ? 1 : 0
 					changed = true
 				}

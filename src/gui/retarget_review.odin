@@ -84,7 +84,7 @@ mapping_tab :: proc() {
 				}
 				for x in v {
 					if clay.UI()({layout = {sizing = {grow(), fit()}, childAlignment = {x = .Right}}}) {
-						label(fmt.tprintf("%.3f", x), ui.theme.text, SIZE_SMALL, .Mono, .None)
+						label(fmt.tprintf("%.3f", x), ui.theme.text, SIZE_SMALL, .Regular, .None)
 					}
 				}
 			}
@@ -195,34 +195,6 @@ mapping_presets :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 	toyxyz_mapping_row()
 }
 
-// A button that opens a list under it.
-dropdown_button :: proc(id: clay.ElementId, text: string, width: f32 = 0) -> (activated: bool) {
-	t := ui.theme
-	focused := focusable(id)
-	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_DOWN)) {
-		focus_on(id)
-		activated = true
-	}
-	if clay.UI(id)({
-		layout = {sizing = {width > 0 ? fixed(width) : fit(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = hovered(id) ? t.hover : t.raised,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = action_focus(focused),
-	}) {
-		label(text, t.text, SIZE_SMALL, wrap = .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		chevron()
-	}
-	return
-}
-
-// A small downward caret, drawn as two strokes.
-chevron :: proc() {
-	draw := new(Custom_Draw, context.temp_allocator)
-	draw^ = Glyph_Draw{.Chevron, ui.theme.text_muted}
-	if clay.UI()({layout = {sizing = {fixed(10), fixed(10)}}, custom = {customData = draw}}) {}
-}
-
 @(private = "file")
 confidence_color :: proc(mapping: domain.Bone_Mapping, role: domain.Role) -> clay.Color {
 	t := ui.theme
@@ -289,7 +261,7 @@ role_row :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, role: do
 			chevron()
 		}
 		if clay.UI()({layout = {sizing = {fixed(40), fit()}, childAlignment = {x = .Right, y = .Center}}}) {
-			label(presenters.confidence_text(rig.mapping, role), confidence_color(rig.mapping, role), SIZE_SMALL, .Mono, .None)
+			label(presenters.confidence_text(rig.mapping, role), confidence_color(rig.mapping, role), SIZE_SMALL, .Regular, .None)
 		}
 	}
 }
@@ -539,7 +511,7 @@ body_tab :: proc() {
 		for chain, i in profile.trunk {
 			if row(SPACE_2) {
 				label(fmt.tprintf("Segment %d", i + 1), t.text_muted, SIZE_SMALL, wrap = .None)
-				label(presenters.chain_span(source.skeleton, chain), t.text, SIZE_SMALL, .Mono)
+				label(presenters.chain_span(source.skeleton, chain), t.text, SIZE_SMALL, .Regular)
 			}
 		}
 	}
@@ -559,7 +531,7 @@ body_tab :: proc() {
 					label(domain.limb_role_name(limb.role), t.text_muted, SIZE_SMALL)
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(presenters.chain_span(source.skeleton, limb.chain), t.text, SIZE_SMALL, .Mono)
+					label(presenters.chain_span(source.skeleton, limb.chain), t.text, SIZE_SMALL, .Regular)
 					if limb.contact_bone >= 0 {
 						label(fmt.tprintf("Ground contact: %s, under %.0f%% of height and %.0f%%/s", source.skeleton.bones[limb.contact_bone].name, limb.contact.height * 100, limb.contact.speed * 100), t.text_muted, SIZE_SMALL)
 					}
@@ -575,8 +547,7 @@ options_tab :: proc() {
 	if row() {
 		muted(presenters.retarget_steps_text(preview_passes()), SIZE_SMALL)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		_ = toggle("retarget-option-help", &review.help)
-		label("Help", t.text_muted, SIZE_SMALL, wrap = .None)
+		_ = check("retarget-option-help", "Help", &review.help)
 	}
 	adjustment_panel()
 	if disclosure("retarget-pipeline", "Passes", &review.pipeline) {
@@ -587,7 +558,7 @@ options_tab :: proc() {
 			built := domain.RETARGET_PASSES[pass] != nil
 			on := pass in s.options.passes && built
 			if row() {
-				if toggle("retarget-pass", &on, enabled = built, index = u32(pass)) {
+				if check("retarget-pass", presenters.RETARGET_PASS_LABELS[pass], &on, enabled = built, index = u32(pass)) {
 					if on {
 						s.options.passes += {pass}
 					} else {
@@ -595,7 +566,6 @@ options_tab :: proc() {
 					}
 					options_changed()
 				}
-				label(presenters.RETARGET_PASS_LABELS[pass], built ? t.text : t.disabled, SIZE_SMALL)
 			}
 		}
 	}
@@ -656,31 +626,25 @@ baseline_options :: proc() {
 	}
 	option_help("Degrees the arms hang below the horizontal in the A reference.")
 
-	if row() {
-		option_label("Proportion trick", true)
-		if toggle("retarget-proportion-trick", &b.proportion_trick) {
-			options_changed()
-		}
+	if check("retarget-proportion-trick", "Proportion trick", &b.proportion_trick) {
+		options_changed()
 	}
 	option_help("Keeps the target's own posture for the parts ticked below (its shoulder slope, neck, head and foot angles): they move as much as the source's do instead of pointing where the source's point.")
 	for part in domain.Natural_Part {
-		if row() {
-			option_label(fmt_tprint("Natural ", presenters.NATURAL_NAMES[part]), b.proportion_trick)
-			on := part in b.natural
-			if toggle("retarget-natural", &on, enabled = b.proportion_trick, index = u32(part)) {
-				if on {
-					b.natural += {part}
-				} else {
-					b.natural -= {part}
-				}
-				options_changed()
+		on := part in b.natural
+		if check("retarget-natural", fmt_tprint("Natural ", presenters.NATURAL_NAMES[part]), &on, enabled = b.proportion_trick, index = u32(part)) {
+			if on {
+				b.natural += {part}
+			} else {
+				b.natural -= {part}
 			}
+			options_changed()
 		}
 	}
 	if row() {
 		can_reference := b.proportion_trick && len(s.adjust.changes) == 0
 		option_label("Reference clips", can_reference)
-		if toggle("retarget-source-proportions", &s.source_proportions, enabled = can_reference) {
+		if check("retarget-source-proportions", "", &s.source_proportions, enabled = can_reference) {
 			options_changed()
 		}
 	}
@@ -712,23 +676,14 @@ baseline_options :: proc() {
 		number_field(.Root_Scale, &b.root_scale, 0, 1000)
 	}
 	option_help("0 scales the root's motion by the ratio of hip heights.")
-	if row() {
-		option_label("In place", true)
-		if toggle("retarget-in-place", &b.in_place) {
-			options_changed()
-		}
+	if check("retarget-in-place", "In place", &b.in_place) {
+		options_changed()
 	}
-	if row() {
-		option_label("Same-named bones", true)
-		if toggle("retarget-by-name", &b.carry_by_name) {
-			options_changed()
-		}
+	if check("retarget-by-name", "Same-named bones", &b.carry_by_name) {
+		options_changed()
 	}
-	if row() {
-		option_label("Bone offsets", true)
-		if toggle("retarget-offsets", &b.carry_offsets) {
-			options_changed()
-		}
+	if check("retarget-offsets", "Bone offsets", &b.carry_offsets) {
+		options_changed()
 	}
 	if row() {
 		option_label("Shortest bone", true)
@@ -788,23 +743,14 @@ foot_contact_options :: proc() {
 	}
 	option_help("Seconds over which a pin eases in before and out after each contact.")
 
-	if row() {
-		option_label("Plant", true)
-		if toggle("retarget-plant", &c.plant) {
-			options_changed()
-		}
+	if check("retarget-plant", "Plant", &c.plant) {
+		options_changed()
 	}
-	if row() {
-		option_label("Above ground", true)
-		if toggle("retarget-keep-above", &c.keep_above) {
-			options_changed()
-		}
+	if check("retarget-keep-above", "Above ground", &c.keep_above) {
+		options_changed()
 	}
-	if row() {
-		option_label("Move hips", true)
-		if toggle("retarget-lower-hips", &c.lower_hips) {
-			options_changed()
-		}
+	if check("retarget-lower-hips", "Move hips", &c.lower_hips) {
+		options_changed()
 	}
 	if row() {
 		option_label("Leg reach", true)
@@ -856,11 +802,8 @@ foot_contact_options :: proc() {
 	}
 	option_help("Close enough to a pin, as a share of the height.")
 
-	if row() {
-		option_label("Footstep events", true)
-		if toggle("retarget-footsteps", &c.footsteps) {
-			options_changed()
-		}
+	if check("retarget-footsteps", "Footstep events", &c.footsteps) {
+		options_changed()
 	}
 	option_help("An AE_FOOTSTEP event where each foot lands, as stock walks have, found on the clip as written: the model's AnimFile and its AnimGraph2 clip both get them.")
 	if row() {
@@ -906,16 +849,14 @@ export_tab :: proc() {
 	if disclosure("retarget-variants", "Clip variants", &review.variants) {
 		if row() {
 			option_label("Mirror", true)
-			_ = toggle("retarget-export-mirror", &s.variants.mirror)
-			muted("_mirror", SIZE_SMALL)
+			_ = check("retarget-export-mirror", "_mirror", &s.variants.mirror)
 		}
 		if row() {
 			option_label("Additive", true)
 			on := s.variants.additive != .None
-			if toggle("retarget-export-additive", &on) {
+			if check("retarget-export-additive", "_delta", &on) {
 				s.variants.additive = on ? .First_Frame : .None
 			}
-			muted("_delta", SIZE_SMALL)
 		}
 		if s.variants.additive != .None {
 			reference := int(s.variants.additive) - int(usecases.Additive_Reference.First_Frame)

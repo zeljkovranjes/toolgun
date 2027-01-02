@@ -1347,7 +1347,7 @@ model_list_row :: proc(id: Model_List_Id, row: ^domain.Project_Model_Row, index:
 			} else {
 				if clay.UI()({layout = {childGap = pxu(SPACE_2)}}) {
 					if info.triangles && row.triangles >= 0 {
-						label(presenters.lod_count_text(row.triangles), t.text_muted, SIZE_SMALL, .Mono, .None)
+						label(presenters.lod_count_text(row.triangles), t.text_muted, SIZE_SMALL, .Regular, .None)
 					}
 					for mark in marks {
 						label(mark.text, mark.color, SIZE_SMALL, wrap = .None)
@@ -1371,7 +1371,7 @@ model_list_row :: proc(id: Model_List_Id, row: ^domain.Project_Model_Row, index:
 			}
 			cell(model_uses_text(row^), uses_width)
 			if info.triangles {
-				cell(row.triangles >= 0 ? presenters.lod_count_text(row.triangles) : "", 72, .Mono)
+				cell(row.triangles >= 0 ? presenters.lod_count_text(row.triangles) : "", 72, .Regular)
 			}
 			for mark in info.shows {
 				if clay.UI()({layout = {sizing = {fixed(model_mark_width(mark)), fit()}}}) {

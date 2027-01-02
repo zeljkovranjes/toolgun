@@ -531,13 +531,13 @@ shader_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Shader_File)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(shader_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		shader_write()
-	case key_pressed(sdl.K_F5):
+	case act(.Again):
 		shader_open(field_text(&s.path))
 	}
 	t := ui.theme
@@ -576,9 +576,9 @@ shader_header :: proc() {
 		}
 	}
 	if busy {
-		work_status("Writing shader, tier settings and C#…", detail)
+		work_status("Writing shader, tier settings and C#…")
 	} else {
-		work_status(blocked, detail, s.error != "" ? .Error : .None)
+		work_status(blocked, s.error != "" ? .Error : .None)
 	}
 	work_command(shader_command())
 }
@@ -627,7 +627,7 @@ shader_main :: proc() {
 		}
 		if len(q.analysis.others) > 0 && disclosure("shader-others", fmt.tprintf("Unchanged (%d)", len(q.analysis.others)), &s.others_closed) {
 			for o in q.analysis.others {
-				label(break_long_words(o, .Mono, pxu(SIZE_SMALL), px(shader_room())), t.text_muted, SIZE_SMALL, .Mono)
+				label(break_long_words(o, .Regular, pxu(SIZE_SMALL), px(shader_room())), t.text_muted, SIZE_SMALL, .Regular)
 			}
 		}
 		if len(q.notes) + len(q.analysis.notes) > 0 && disclosure("shader-notes", "Analysis notes", &s.notes_closed) {
@@ -781,10 +781,10 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, clip = {horizontal = true}}) {
 					entry := fmt.tprintf("%s (%s)", v.id, sq.PART_KIND_NAMES[v.kind])
 					detail := presenters.shader_part_detail(q, v.id)
-					short := elide(entry, .Mono, pxu(SIZE_SMALL), part_width)
+					short := elide(entry, .Regular, pxu(SIZE_SMALL), part_width)
 					short_detail := elide(detail, .Regular, pxu(SIZE_SMALL), part_width)
 					edited := plan.parts[i].values != q.plan.parts[i].values
-					label(short, edited ? t.accent_text : t.text, SIZE_SMALL, .Mono, .None)
+					label(short, edited ? t.accent_text : t.text, SIZE_SMALL, .Regular, .None)
 					label(short_detail, t.text_muted, SIZE_SMALL, wrap = .None)
 					if hovered(id) && (entry != short || detail != short_detail) {
 						tooltip(fmt.tprintf("%s: %s", entry, detail), .Regular)
@@ -795,12 +795,12 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 						switch v.kind {
 						case .Feature, .Helper:
 							on := field_text(&f) == "1"
-							if toggle(fmt.tprintf("shader-on-%d-%d", i, int(tier)), &on) {
+							if check(fmt.tprintf("shader-on-%d-%d", i, int(tier)), "", &on) {
 								field_set(&f, on ? "1" : "0")
 							}
 						case .Samples, .Steps, .Octaves, .Blur_Kernel, .Parallax, .Iterations:
 							if holder := sq.off_holder(&q.analysis, plan, v.id, tier); holder != "" {
-								label(elide(strings.trim_space(field_text(&f)), .Mono, pxu(SIZE_SMALL), px(column_width)), t.text_muted, SIZE_SMALL, .Mono, .None)
+								label(elide(strings.trim_space(field_text(&f)), .Regular, pxu(SIZE_SMALL), px(column_width)), t.text_muted, SIZE_SMALL, .Regular, .None)
 								found := false
 								for h in dead_holders {
 									found ||= h == holder
@@ -831,7 +831,7 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 				}
 				for v in values {
 					if clay.UI()({layout = {sizing = {fixed(width), fit()}, childAlignment = {x = .Center}}}) {
-						label(fmt.tprintf("%d", v), ui.theme.text, SIZE_SMALL, .Mono, .None)
+						label(fmt.tprintf("%d", v), ui.theme.text, SIZE_SMALL, .Regular, .None)
 					}
 				}
 			}
@@ -912,7 +912,7 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 					}
 					for cell, k in cells[:n] {
 						if clay.UI()({layout = {sizing = {k == 0 ? grow() : fixed(widths[k]), fit()}}, clip = {horizontal = true}}) {
-							label(cell, t.text, SIZE_SMALL, k == 0 ? .Regular : .Mono, .None)
+							label(cell, t.text, SIZE_SMALL, k == 0 ? .Regular : .Regular, .None)
 						}
 					}
 				}
@@ -921,7 +921,7 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 		if s.shown >= 0 && s.shown < len(q.bench.cases) {
 			c := &q.bench.cases[s.shown]
 			if n == 4 {
-				label(fmt.tprintf("SD %.3f ms · PSNR %s dB · Changed %s", c.effect.sd, presenters.psnr_text(c^), presenters.changed_text(c^)), t.text, SIZE_SMALL, .Mono)
+				label(fmt.tprintf("SD %.3f ms · PSNR %s dB · Changed %s", c.effect.sd, presenters.psnr_text(c^), presenters.changed_text(c^)), t.text, SIZE_SMALL, .Regular)
 			}
 			if n < 8 && c.tier >= 0 && c.tier < 3 {
 				label(fmt.tprintf("Saved vs High: %s", presenters.saving_text(&q.bench, c)), t.text, SIZE_SMALL)
@@ -1037,7 +1037,7 @@ shader_side :: proc() {
 		}
 		info := sq.FOLLOWS[sq.Follow(s.follow)]
 		if disclosure("shader-video-settings", "Video setting", &s.follow_closed) {
-			if choice_rows("shader-follow", FOLLOW_CHOICES[:], &s.follow, 2) {
+			if choices("shader-follow", FOLLOW_CHOICES[:], &s.follow, 2) {
 				s.chosen = true
 				info = sq.FOLLOWS[sq.Follow(s.follow)]
 			}
@@ -1058,12 +1058,10 @@ shader_side :: proc() {
 				}
 			}
 			if row() {
-				_ = toggle("shader-bench", &s.bench)
-				body("Write editor benchmark")
+				_ = check("shader-bench", "Write editor benchmark", &s.bench)
 			}
 			if row() {
-				_ = toggle("shader-materials", &s.materials)
-				body("Repoint project materials")
+				_ = check("shader-materials", "Repoint project materials", &s.materials)
 			}
 			if q != nil && len(q.materials) > 0 {
 				text := fmt.tprintf("%s use %s.", presenters.plural(len(q.materials), "material", "materials"), filepath.base(q.shader))
@@ -1083,7 +1081,7 @@ shader_side :: proc() {
 				path_line("shader-convar-name", n.convar, t.text)
 			}
 			if info.convars != "" {
-				label(break_long_words(info.convars, .Mono, pxu(SIZE_SMALL), px(SHADER_INSPECTOR - 24)), t.text, SIZE_SMALL, .Mono)
+				label(break_long_words(info.convars, .Regular, pxu(SIZE_SMALL), px(SHADER_INSPECTOR - 24)), t.text, SIZE_SMALL, .Regular)
 				muted(strings.join(info.tiers[:], ", ", context.temp_allocator), SIZE_SMALL)
 			}
 		}

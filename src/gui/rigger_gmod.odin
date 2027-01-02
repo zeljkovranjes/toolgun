@@ -48,8 +48,7 @@ rigger_gmod_panel :: proc() {
 		for f in ([3]domain.Rig_Export_Format{.Fbx, .Glb, .Vmdl}) {
 			if row() {
 				on := f in s.gmod_formats
-				if checkbox("gmod-format", &on, index = u32(f)) {s.gmod_formats ~= {f}}
-				label(presenters.RIG_FORMATS[f].name, ui.theme.text, SIZE_SMALL)
+				if check("gmod-format", presenters.RIG_FORMATS[f].name, &on, index = u32(f)) {s.gmod_formats ~= {f}}
 			}
 		}
 		if .Vmdl in s.gmod_formats {muted("Choose a folder inside your s&box project's Assets. VMDL keeps switchable bodygroups and skins.", SIZE_SMALL)}

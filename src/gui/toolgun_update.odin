@@ -154,7 +154,7 @@ toolgun_update_link :: proc() {
 			muted("Toolgun development build", SIZE_SMALL)
 			return
 		}
-		label(fmt_tprint("Toolgun v", u.version), ui.theme.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt_tprint("Toolgun v", u.version), ui.theme.text_muted, SIZE_SMALL, .Regular, .None)
 		if jobs_busy(u.check) {
 			muted("Checking for updates…", SIZE_SMALL)
 			return

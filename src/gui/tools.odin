@@ -54,7 +54,7 @@ tools_screen :: proc() {
 					border = {color = t.divider, width = {top = 1}},
 				}) {
 					if clay.UI()({layout = {sizing = {fixed(28), fit()}}}) {
-						if checkbox("tool-on", &on, index = index) {
+						if check("tool-on", "", &on, index = index) {
 							tools_set(tool, on)
 						}
 					}

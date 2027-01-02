@@ -401,7 +401,7 @@ project_findings :: proc(r: Project_Row, width: f32) {
 					}
 					if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
 						body(break_long_words(finding.message, .Regular, pxu(SIZE_BODY), px(width - 184)))
-						label(break_long_words(finding.field, .Mono, pxu(SIZE_SMALL), px(width - 184)), t.text_muted, SIZE_SMALL, .Mono)
+						label(break_long_words(finding.field, .Regular, pxu(SIZE_SMALL), px(width - 184)), t.text_muted, SIZE_SMALL, .Regular)
 					}
 					if button("project-finding-copy", "Copy", index = u32(index)) {
 						copy_text(finding.message)
@@ -449,7 +449,7 @@ main_details :: proc(rows: [][]string, label_width: f32 = 112) {
 					muted(break_long_words(pair[0], .Regular, pxu(SIZE_SMALL), px(label_width)), SIZE_SMALL)
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(break_long_words(pair[1], .Mono, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, .Mono)
+					label(break_long_words(pair[1], .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, .Regular)
 				}
 			}
 		}

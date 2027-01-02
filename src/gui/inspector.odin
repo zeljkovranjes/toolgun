@@ -14,17 +14,14 @@ section_label :: proc(text: string) {
 
 // Keep the label column independent of the width of the changing value.
 @(deferred_none = clay._CloseElement)
-property_row :: proc(caption: string, width: f32 = 112) -> bool {
+property_row :: proc(caption: string, width: f32 = LABEL_WIDTH) -> bool {
 	clay._OpenElement()
 	clay.ConfigureOpenElement({layout = {
 		sizing = {grow(), clay.SizingFit({min = px(CONTROL_HEIGHT)})},
 		childGap = pxu(GAP), childAlignment = {y = .Center},
 	}})
-	if clay.UI()({layout = {sizing = {fixed(width), fit()}, childAlignment = {x = .Right}}}) {
-		clay.TextDynamic(caption, {
-			textColor = ui.theme.text_muted, textAlignment = .Right,
-			fontSize = pxu(SIZE_BODY), lineHeight = pxu(line_height(SIZE_BODY)),
-		})
+	if clay.UI()({layout = {sizing = {fixed(width), fit()}}}) {
+		label(caption, ui.theme.text, SIZE_SMALL)
 	}
 	return true
 }
@@ -186,9 +183,8 @@ scrub :: proc(id, caption: string, value: ^f32, step, lo, hi: f32, index: u32 = 
 			}
 		}
 	}
-	if hint != "" && over && !ui.down && !editing {
-		tooltip(hint, .Regular)
-	}
+	ui.explains = editing || ui.down ? {} : eid
+	tip(hint)
 	if before != value^ {
 		ui.again = true
 		return true

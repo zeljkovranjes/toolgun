@@ -269,13 +269,12 @@ anim_mark :: proc() {
 anim_view_panel :: proc() {
 	s := &app.anim_check
 	t := ui.theme
-	if clay.UI()(mesh_strip()) {
+	if clay.UI()(view_strip()) {
 		angle := int(s.camera.angle)
 		if segmented("anim-angle", PREVIEW_ANGLES[:], &angle) {
 			s.camera.angle = View_Angle(angle)
 		}
-		_ = checkbox("anim-balance", &s.balance)
-		label("Balance", t.text, SIZE_SMALL, wrap = .None)
+		_ = check("anim-balance", "Balance", &s.balance)
 		if hovered(clay.ID("anim-balance")) {
 			tooltip("Where the weight presses, and what it stands on. Red: what stands cannot bear it.", .Regular)
 		}

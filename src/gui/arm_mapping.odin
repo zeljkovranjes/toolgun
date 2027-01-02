@@ -286,9 +286,9 @@ arm_mapping_popup :: proc() {
 			}) {
 				heading("Hand mapping")
 				if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-					label(elide(name, .Mono, pxu(SIZE_SMALL), ui.width - px(396), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+					label(elide(name, .Regular, pxu(SIZE_SMALL), ui.width - px(396), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
 				}
-				label(fmt.tprintf("%d bones", len(rig.bones)), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(fmt.tprintf("%d bones", len(rig.bones)), t.text_muted, SIZE_SMALL, .Regular, .None)
 				arm_mapping_chip(popup.made)
 			}
 			if popup.error != "" || palm_error != "" || popup.save_error != "" || popup.saved != "" || len(popup.made.issues) > 0 {
@@ -332,7 +332,7 @@ arm_mapping_popup :: proc() {
 				if button("arm-mapping-cancel", "Cancel", enabled = popup.saving == nil) {
 					popup_close()
 				}
-				if button("arm-mapping-use", "Use mapping", .Primary, enabled = usable) || usable && (key_pressed(sdl.K_RETURN, CTRL) || key_pressed(sdl.K_KP_ENTER, CTRL)) {
+				if button("arm-mapping-use", "Use mapping", .Primary, enabled = usable) || usable && (act(.Main)) {
 					popup_apply(false)
 					popup_close()
 				}
@@ -368,7 +368,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 		if row() {
 			section_label(fmt.tprintf("%s hand", domain.HAND_SIDE_NAMES[side]))
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if toggle("arm-hand-on", &e.present, index = u32(side)) {
+			if check("arm-hand-on", "", &e.present, index = u32(side)) {
 				popup.dirty = true
 				if e.present && e.digits == nil {
 					e.digits = make([dynamic]Edit_Digit, virtual.arena_allocator(&popup.arena))
@@ -384,7 +384,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 		bone_row(width, "Upper arm", &e.upper_arm, true, base + 3)
 		bone_row(width, "Forearm", &e.forearm, true, base + 4)
 		if len(e.helpers) > 0 {
-			label(fmt.tprintf("Helpers: %s", strings.join(e.helpers, ", ", context.temp_allocator)), t.text_muted, SIZE_SMALL, .Mono)
+			label(fmt.tprintf("Helpers: %s", strings.join(e.helpers, ", ", context.temp_allocator)), t.text_muted, SIZE_SMALL, .Regular)
 		}
 		remove := -1
 		for &d, k in e.digits {
@@ -453,12 +453,8 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 			popup.dirty = true
 		}
 		divider()
-		if row() {
-			label("Manual palm directions", t.text, SIZE_BODY, .Semibold, .None)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if toggle("arm-palm-on", &e.palm_on, index = u32(side)) {
-				popup.dirty = true
-			}
+		if check("arm-palm-on", "Manual palm directions", &e.palm_on, index = u32(side)) {
+			popup.dirty = true
 		}
 		if e.palm_on {
 			muted("Model XYZ · Forward points to the knuckles, dorsal out of the back of the hand.", SIZE_SMALL)
@@ -543,7 +539,7 @@ bone_picker :: proc(width: f32, value: ^string, optional: bool, key: u32) {
 			if value^ == "" {
 				label(optional ? "None" : "Choose bone…", t.text_muted, SIZE_SMALL, wrap = .None)
 			} else {
-				label(elide(value^, .Mono, pxu(SIZE_SMALL), width - px(40), from_start = true), t.text, SIZE_SMALL, .Mono, .None)
+				label(elide(value^, .Regular, pxu(SIZE_SMALL), width - px(40), from_start = true), t.text, SIZE_SMALL, .Regular, .None)
 			}
 		}
 		glyph_colored(.Chevron, t.text_muted, SIZE_SMALL)
@@ -633,7 +629,7 @@ bone_picker_list :: proc(rig: domain.Arm_Skeleton) {
 					if name == "" {
 						label("None", t.text_muted, SIZE_SMALL, wrap = .None)
 					} else {
-						label(elide(name, .Mono, pxu(SIZE_SMALL), width - px(36), from_start = true), name == popup.value^ ? t.accent_text : t.text, SIZE_SMALL, .Mono, .None)
+						label(elide(name, .Regular, pxu(SIZE_SMALL), width - px(36), from_start = true), name == popup.value^ ? t.accent_text : t.text, SIZE_SMALL, .Regular, .None)
 					}
 				}
 			}

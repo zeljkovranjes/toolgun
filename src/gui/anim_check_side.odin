@@ -126,7 +126,7 @@ anim_clips_panel :: proc(docked: bool) {
 				}
 				if known && row.note == "" {
 					if clay.UI()({layout = {sizing = {fixed(38), fit()}, childAlignment = {x = .Right}}}) {
-						label(fmt.tprintf("%.1f s", row.length), t.text_muted, SIZE_SMALL, .Mono, .None)
+						label(fmt.tprintf("%.1f s", row.length), t.text_muted, SIZE_SMALL, .Regular, .None)
 					}
 				}
 				if hovered(id) {

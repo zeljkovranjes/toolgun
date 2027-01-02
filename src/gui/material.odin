@@ -410,15 +410,15 @@ material_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL + SHIFT):
+	case act(.Open_Other):
 		dialog_open_folder(.Material_Folder)
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Material_Sources, many = true)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(material_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		material_convert_start()
-	case key_pressed(sdl.K_F5):
+	case act(.Again):
 		material_rescan()
 	}
 	t := ui.theme
@@ -467,9 +467,9 @@ material_header :: proc() {
 		detail = fmt.tprintf("%s · %s · %s · %.2f s", presenters.plural(len(session.materials), "material", "materials"), presenters.plural(len(session.models), "model", "models"), presenters.plural(len(session.images), "image", "images"), session.seconds)
 	}
 	if busy {
-		work_status(fmt.tprintf("Writing textures · %d done", usecases.progress_count(&s.converting.progress)), detail)
+		work_status(fmt.tprintf("Writing textures · %d done", usecases.progress_count(&s.converting.progress)))
 	} else {
-		work_status(blocked, detail, s.error != "" ? .Error : .None)
+		work_status(blocked, s.error != "" ? .Error : .None)
 	}
 	work_command(material_command())
 }
@@ -734,7 +734,7 @@ material_list :: proc(session: ^usecases.Material_Session) {
 					label(mat.TARGET_NAMES[mat.target_of(m, s.options, o)], edited ? t.accent_text : t.text, SIZE_SMALL, wrap = .None)
 				}
 				if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
-					label(presenters.material_maps_text(m), t.text, SIZE_SMALL, .Mono, .None)
+					label(presenters.material_maps_text(m), t.text, SIZE_SMALL, .Regular, .None)
 				}
 				if show_normal {
 					if clay.UI()({layout = {sizing = {fixed(76), fit()}}}) {
@@ -1033,22 +1033,6 @@ NORMAL_CHOICES := [?]string{"Batch", "Auto", "OpenGL", "DirectX", "Keep", "Flip"
 @(private = "file")
 BLEND_CHOICES := [?]string{"Source", "Opaque", "Mask", "Translucent", "Additive"}
 
-// Choices in rows of a few, one selection across them; -1 selects none.
-@(private)
-choice_rows :: proc(id: string, choices: []string, selected: ^int, per_row: int) -> (changed: bool) {
-	if column(SPACE_1) {
-		for start := 0; start < len(choices); start += per_row {
-			end := min(start + per_row, len(choices))
-			local := selected^ >= start && selected^ < end ? selected^ - start : -1
-			if segmented(fmt.tprintf("%s-%d", id, start), choices[start:end], &local) {
-				selected^ = start + local
-				changed = true
-			}
-		}
-	}
-	return
-}
-
 @(private = "file")
 material_override_panel :: proc(m: mat.Material) {
 	t := ui.theme
@@ -1065,7 +1049,7 @@ material_override_panel :: proc(m: mat.Material) {
 		if v, ok := o.target.?; ok {
 			target = int(v)
 		}
-		if choice_rows("material-override-target", TARGET_CHOICES[:], &target, 3) {
+		if choices("material-override-target", TARGET_CHOICES[:], &target, 3) {
 			material_override_for(m.name).target = target == 0 ? nil : mat.Target(target)
 		}
 		label("Texture size", t.text, SIZE_SMALL, .Semibold, .None)
@@ -1077,7 +1061,7 @@ material_override_panel :: proc(m: mat.Material) {
 				}
 			}
 		}
-		if choice_rows("material-override-size", SIZE_CHOICES[:], &size, 3) {
+		if choices("material-override-size", SIZE_CHOICES[:], &size, 3) {
 			material_override_for(m.name).size = size == 0 ? nil : mat.SIZES[size - 1]
 		}
 		label("Normal map", t.text, SIZE_SMALL, .Semibold, .None)
@@ -1085,7 +1069,7 @@ material_override_panel :: proc(m: mat.Material) {
 		if v, ok := o.normal.?; ok {
 			normal = int(v) + 1
 		}
-		if choice_rows("material-override-normal", NORMAL_CHOICES[:], &normal, 3) {
+		if choices("material-override-normal", NORMAL_CHOICES[:], &normal, 3) {
 			material_override_for(m.name).normal = normal == 0 ? nil : mat.Normal_Mode(normal - 1)
 		}
 		label("Alpha", t.text, SIZE_SMALL, .Semibold, .None)
@@ -1093,7 +1077,7 @@ material_override_panel :: proc(m: mat.Material) {
 		if v, ok := o.blend.?; ok {
 			blend = int(v) + 1
 		}
-		if choice_rows("material-override-blend", BLEND_CHOICES[:], &blend, 3) {
+		if choices("material-override-blend", BLEND_CHOICES[:], &blend, 3) {
 			material_override_for(m.name).blend = blend == 0 ? nil : mat.Blend(blend - 1)
 		}
 	}
@@ -1114,7 +1098,7 @@ material_batch_panel :: proc() {
 		target := int(s.options.target)
 		choices := TARGET_CHOICES
 		choices[0] = "Auto"
-		if choice_rows("material-target", choices[:], &target, 3) {
+		if choices("material-target", choices[:], &target, 3) {
 			s.options.target = mat.Target(target)
 		}
 		if s.options.target == .Auto {
@@ -1127,12 +1111,12 @@ material_batch_panel :: proc() {
 				size = k
 			}
 		}
-		if choice_rows("material-size", SIZE_CHOICES[1:], &size, 3) {
+		if choices("material-size", SIZE_CHOICES[1:], &size, 3) {
 			s.options.size = mat.SIZES[size]
 		}
 		label("Normal maps", t.text, SIZE_SMALL, .Semibold, .None)
 		normal := int(s.options.normal)
-		if choice_rows("material-normal", NORMAL_CHOICES[1:], &normal, 3) {
+		if choices("material-normal", NORMAL_CHOICES[1:], &normal, 3) {
 			s.options.normal = mat.Normal_Mode(normal)
 		}
 		if normal == 0 {
@@ -1144,16 +1128,13 @@ material_batch_panel :: proc() {
 			s.options.format = mat.Image_Format(format)
 		}
 		if row() {
-			_ = toggle("material-no-alpha", &s.options.no_alpha)
-			body("Ignore alpha")
+			_ = check("material-no-alpha", "Ignore alpha", &s.options.no_alpha)
 		}
 		if row() {
-			_ = toggle("material-reencode", &s.options.reencode)
-			body("Re-encode unchanged textures")
+			_ = check("material-reencode", "Re-encode unchanged textures", &s.options.reencode)
 		}
 		if row() {
-			_ = toggle("material-models", &s.models)
-			body("Write remapped .vmdl files")
+			_ = check("material-models", "Write remapped .vmdl files", &s.models)
 		}
 	}
 }

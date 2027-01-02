@@ -843,22 +843,22 @@ anim_take_drops :: proc() {
 @(private = "file")
 anim_keys :: proc() {
 	s := &app.anim_check
-	if key_pressed(sdl.K_O, CTRL) {
+	if act(.Open) {
 		dialog_open_file(.Anim_Check_Model)
 	}
-	if key_pressed(sdl.K_C, CTRL + SHIFT) {
+	if act(.Copy_Command) {
 		copy_text(presenters.anim_check_command(s.path, s.files[:]))
 	}
-	if key_pressed(sdl.K_F5) && s.opened != nil {
+	if act(.Again) && s.opened != nil {
 		anim_read(s.path, s.files[:], again = true)
 	}
 	if ui.text_input {
 		return
 	}
 	switch {
-	case key_pressed(sdl.K_Z, CTRL):
+	case act(.Undo):
 		anim_undo(&s.undo, &s.redo)
-	case key_pressed(sdl.K_Y, CTRL), key_pressed(sdl.K_Z, CTRL + SHIFT):
+	case act(.Redo):
 		anim_undo(&s.redo, &s.undo)
 	}
 }
@@ -903,7 +903,7 @@ anim_check_window :: proc() {
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
-					if clay.UI(clay.ID("anim-tree"))(mesh_dock(true, false)) {
+					if clay.UI(clay.ID("anim-tree"))(list_panel(false)) {
 						anim_clips_panel(true)
 					}
 				}

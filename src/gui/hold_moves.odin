@@ -349,7 +349,7 @@ hold_moves_panel :: proc() {
 			chosen := (action != nil || part != nil) && s.move.kind == r.kind && s.move.index == r.index
 			if clay.UI(id)(list_row(id, chosen)) {
 				hold_move_sign(r.kind, r.index)
-				label(fmt.tprintf("%.2f s", r.at), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(fmt.tprintf("%.2f s", r.at), t.text_muted, SIZE_SMALL, .Regular, .None)
 				label(hold_move_text(r.kind, r.index), t.text, wrap = .None)
 			}
 		}

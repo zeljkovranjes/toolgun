@@ -508,13 +508,13 @@ face_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL + SHIFT):
+	case act(.Open_Other):
 		dialog_open_file(.Face_Target)
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Face_Source)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(face_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		face_write_start()
 	case key_pressed(sdl.K_ESCAPE):
 		if s.dragging {
@@ -534,7 +534,7 @@ face_frame :: proc() {
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
-					if clay.UI(clay.ID("face-tree"))(mesh_dock(true, false)) {
+					if clay.UI(clay.ID("face-tree"))(list_panel(false)) {
 						face_shapes_panel(true)
 					}
 				}
@@ -593,7 +593,7 @@ face_header :: proc() {
 			tooltip(blocked != "" ? blocked : "Write model · Ctrl+Enter", .Regular)
 		}
 	}
-	work_status(busy ? "Writing model…" : blocked, face_summary())
+	work_status(busy ? "Writing model…" : blocked)
 	work_command(face_command())
 }
 
@@ -631,7 +631,7 @@ face_main :: proc() {
 			face_pick(s.listed, row)
 			return
 		}
-		if clay.UI()(mesh_strip()) {
+		if clay.UI()(view_strip()) {
 			angle := int(s.camera.angle)
 			if segmented("face-angle", PREVIEW_ANGLES[:], &angle) {
 				s.camera.angle = View_Angle(angle)
@@ -649,10 +649,10 @@ face_main :: proc() {
 		}
 		if result := face_result(); result != nil && s.selected >= 0 && s.selected < len(s.weights) {
 			sh := &result.transfer.shapes[s.selected]
-			if clay.UI()(mesh_strip(true)) {
+			if clay.UI()(view_strip(true)) {
 				room := max(px(80), element_width(clay.ID("face-main")) - px(280))
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(elide(sh.name, .Mono, pxu(SIZE_SMALL), room), ui.theme.text, SIZE_SMALL, .Mono, .None)
+					label(elide(sh.name, .Regular, pxu(SIZE_SMALL), room), ui.theme.text, SIZE_SMALL, .Regular, .None)
 				}
 				if clay.UI()({layout = {sizing = {fixed(124), fit()}}}) {
 					weight := s.weights[s.selected] * 100
@@ -739,7 +739,7 @@ face_overlay :: proc(side: int) {
 		backgroundColor = t.viewport,
 	}) {
 		label(side == FACE_SOURCE ? "Source" : "Target", t.text, SIZE_SMALL, .Semibold, .None)
-		label(elide(name, .Mono, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(elide(name, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, .Regular, .None)
 	}
 }
 
@@ -930,12 +930,12 @@ face_result_banner :: proc() {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 			body(fmt.tprintf("Wrote %s with its shapes and visemes", filepath.base(written.vmdl)))
-			label(elide(written.vmdl, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(elide(written.vmdl, .Regular, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
 			if beside := len(written.files) - 1; beside > 0 {
 				muted(fmt.tprintf("and %s beside it: its mesh, materials and textures", presenters.plural(beside, "file", "files")), SIZE_SMALL)
 			}
 			if job.face.markers != "" {
-				label(elide(job.face.markers, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(elide(job.face.markers, .Regular, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
 			}
 			if row() {
 				if button("face-result-show", show_in_file_manager_label()) {
@@ -1006,7 +1006,7 @@ face_shapes_panel :: proc(docked: bool) {
 			}
 			if clay.UI(id)(mesh_row(id, s.selected == i)) {
 				if clay.UI()({layout = {sizing = {fixed(116), fit()}}}) {
-					label(elide(sh.name, .Mono, pxu(SIZE_SMALL), px(116)), t.text, SIZE_SMALL, .Mono, .None)
+					label(elide(sh.name, .Regular, pxu(SIZE_SMALL), px(116)), t.text, SIZE_SMALL, .Regular, .None)
 				}
 				if clay.UI()({layout = {sizing = {fixed(16), fit()}}}) {
 					if domain.face_quality_alarming(sh.quality) {
@@ -1028,10 +1028,10 @@ face_shapes_panel :: proc(docked: bool) {
 		sh := &shapes[s.selected]
 		target := face_file(FACE_TARGET)
 		words := domain.face_quality_words(sh.quality, context.temp_allocator)
-		label(break_long_words(sh.name, .Mono, pxu(SIZE_SMALL), px(212)), t.text, SIZE_SMALL, .Mono)
+		label(break_long_words(sh.name, .Regular, pxu(SIZE_SMALL), px(212)), t.text, SIZE_SMALL, .Regular)
 		if row() {
 			muted("Max. movement", SIZE_SMALL)
-			label(presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0), t.text, SIZE_SMALL, .Mono, .None)
+			label(presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0), t.text, SIZE_SMALL, .Regular, .None)
 		}
 		if words != "" {
 			muted(words, SIZE_SMALL)
@@ -1089,10 +1089,9 @@ face_parts_panel :: proc() {
 				key := face_part_key(i)
 				shown := !face_part_hidden(side, key)
 				if row(SPACE_2) {
-					if toggle("face-part-shown", &shown, index = index) {
+					if check("face-part-shown", fmt.tprintf("%s · %s", side == FACE_SOURCE ? "Source" : "Target", face_part_label(head, c)), &shown, index = index) {
 						face_part_hide(side, key, !shown)
 					}
-					label(fmt.tprintf("%s · %s", side == FACE_SOURCE ? "Source" : "Target", face_part_label(head, c)), t.text, SIZE_SMALL)
 				}
 				index += 1
 			}

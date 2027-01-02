@@ -313,7 +313,7 @@ send_frame :: proc() {
 		}
 		ui.again = true
 	}
-	if key_pressed(sdl.K_O, CTRL) {
+	if act(.Open) {
 		dialog_open_file(.Send_Animation)
 	}
 	if clay.UI(clay.ID("send-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.theme.background}) {
@@ -396,7 +396,7 @@ send_player :: proc() {
 	if !s.measured || s.length <= 0 {
 		return
 	}
-	if clay.UI()(mesh_strip(bottom = true)) {
+	if clay.UI()(view_strip(true)) {
 		if button("send-play", s.rig.playing ? "Pause" : "Play") || ui.focus != clay.ID("send-play").id && !ui.text_input && key_pressed(sdl.K_SPACE) {
 			s.rig.playing = !s.rig.playing
 			ui.again = true
@@ -405,7 +405,7 @@ send_player :: proc() {
 		if at, moved := scrubber("send-scrub", clamp(s.rig.time / s.length, 0, 1), send_part() ? ends[:] : nil); moved {
 			s.rig.time, s.rig.playing = at * s.length, false
 		}
-		label(fmt.tprintf("%.2f s", s.rig.time), ui.theme.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("%.2f s", s.rig.time), ui.theme.text_muted, SIZE_SMALL, .Regular, .None)
 	}
 }
 

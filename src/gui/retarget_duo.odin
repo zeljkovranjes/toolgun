@@ -158,13 +158,13 @@ duo_header :: proc() {
 	}
 	switch {
 	case d.run != nil && !job_done(d.run):
-		work_status("Retargeting both characters…", detail)
+		work_status("Retargeting both characters…")
 	case d.writing != nil && !job_done(d.writing):
-		work_status("Writing both models…", detail)
+		work_status("Writing both models…")
 	case d.run != nil && !d.run.ok:
-		work_status(d.run.error, detail, .Error)
+		work_status(d.run.error, .Error)
 	case:
-		work_status(problem, detail)
+		work_status(problem)
 	}
 }
 
@@ -328,7 +328,6 @@ duo_body :: proc() {
 		d.time += 1.0 / 60
 		windows[.Retarget].again = true
 	}
-	work_viewport()
 	work_tree_toggle()
 	if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 		if !ui.hide_tree {
@@ -402,8 +401,7 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 			muted(fmt.tprintf("%s, %d clip(s)", filepath.base(job.path), len(job.source.clips)), SIZE_SMALL)
 		}
 		if row() {
-			_ = toggle(fmt.tprintf("duo-self-%s", name), &slot.self, index = index)
-			label("Keep original motion", t.text, SIZE_SMALL, wrap = .None)
+			_ = check(fmt.tprintf("duo-self-%s", name), "Keep original motion", &slot.self, index = index)
 		}
 		if !slot.self {
 			label("Target", t.text_muted, SIZE_SMALL, wrap = .None)
@@ -485,15 +483,9 @@ duo_right :: proc() {
 @(private = "file")
 duo_settings :: proc() {
 	d := &app.retarget.duo
-	if row() {
-		option_label("Show help", true)
-		_ = toggle("duo-help", &d.help)
-	}
+	_ = check("duo-help", "Show help", &d.help)
 	if disclosure("duo-world", "Shared world", &d.closed[0]) {
-		if row() {
-			option_label("Own offsets", true)
-			_ = toggle("duo-own-offsets", &d.options.world.own_offsets)
-		}
+		_ = check("duo-own-offsets", "Own offsets", &d.options.world.own_offsets)
 		duo_numbers({.World_Scale})
 	}
 	if disclosure("duo-contacts", "Contacts", &d.closed[1]) {
@@ -605,10 +597,8 @@ duo_center :: proc() {
 			if segmented("duo-angle", {"Front", "Side", "Orbit"}, &angle) {
 				d.camera.angle = View_Angle(angle)
 			}
-			_ = checkbox("duo-show-mesh", &d.camera.show_mesh)
-			label("Mesh", t.text, SIZE_SMALL, wrap = .None)
-			_ = checkbox("duo-show-bones", &d.camera.show_bones)
-			label("Bones", t.text, SIZE_SMALL, wrap = .None)
+			_ = check("duo-show-mesh", "Mesh", &d.camera.show_mesh)
+			_ = check("duo-show-bones", "Bones", &d.camera.show_bones)
 		}
 		canvas := clay.ID("duo-canvas")
 		duo_input(canvas)
@@ -735,7 +725,7 @@ duo_timeline :: proc() {
 				if clay.UI()({layout = {sizing = {clay.SizingPercent(fraction), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
 			}
 		}
-		label(fmt.tprintf("%d / %d", frame + 1, frames), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("%d / %d", frame + 1, frames), t.text_muted, SIZE_SMALL, .Regular, .None)
 	}
 	duo_contact_rows(frame, frames)
 }

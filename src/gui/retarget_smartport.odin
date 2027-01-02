@@ -475,13 +475,11 @@ smartport_output :: proc(running: bool) {
 		}
 	}
 	if row(SPACE_3) {
-		_ = checkbox("smart-port-trick", &p.trick)
-		muted("Reference the source's clips when the skeletons match (the proportion trick)", SIZE_SMALL)
+		_ = check("smart-port-trick", "Reference the source's clips when the skeletons match (the proportion trick)", &p.trick)
 	}
 	if p.mode == 1 {
 		if row(SPACE_3) {
-			_ = checkbox("smart-port-dedupe", &p.dedupe)
-			muted(len(p.only) > 0 ? fmt.tprintf("Keep one of each duplicate clip · %d clips ticked in the stock picker", len(p.only)) : "Keep one of each duplicate clip", SIZE_SMALL)
+			_ = check("smart-port-dedupe", len(p.only) > 0 ? fmt.tprintf("Keep one of each duplicate clip · %d clips ticked in the stock picker", len(p.only)) : "Keep one of each duplicate clip", &p.dedupe)
 			if len(p.only) > 0 && !running && link("smart-port-clear-picks", "Use all", size = SIZE_SMALL) {
 				smartport_clear_picks()
 			}
@@ -528,7 +526,7 @@ smartport_actions :: proc(running: bool) {
 	}
 	if row() {
 		enabled := !running && problem == ""
-		if button("smart-port-go", "Export new VMDL", .Primary, enabled = enabled) || enabled && key_pressed(sdl.K_RETURN, CTRL) {
+		if button("smart-port-go", "Export new VMDL", .Primary, enabled = enabled) || enabled && act(.Main) {
 			smartport_go()
 		}
 		if running {

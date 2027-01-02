@@ -54,6 +54,8 @@ Ui :: struct {
 	tip_asked:        bool,
 	// What Esc closes: the innermost X of this frame and of the last.
 	closes, closes_last: u32,
+	// The control drawn last, which a tip is about.
+	explains:         clay.ElementId,
 	// A setting picked in the search, until it is in sight.
 	seek:             Seek,
 	wireframe:        bool,
@@ -212,7 +214,9 @@ focus_frame_begin :: proc() {
 	ui.last_order, ui.order = ui.order, ui.last_order
 	clear(&ui.order)
 	step := 0
-	if key_pressed(sdl.K_TAB) {
+	if suggest_takes_tab() {
+		step = 0
+	} else if key_pressed(sdl.K_TAB) {
 		step = 1
 	} else if key_pressed(sdl.K_TAB, SHIFT) {
 		step = -1

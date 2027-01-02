@@ -331,11 +331,11 @@ converter_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Converter_File)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(converter_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		converter_write_start()
 	}
 	t := ui.theme
@@ -372,7 +372,7 @@ converter_header :: proc() {
 		}
 	}
 	session := converter_session()
-	work_status(busy ? "Converting…" : blocked, session != nil ? presenters.convert_contents(session) : "")
+	work_status(busy ? "Converting…" : blocked)
 	work_command(converter_command())
 }
 
@@ -491,12 +491,12 @@ converter_clip_list :: proc(session: ^usecases.Conversion) {
 	}
 	for clip, i in session.clips {
 		if row(SPACE_2) {
-			checkbox("converter-clip", &s.clips[i], index = u32(i))
+			check("converter-clip", "", &s.clips[i], index = u32(i))
 			cell := clay.ID("converter-clip-name", u32(i))
 			if clay.UI(cell)({layout = {sizing = {grow(), fit()}}}) {
 				label(elide(clip.name, .Regular, pxu(SIZE_SMALL), element_width(cell)), t.text, SIZE_SMALL, wrap = .None)
 			}
-			label(fmt.tprintf("%.2f s · %g fps", f32(max(clip.frames - 1, 0)) / clip.fps, clip.fps), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(fmt.tprintf("%.2f s · %g fps", f32(max(clip.frames - 1, 0)) / clip.fps, clip.fps), t.text_muted, SIZE_SMALL, .Regular, .None)
 		}
 	}
 }
@@ -516,11 +516,7 @@ converter_side :: proc() {
 			s.format = domain.Convert_Format(format)
 			converter_suggest()
 		}
-		if row() {
-			label("Animation only", s.format == .BVH ? t.text_muted : t.text, SIZE_SMALL, wrap = .None)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			toggle("converter-animation-only", &s.animation_only, enabled = s.format != .BVH)
-		}
+		check("converter-animation-only", "Animation only", &s.animation_only, enabled = s.format != .BVH)
 		muted(s.format == .BVH ? "A BVH never has a mesh." : "Keeps the skeleton and the clips, without the mesh.", SIZE_SMALL)
 		label("New file", t.text_muted, SIZE_SMALL, wrap = .None)
 		if row() {
@@ -581,7 +577,7 @@ converter_result_banner :: proc() {
 					label(fmt.tprintf("and %d more", len(written.files) - 4), t.text_muted, SIZE_SMALL)
 					break
 				}
-				label(elide(f, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("converter-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(elide(f, .Regular, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("converter-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
 			}
 			for n in written.notes {
 				label(n, t.text_muted, SIZE_SMALL)

@@ -285,7 +285,7 @@ retarget_tree_row :: proc(rig: ^Retarget_Rig, name: string, i: int, list: clay.E
 		if clay.UI(arrow)({layout = {sizing = {fixed(16), grow()}, childAlignment = {x = .Center, y = .Center}}}) {
 			if node.span > 1 && !filtered {
 				if node.closed {
-					label("+", t.text_muted, SIZE_BODY, .Mono, .None)
+					label("+", t.text_muted, SIZE_BODY, .Regular, .None)
 				} else {
 					chevron()
 				}

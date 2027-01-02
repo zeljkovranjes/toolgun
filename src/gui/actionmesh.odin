@@ -358,12 +358,12 @@ actionmesh_log_view :: proc(job: ^Job, name: string, unpinned: ^bool) {
 		defer sync.mutex_unlock(&job.log_lock)
 		lines := job.log[max(0, len(job.log) - CONSOLE_LINES):]
 		if len(lines) == 0 {
-			label("Waiting for output…", t.text_muted, SIZE_SMALL, .Mono, .None)
+			label("Waiting for output…", t.text_muted, SIZE_SMALL, .Regular, .None)
 			return
 		}
 		for line in lines {
 			text := fmt.tprintf("%s  %s", line.clock, line.text)
-			label(break_long_words(text, .Mono, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, .Mono)
+			label(break_long_words(text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, .Regular)
 		}
 	}
 }
@@ -570,7 +570,7 @@ actionmesh_controls :: proc(room: f32) {
 	}
 	if p.mode == .Generate {
 		if row() {
-			if checkbox("actionmesh-hosted", &p.hosted) && p.hosted {
+			if check("actionmesh-hosted", "", &p.hosted) && p.hosted {
 				p.stride = clamp(p.stride, 1, 4)
 				if p.limit > 301 {
 					p.limit = 301
@@ -688,12 +688,10 @@ actionmesh_controls :: proc(room: f32) {
 			}
 			_ = scrub("actionmesh-fps", "FPS override (0 = auto)", &p.fps, 1, 0, 240)
 			if row() {
-				_ = checkbox("actionmesh-low-vram", &p.low_vram)
-				body("Low VRAM (offload models to CPU between steps)")
+				_ = check("actionmesh-low-vram", "Low VRAM (offload models to CPU between steps)", &p.low_vram)
 			}
 			if row() {
-				_ = checkbox("actionmesh-save-frames", &p.save_frames)
-				body("Save per-frame meshes (frames/)")
+				_ = check("actionmesh-save-frames", "Save per-frame meshes (frames/)", &p.save_frames)
 			}
 		}
 	}
@@ -701,8 +699,7 @@ actionmesh_controls :: proc(room: f32) {
 	divider()
 	section_label("Native FBX exports")
 	if row() {
-		_ = checkbox("actionmesh-standard", &p.standard)
-		body("Convert to Standard Rig")
+		_ = check("actionmesh-standard", "Convert to Standard Rig", &p.standard)
 	}
 	if p.standard {
 		muted("standard.fbx combines mesh and motion on named bones. Separate FBXs use the same fit. Auto detects creatures. For people, choose Humanoid (requires s&box).", SIZE_SMALL)
@@ -726,31 +723,26 @@ actionmesh_controls :: proc(room: f32) {
 	skinned_allowed := p.standard || p.mode == .Extract || !p.morph
 	motion_val := skinned_allowed && p.motion
 	if row() {
-		if checkbox("actionmesh-motion", &motion_val, enabled = skinned_allowed) {
+		if check("actionmesh-motion", "Animation FBX (animation.fbx)", &motion_val, enabled = skinned_allowed) {
 			p.motion = motion_val
 		}
-		label("Animation FBX (animation.fbx)", skinned_allowed ? t.text : t.text_muted)
 	}
 	mesh_val := skinned_allowed && p.mesh
 	if row() {
-		if checkbox("actionmesh-mesh", &mesh_val, enabled = skinned_allowed) {
+		if check("actionmesh-mesh", "Skinned mesh FBX (mesh.fbx)", &mesh_val, enabled = skinned_allowed) {
 			p.mesh = mesh_val
 		}
-		label("Skinned mesh FBX (mesh.fbx)", skinned_allowed ? t.text : t.text_muted)
 	}
 	if row() {
-		_ = checkbox("actionmesh-static", &p.static_mesh)
-		body("Static mesh FBX (static.fbx)")
+		_ = check("actionmesh-static", "Static mesh FBX (static.fbx)", &p.static_mesh)
 	}
 	divider()
 	section_label("Optional Blender outputs")
 	if row() {
-		_ = checkbox("actionmesh-blend", &p.blend)
-		body("Blender scene (animated.blend)")
+		_ = check("actionmesh-blend", "Blender scene (animated.blend)", &p.blend)
 	}
 	if row() {
-		_ = checkbox("actionmesh-render", &p.render)
-		body("Render animation MP4 (render.mp4)")
+		_ = check("actionmesh-render", "Render animation MP4 (render.mp4)", &p.render)
 	}
 	if p.render {
 		muted("Uses upstream repo/rendering/render_mesh_blender.py (requires repo checkout and Blender).", SIZE_SMALL)
@@ -846,7 +838,7 @@ actionmesh_footer :: proc(running: bool, room: f32) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		primary := p.mode == .Extract ? "Extract" : (p.hosted ? "Generate on Space" : "Generate")
 		enabled := problem == ""
-		if button("actionmesh-run", primary, .Primary, enabled = enabled) || enabled && key_pressed(sdl.K_RETURN, CTRL) {
+		if button("actionmesh-run", primary, .Primary, enabled = enabled) || enabled && act(.Main) {
 			if re_run_auto {
 				field_set(&p.output, check_req.output)
 				r.output = check_req.output

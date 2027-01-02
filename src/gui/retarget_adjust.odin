@@ -221,7 +221,7 @@ adjustment_panel :: proc() {
 	if row() {
 		twin := adjust_twin(i)
 		if twin != i {
-			if checkbox("adjust-mirror", &a.mirror) && a.mirror {
+			if check("adjust-mirror", "", &a.mirror) && a.mirror {
 				adjust_set(twin, domain.mirror_adjustment(degrees))
 			}
 			label("Mirror", ui.theme.text, SIZE_SMALL, wrap = .None)

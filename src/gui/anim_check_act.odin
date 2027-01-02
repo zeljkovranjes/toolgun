@@ -122,7 +122,7 @@ anim_weight_panel :: proc(a: ^Anim_Acts) {
 		if v, changed := slider("anim-strength", a.strength); changed {
 			a.strength = v
 		}
-		label(fmt.tprintf("%3.0f %%", a.strength * 100), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("%3.0f %%", a.strength * 100), t.text_muted, SIZE_SMALL, .Regular, .None)
 	}
 	text := strings.trim_space(field_text(&a.kilos))
 	kilos, is_number := strconv.parse_f32(text)
@@ -244,24 +244,21 @@ anim_film_panel :: proc(a: ^Anim_Acts) {
 	if row(SPACE_2) {
 		for name, view in VIEW_NAMES {
 			on := view in a.views
-			if checkbox("anim-film-view", &on, enabled = idle, index = u32(view)) {
+			if check("anim-film-view", name, &on, enabled = idle, index = u32(view)) {
 				a.views ~= {view}
 			}
-			label(name, t.text, SIZE_SMALL, wrap = .None)
 		}
 	}
 	if row(SPACE_2) {
 		for name, output in OUTPUT_NAMES {
 			on := output in a.outputs
-			if checkbox("anim-film-output", &on, enabled = idle, index = u32(output)) {
+			if check("anim-film-output", name, &on, enabled = idle, index = u32(output)) {
 				a.outputs ~= {output}
 			}
-			label(name, t.text, SIZE_SMALL, wrap = .None)
 		}
 	}
 	if row(SPACE_2) {
-		_ = checkbox("anim-film-marks", &a.marks, enabled = idle)
-		label("Show what is wrong on it", t.text, SIZE_SMALL, wrap = .None)
+		_ = check("anim-film-marks", "Show what is wrong on it", &a.marks, enabled = idle)
 	}
 	if !idle {
 		done, all := sync.atomic_load(&a.filming.anim.done), max(len(a.filming.anim.names), 1)

@@ -333,7 +333,7 @@ install_list :: proc(installs: []domain.Engine) {
 						muted(break_long_words(source, .Regular, pxu(SIZE_SMALL), px(136)), SIZE_SMALL)
 					}
 					if clay.UI()({layout = {sizing = {fixed(104), fit()}}}) {
-						label(break_long_words(version, .Mono, pxu(SIZE_SMALL), px(104)), t.text, SIZE_SMALL, .Mono)
+						label(break_long_words(version, .Regular, pxu(SIZE_SMALL), px(104)), t.text, SIZE_SMALL, .Regular)
 					}
 				}
 				if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
@@ -392,7 +392,7 @@ install_branches_section :: proc(selected: domain.Engine, has_report: bool, repo
 					} else if report.target.kind == .Git && report.target.checkout.commit != "" {
 						current = fmt.tprintf("%s (%s)", current, presenters.short_commit(report.target.checkout.commit))
 					}
-					label(break_long_words(fmt.tprintf("Current: %s", current), .Mono, pxu(SIZE_SMALL), px(width - 120)), t.text, SIZE_SMALL, .Mono)
+					label(break_long_words(fmt.tprintf("Current: %s", current), .Regular, pxu(SIZE_SMALL), px(width - 120)), t.text, SIZE_SMALL, .Regular)
 				} else if busy {
 					muted("Reading branches…")
 				} else {
@@ -451,14 +451,14 @@ install_branches_section :: proc(selected: domain.Engine, has_report: bool, repo
 								glyph(.Success, SIZE_SMALL)
 								room -= px(SIZE_SMALL + SPACE_1)
 							}
-							shown := elide(b.name, .Mono, pxu(SIZE_SMALL), room)
-							label(shown, t.text, SIZE_SMALL, .Mono, .None)
+							shown := elide(b.name, .Regular, pxu(SIZE_SMALL), room)
+							label(shown, t.text, SIZE_SMALL, .Regular, .None)
 							if hovered(id) && shown != b.name {
 								tooltip(b.name)
 							}
 						}
 						if clay.UI()({layout = {sizing = {fixed(84), fit()}}}) {
-							label(b.build_id != "" ? elide(b.build_id, .Mono, pxu(SIZE_SMALL), px(84)) : "-", t.text_muted, SIZE_SMALL, .Mono, .None)
+							label(b.build_id != "" ? elide(b.build_id, .Regular, pxu(SIZE_SMALL), px(84)) : "-", t.text_muted, SIZE_SMALL, .Regular, .None)
 						}
 						if column(SPACE_1) {
 							desc := b.description
@@ -481,7 +481,7 @@ install_branches_section :: proc(selected: domain.Engine, has_report: bool, repo
 		chosen := report.branches[s.branch_selected]
 		if row() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(break_long_words(chosen.name, .Mono, pxu(SIZE_BODY), px(width - 152)), t.text, SIZE_BODY, .Mono)
+				label(break_long_words(chosen.name, .Regular, pxu(SIZE_BODY), px(width - 152)), t.text, SIZE_BODY, .Regular)
 			}
 			if chosen.current {
 				severity(.Success, "Current", SIZE_SMALL)

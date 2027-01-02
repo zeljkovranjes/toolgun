@@ -277,7 +277,7 @@ mocap_frame :: proc() {
 						body(p.job.mocap.cuda ? "Setting up NVIDIA CUDA…" : p.job.mocap.install ? "Installing models…" : "Processing motion…")
 						sync.mutex_lock(&p.job.log_lock)
 						for line in p.job.log[max(0, len(p.job.log) - 8):] {
-							label(break_long_words(line.text, .Mono, pxu(SIZE_SMALL), px(396)), t.text_muted, SIZE_SMALL, .Mono)
+							label(break_long_words(line.text, .Regular, pxu(SIZE_SMALL), px(396)), t.text_muted, SIZE_SMALL, .Regular)
 						}
 						sync.mutex_unlock(&p.job.log_lock)
 					}
@@ -516,8 +516,7 @@ mocap_long_warning :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
 			banner_body("mocap-long", fmt.tprintf("This clip is %s long. Capturing it takes much longer than a short clip and needs more memory and disk space. You can cancel at any time: what is done is kept for the next try.", mocap_length(c.times[c.after] - c.times[c.first])))
 			if row() {
-				_ = checkbox("mocap-long-quiet", &p.long_quiet)
-				label("Do not show again", ui.theme.text, SIZE_SMALL)
+				_ = check("mocap-long-quiet", "Do not show again", &p.long_quiet)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				if button("mocap-long-back", "Back") {
 					p.long_ask = false

@@ -183,7 +183,7 @@ mocap_clip_panel :: proc() {
 	if row() {
 		heading(stream.width > 0 ? "Clip editor" : "Clip editor · front / side")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		label(fmt.tprintf("%d frames · %s", c.count, mocap_time(c.times[c.count])), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("%d frames · %s", c.count, mocap_time(c.times[c.count])), t.text_muted, SIZE_SMALL, .Regular, .None)
 	}
 	draw := new(Custom_Draw, context.temp_allocator)
 	draw^ = Mocap_Draw{}
@@ -209,7 +209,7 @@ mocap_clip_panel :: proc() {
 			mocap_seek(c, c.frame + 1)
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		label(fmt.tprintf("Frame %d · %s", c.frame, mocap_time(c.times[c.frame])), t.text, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("Frame %d · %s", c.frame, mocap_time(c.times[c.frame])), t.text, SIZE_SMALL, .Regular, .None)
 	}
 	if row() {
 		if button("mocap-set-in", "Set in") {
@@ -329,8 +329,8 @@ mocap_timeline :: proc(c: ^Mocap_Clip) {
 			at := side + seconds * pps
 			bar(at, top - px(7), 1, px(7), t.text_muted, 51)
 			text := fmt.tprintf("%.*f s", step < 0.1 ? 3 : step < 1 ? 2 : 1, seconds)
-			if at + text_width(text, .Mono, pxu(SIZE_SMALL)) < box.width - px(4) {
-				tag(at, px(2), text, t.text_muted, 52, .Mono)
+			if at + text_width(text, .Regular, pxu(SIZE_SMALL)) < box.width - px(4) {
+				tag(at, px(2), text, t.text_muted, 52, .Regular)
 			}
 		}
 		bar(side, top, width, height, t.raised, 51)

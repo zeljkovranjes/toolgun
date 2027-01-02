@@ -113,13 +113,12 @@ anim_strip_panel :: proc() {
 			}
 			_ = segmented("anim-speed", {"1x", "1/4x"}, &s.slow)
 			loops := !s.once
-			if checkbox("anim-loop", &loops) {
+			if check("anim-loop", "Loop", &loops) {
 				s.once = !loops
 			}
-			label("Loop", t.text, SIZE_SMALL, wrap = .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if take != nil && take.clip.fps > 0 {
-				label(fmt.tprintf("%.2f s", s.time), t.text_muted, SIZE_SMALL, .Mono, .None)
+				label(fmt.tprintf("%.2f s", s.time), t.text_muted, SIZE_SMALL, .Regular, .None)
 				if hovered(clay.ID("anim-strip")) && !ui.down {
 					work_status(fmt.tprintf("Frame %.1f of %d · arrow keys go one frame", s.time * take.clip.fps, max(take.clip.frames - 1, 0)))
 				}

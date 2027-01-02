@@ -761,9 +761,9 @@ arm_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Arm_Sources, many = true)
-	case key_pressed(sdl.K_F, CTRL):
+	case act(.Search):
 		focus_on(clay.ID("arm-filter"))
 		s.filter.anchor, s.filter.cursor = 0, len(s.filter.text)
 	case key_pressed(sdl.K_ESCAPE):
@@ -772,7 +772,7 @@ arm_frame :: proc() {
 		} else {
 			arm_convert_cancel()
 		}
-	case key_pressed(sdl.K_RETURN, CTRL) || key_pressed(sdl.K_KP_ENTER, CTRL):
+	case act(.Main):
 		if arm_blocked() == "" && s.converting == nil {
 			arm_convert_start()
 		}
@@ -802,10 +802,10 @@ arm_header :: proc() -> (api: bool) {
 	blocked := busy ? "" : arm_blocked()
 	command, request_needed := arm_command()
 	work_command(command)
-	if key_pressed(sdl.K_C, CTRL + SHIFT) {
+	if act(.Copy_Command) {
 		copy_text(command)
 	}
-	work_status(busy ? "Converting…" : blocked, arm_summary())
+	work_status(busy ? "Converting…" : blocked)
 	if workbar(s.output_mode == .Existing ? s.existing : arm_project()) {
 		if button("arm-add", "Add files…") {
 			dialog_open_file(.Arm_Sources, many = true)
@@ -962,7 +962,7 @@ arm_side :: proc(api: bool) {
 					request, _ := arm_request()
 					copy_text(presenters.arm_request_json(request, context.temp_allocator))
 				}
-				label("request.json", t.text_muted, SIZE_SMALL, .Mono, .None)
+				label("request.json", t.text_muted, SIZE_SMALL, .Regular, .None)
 			}
 			muted("The command needs this file for unsaved mappings.", SIZE_SMALL)
 		}
@@ -1066,7 +1066,7 @@ arm_sources :: proc() -> (remove: int) {
 			border = {color = t.divider, width = {bottom = 1}},
 		}) {
 			all := on == last - first
-			if checkbox("arm-file-check", &all, index = u32(file)) {
+			if check("arm-file-check", "", &all, index = u32(file)) {
 				arm_tick(s.visible[first:last], all)
 			}
 			id := clay.ID("arm-file-name", u32(file))
@@ -1076,7 +1076,7 @@ arm_sources :: proc() -> (remove: int) {
 			if hovered(id) {
 				tooltip(source.path)
 			}
-			label(fmt.tprintf("%d/%d", on, last - first), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(fmt.tprintf("%d/%d", on, last - first), t.text_muted, SIZE_SMALL, .Regular, .None)
 			if workspace_width() >= 920 {
 				label(usecases.arm_graph_text(source.graph), t.text_muted, SIZE_SMALL, wrap = .None)
 			}
@@ -1161,7 +1161,7 @@ arm_row :: proc(item: ^Arm_Row, r, visible: int) -> (remove: bool) {
 		layout = {sizing = {grow(), fixed(24)}, padding = {left = pxu(32), right = pxu(SPACE_3)}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 		backgroundColor = selected ? t.selection : (hovered(id) ? t.hover : clay.Color{}),
 	}) {
-		if checkbox("arm-row-on", &item.on, index = u32(r)) {
+		if check("arm-row-on", "", &item.on, index = u32(r)) {
 			s.selected = visible
 		}
 		cell := clay.ID("arm-clip", u32(r))
@@ -1176,17 +1176,17 @@ arm_row :: proc(item: ^Arm_Row, r, visible: int) -> (remove: bool) {
 		if clay.UI(cell)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}}) {
 			// Shortened, not clipped: Clay clips 100 elements at most, and a
 			// file can have more clips.
-			room := px(workspace_width() - arm_side_width() - 32 - 16 - SPACE_3 - 4 * SPACE_2) - text_width(length, .Mono, pxu(SIZE_SMALL))
+			room := px(workspace_width() - arm_side_width() - 32 - 16 - SPACE_3 - 4 * SPACE_2) - text_width(length, .Regular, pxu(SIZE_SMALL))
 			for word in ([?]string{"Preview", "Remove"}) {
 				room -= text_width(word, .Regular, pxu(SIZE_SMALL))
 			}
-			shown := elide(clip.name, .Mono, pxu(SIZE_SMALL), room)
-			label(shown, item.on ? t.text : t.text_muted, SIZE_SMALL, .Mono, .None)
+			shown := elide(clip.name, .Regular, pxu(SIZE_SMALL), room)
+			label(shown, item.on ? t.text : t.text_muted, SIZE_SMALL, .Regular, .None)
 			if shown != clip.name && hovered(cell) {
 				tooltip(clip.name)
 			}
 		}
-		label(length, t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(length, t.text_muted, SIZE_SMALL, .Regular, .None)
 		if link("arm-row-preview", "Preview", u32(r), size = SIZE_SMALL) {
 			arm_preview_open(r)
 		}
@@ -1286,7 +1286,7 @@ arm_target_panel :: proc() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 					muted(usecases.arm_graph_text(target.graph), SIZE_SMALL)
 				}
-				label(fmt.tprintf("%d bones", len(target.rig.bones)), t.text, SIZE_SMALL, .Mono, .None)
+				label(fmt.tprintf("%d bones", len(target.rig.bones)), t.text, SIZE_SMALL, .Regular, .None)
 			}
 			if row() {
 				arm_mapping_chip(arm_target_mapping())
@@ -1393,7 +1393,7 @@ arm_options_panel :: proc() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 					label(info.name, enabled ? t.text : t.disabled)
 				}
-				_ = toggle("arm-option", presenters.arm_option(&s.options, o), enabled, u32(o))
+				_ = check("arm-option", "", presenters.arm_option(&s.options, o), enabled, u32(o))
 				if hovered(id) {
 					tooltip(enabled ? info.help : "Enable wrist travel first.", .Regular)
 				}
@@ -1499,7 +1499,7 @@ arm_conversion :: proc() {
 			if column(SPACE_1) {
 				heading("Weapon prefabs")
 				for w in report.weapons {
-					label(w.prefab, t.text, SIZE_SMALL, .Mono)
+					label(w.prefab, t.text, SIZE_SMALL, .Regular)
 					label(w.detail, t.text_muted, SIZE_SMALL)
 					for warning in w.warnings {
 						if row(SPACE_2) {
@@ -1543,7 +1543,7 @@ arm_report_list :: proc(heading_text: string, lines: []string, mono_lines: bool)
 	if column(SPACE_1) {
 		heading(heading_text)
 		for line in lines {
-			label(line, t.text, SIZE_SMALL, mono_lines ? .Mono : .Regular)
+			label(line, t.text, SIZE_SMALL, mono_lines ? .Regular : .Regular)
 		}
 	}
 }

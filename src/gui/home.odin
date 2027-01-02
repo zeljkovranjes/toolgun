@@ -35,7 +35,7 @@ home_screen :: proc() {
 				floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightTop}, offset = {-px(SPACE_4), px(SPACE_3)}},
 			}) {
 				if engine, ok := app.engine.?; ok {
-					label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono, .None)
+					label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Regular, .None)
 					home_update_status()
 					// Open while the pointer is on the line or on the popup itself.
 					if hovered(version_id) || hovered(popup_id) {

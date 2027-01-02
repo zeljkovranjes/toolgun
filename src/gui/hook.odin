@@ -84,7 +84,7 @@ hook_section :: proc() {
 			}
 			heading(status.enabled ? "On" : "Off")
 			enabled := status.enabled
-			if toggle(enabled ? "hook-off" : "hook-on", &enabled, !busy) {
+			if check(enabled ? "hook-off" : "hook-on", "", &enabled, !busy) {
 				hook_turn(enabled, true)
 			}
 		}
@@ -117,7 +117,7 @@ hook_section :: proc() {
 				lines := strings.split_lines(strings.trim_space(status.log), context.temp_allocator)
 				if column(SPACE_1) {
 					for line in lines[max(0, len(lines) - 6):] {
-						label(break_long_words(line, .Mono, pxu(SIZE_SMALL), px(main_content_width())), t.text_muted, SIZE_SMALL, .Mono)
+						label(break_long_words(line, .Regular, pxu(SIZE_SMALL), px(main_content_width())), t.text_muted, SIZE_SMALL, .Regular)
 					}
 				}
 			}

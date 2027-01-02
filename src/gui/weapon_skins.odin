@@ -90,7 +90,7 @@ weapon_page_skins :: proc() {
 				}
 				if len(setup.skins) > 0 {
 					on := first == i
-					if toggle("weapon-skin-first", &on, index = u32(i)) && on {
+					if check("weapon-skin-first", "", &on, index = u32(i)) && on {
 						for &skin, k in setup.skins {
 							skin.first = k + 1 == i
 						}

@@ -515,7 +515,7 @@ rigger_point_editor :: proc(hands: bool) {
 		}
 		position := s.view.drag_role == p.role ? s.view.drag_at : p.position
 		if s.working != nil || s.saving != nil {
-			label(fmt.tprintf("%.2f   %.2f   %.2f", position.x, position.y, position.z), ui.theme.text_muted, SIZE_SMALL, .Mono)
+			label(fmt.tprintf("%.2f   %.2f   %.2f", position.x, position.y, position.z), ui.theme.text_muted, SIZE_SMALL, .Regular)
 		} else if rigger_xyz("rigger-position", &position, 0.1, 100_000) {
 			rigger_move_point(p.role, position)
 		}
@@ -597,7 +597,7 @@ rigger_bone_editor :: proc() {
 		words := presenters.rig_role_label(bone.role)
 		heading(break_long_words(words, .Semibold, pxu(SIZE_BODY), px(rigger_field_width())))
 		if bone.name != words {
-			label(break_long_words(bone.name, .Mono, pxu(SIZE_SMALL), px(rigger_field_width())), ui.theme.text_muted, SIZE_SMALL, .Mono)
+			label(break_long_words(bone.name, .Regular, pxu(SIZE_SMALL), px(rigger_field_width())), ui.theme.text_muted, SIZE_SMALL, .Regular)
 		}
 	}
 	if !domain.rig_geometry_can_pose(rig, index) {

@@ -790,7 +790,7 @@ editor_header :: proc(source: ^usecases.Retarget_Source) {
 	}) {
 		heading("Edit clip")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-			label(source.clips[e.clip].name, t.text, SIZE_SMALL, .Mono, .None)
+			label(source.clips[e.clip].name, t.text, SIZE_SMALL, .Regular, .None)
 		}
 		has_target := rig_source(&s.rigs[.Target]) != nil
 		if !has_target {
@@ -949,8 +949,7 @@ editor_transport :: proc() {
 		if button("clip-editor-last", "Last") {
 			editor_seek(last)
 		}
-		_ = checkbox("clip-editor-loop", &e.loop)
-		label(e.selected ? "Loop range" : "Loop", t.text, SIZE_SMALL, wrap = .None)
+		_ = check("clip-editor-loop", e.selected ? "Loop range" : "Loop", &e.loop)
 		speed := app.retarget.extras.speed
 		if segmented("clip-editor-speed", PLAY_SPEED_NAMES[:], &speed) {
 			app.retarget.extras.speed = speed
@@ -963,7 +962,7 @@ editor_transport :: proc() {
 		if !e.kept[e.frame] {
 			readout = fmt_tprint(readout, " · cut")
 		}
-		label(readout, t.text, SIZE_SMALL, .Mono, .None)
+		label(readout, t.text, SIZE_SMALL, .Regular, .None)
 	}
 }
 
@@ -1017,7 +1016,7 @@ editor_numbers :: proc() {
 		label("to", t.text_muted, SIZE_SMALL, wrap = .None)
 		editor_number(.To, "")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		label(fmt.tprintf("Zoom %.1f×", e.zoom), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("Zoom %.1f×", e.zoom), t.text_muted, SIZE_SMALL, .Regular, .None)
 		if button("clip-editor-zoom-out", "Zoom out", enabled = e.zoom > 1) {
 			editor_zoom(1 / 1.5, f32(e.frame) + 0.5)
 		}
@@ -1145,16 +1144,16 @@ editor_keys :: proc(command: string) {
 			editor_close()
 			return
 		}
-	case key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_RETURN, CTRL):
+	case key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || act(.Main):
 		editor_apply()
 		return
-	case key_pressed(sdl.K_Z, CTRL):
+	case act(.Undo):
 		editor_step(&e.undo, &e.redo)
-	case key_pressed(sdl.K_Y, CTRL) || key_pressed(sdl.K_Z, CTRL + SHIFT):
+	case act(.Redo):
 		editor_step(&e.redo, &e.undo)
 	case key_pressed(sdl.K_R, CTRL):
 		_ = editor_change(.All, 0)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(command)
 	}
 	if ui.text_field {
@@ -1382,7 +1381,7 @@ editor_timeline_draw :: proc(width: f32) {
 	// that would run under the playhead's frame or off the end is left out.
 	head := x_at(g, f32(e.frame) + 0.5)
 	head_text := fmt.tprint(e.frame)
-	head_w := text_width(head_text, .Mono, small) + 2 * px(SPACE_1)
+	head_w := text_width(head_text, .Regular, small) + 2 * px(SPACE_1)
 	step := nice_step(px(120) / g.ppf)
 	for f := int(e.scroll) / step * step; f <= e.frames; f += step {
 		x := x_at(g, f32(f))
@@ -1392,9 +1391,9 @@ editor_timeline_draw :: proc(width: f32) {
 		bar(x, ruler - px(SPACE_2), 1, px(SPACE_2), t.border_strong, 51)
 		text := e.fps > 0 ? fmt.tprintf("%d · %.1f s", f, f32(f) / e.fps) : fmt.tprint(f)
 		a := x + px(SPACE_1)
-		b := a + text_width(text, .Mono, small)
+		b := a + text_width(text, .Regular, small)
 		if b < width - px(SPACE_1) && (b < head - head_w / 2 - px(SPACE_1) || a > head + head_w / 2 + px(SPACE_1)) {
-			tag(a, px(2), text, t.text_muted, 52, .Mono)
+			tag(a, px(2), text, t.text_muted, 52, .Regular)
 		}
 	}
 
@@ -1463,7 +1462,7 @@ editor_timeline_draw :: proc(width: f32) {
 	// The playhead and its frame.
 	if visible(head, head, width) {
 		bar(head - line / 2, 0, line, bottom, t.accent_text, 58)
-		tag(head - head_w / 2, 0, head_text, t.text, 59, .Mono, t.raised, t.accent_text)
+		tag(head - head_w / 2, 0, head_text, t.text, 59, .Regular, t.raised, t.accent_text)
 	}
 }
 
