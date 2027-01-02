@@ -105,16 +105,58 @@ anim_events_hear_a_foot_that_lands :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, kinds, bit_set[domain.Anim_Event_Kind]{.Step, .Land})
 
-	still := made_take(body, 30, proc(f: int) -> (height, degrees: f32) {return 0, 0})
+	// Up between its stands.
+	lifted := made_take(body, 30, proc(f: int) -> (height, degrees: f32) {return f > 9 && f < 20 ? .3 : 0, 0})
 	stands[0] = []domain.Contact_Interval{{0, 9}, {20, 29}}
-	still.stands = stands
-	testing.expect_value(t, len(domain.anim_events(body, still, context.temp_allocator)), 1)
-	still.loops = true
-	looped := domain.anim_events(body, still, context.temp_allocator)
-	testing.expect_value(t, len(looped), 1)
+	lifted.stands = stands
+	testing.expect_value(t, steps_of(body, lifted), 20)
+	lifted.loops = true
+	testing.expect_value(t, steps_of(body, lifted), 20)
+	// A loop whose foot comes down as it begins again.
+	again := made_take(body, 30, proc(f: int) -> (height, degrees: f32) {return f > 9 && f < 29 ? .3 : 0, 0})
 	stands[0] = []domain.Contact_Interval{{0, 9}}
-	first := domain.anim_events(body, still, context.temp_allocator)
-	testing.expect(t, len(first) == 1 && first[0].frame == 0, "a loop whose foot comes down as it begins again")
+	again.stands, again.loops = stands, true
+	testing.expect_value(t, steps_of(body, again), 0)
+	// Still on the spot, whatever stands are seen in it.
+	still := made_take(body, 30, proc(f: int) -> (height, degrees: f32) {return 0, 0})
+	stands[0] = []domain.Contact_Interval{{5, 9}, {20, 29}}
+	still.stands = stands
+	testing.expect_value(t, steps_of(body, still), -1)
+}
+
+// The frame of a clip's only step; -1 for none and -2 for more.
+@(private = "file")
+steps_of :: proc(body: domain.Anim_Body, take: domain.Anim_Take) -> (frame: int) {
+	frame = -1
+	for e in domain.anim_events(body, take, context.temp_allocator) {
+		if e.kind == .Step {
+			frame = frame == -1 ? e.frame : -2
+		}
+	}
+	return
+}
+
+// A foot of a run is heard each time its sole comes down to the ground, though
+// it never stands; not where it only goes by above it.
+@(test)
+anim_events_hear_a_foot_that_never_stands :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	body := made_body(0)
+	feet := make([]domain.Anim_Foot, 1, context.temp_allocator)
+	feet[0] = {slot = "left", chain = []int{1, 1}, bone = 1, soles = []int{0}}
+	body.feet = feet
+	take := made_take(body, 40, proc(f: int) -> (height, degrees: f32) {
+		down, by, again := f32(abs(f - 10)) * .05, .1 + f32(abs(f - 20)) * .05, f32(abs(f - 30)) * .05
+		return min(down, by, again, .3), 0
+	})
+	take.stands = make([][]domain.Contact_Interval, 1, context.temp_allocator)
+	steps := make([dynamic]int, context.temp_allocator)
+	for e in domain.anim_events(body, take, context.temp_allocator) {
+		if e.kind == .Step {
+			append(&steps, e.frame)
+		}
+	}
+	testing.expectf(t, len(steps) == 2 && steps[0] == 10 && steps[1] == 30, "it steps at %v", steps)
 }
 
 @(private = "file")
