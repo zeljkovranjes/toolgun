@@ -74,12 +74,12 @@ MODEL_LISTS := [Model_List_Id]Model_List_Info {
 		kinds = {.Prop, .Weapon, .Clothing, .Character, .Other_Rig}, shows = {.Lods, .Collision}, missing = {.Lods, .Collision}, triangles = true,
 	},
 	.Ragdoll = {
-		window = .Ragdoll, title = "Models with bones", drop = "Or drop a skinned VMDL, FBX, glTF, GLB, VRM or DMX here.", open = "Open model…", dialog = .Ragdoll_Model,
+		window = .Ragdoll, title = "Models with bones", drop = "Or drop a VMDL, FBX, glTF, GLB, VRM or DMX with bones here.", open = "Open model…", dialog = .Ragdoll_Model,
 		kinds = {.Character, .Other_Rig}, first = {.Character}, shows = {.Ragdoll, .Hitboxes}, missing = {.Ragdoll, .Hitboxes}, bones = true,
 		of = ragdoll_list_jobs, changes = ragdoll_list_changes,
 	},
 	.Sway = {
-		window = .Sway, title = "Models with bones", drop = "Or drop a skinned VMDL, FBX, glTF, GLB, VRM or DMX here.", open = "Open model…", dialog = .Sway_Model,
+		window = .Sway, title = "Models with bones", drop = "Or drop a VMDL, FBX, glTF, GLB, VRM or DMX with bones here.", open = "Open model…", dialog = .Sway_Model,
 		kinds = {.Character, .Clothing, .Other_Rig}, shows = {.Sway, .Jiggle}, bones = true,
 		of = sway_list_jobs, changes = sway_list_changes,
 	},
