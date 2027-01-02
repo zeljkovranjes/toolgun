@@ -399,7 +399,12 @@ walk_text :: proc(session: Anim_Session, maker: Walk_Maker, result: Walk_Result)
 	jsondoc.set(&doc, "Ahead", vector(engine_way(frame, w.axes.x)))
 	jsondoc.set(&doc, "Center", vector(w.center * scale))
 	jsondoc.set(&doc, "Bank", number((len(w.legs) > 2 ? .35 : .7) * maker.settings.lean))
-	jsondoc.set(&doc, "Neck", vector(w.neck * scale))
+	neck: jsondoc.Array
+	for p in w.neck {
+		append(&neck, vector(p * scale))
+	}
+	jsondoc.set(&doc, "Neck", neck)
+	jsondoc.set(&doc, "Back", w.back)
 	jsondoc.set(&doc, "Hangs", w.hangs)
 	jsondoc.set(&doc, "Hips", name(bones, w.hips))
 

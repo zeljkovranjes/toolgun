@@ -133,10 +133,12 @@ Walk_Body :: struct {
 	tails:   [][]int,
 	// What the neck keeps as high as it is when the body goes lower, from
 	// where the neck begins: the head of a level neck, or the lowest skin of
-	// one that hangs to the ground, which the head then turns with too. {} for
-	// none.
-	neck:    [3]f32,
+	// one that hangs to the ground, which the head then turns with too. None
+	// for an upright one.
+	neck:    [][3]f32,
 	hangs:   bool,
+	// It is turned up to the back, not to the front.
+	back:    bool,
 	// How far the belly is from the ground.
 	clear:   f32,
 }
@@ -258,12 +260,12 @@ walk_body :: proc(body: Anim_Body, allocator := context.allocator) -> (w: Walk_B
 			return walk_place(w, w.world[bone].translation).z
 		}
 		// On its toes, as an elephant or a cat, the heel is a joint of the leg.
-		for k := len(leg.chain); k < len(whole) && height(w, leg.chain[k - 1]) > .25 * long(w, leg.chain); k += 1 {
+		for k := len(leg.chain); k < len(whole) && height(w, leg.chain[k - 1]) > .4 * long(w, leg.chain); k += 1 {
 			leg.chain = whole[:k + 1]
 		}
-		if len(body.feet) <= 4 && len(leg.chain) > 4 {
+		if len(body.feet) <= 4 && len(whole) > 4 && len(leg.chain) > 3 {
 			// A shoulder blade lies in the body and is no part that steps.
-			leg.chain = leg.chain[len(leg.chain) - 4:]
+			leg.chain = leg.chain[len(whole) - 4:]
 		}
 		leg.length = long(w, leg.chain)
 		held := walk_place(w, w.world[leg.chain[len(leg.chain) - 1]].translation)
@@ -416,13 +418,13 @@ walk_low :: proc(w: ^Walk_Body, take: Anim_Take) {
 		}
 	}
 	w.clear = max(f32)
-	low := [3]f32{0, 0, max(f32)}
+	low := max(f32)
+	hanging := make([dynamic][3]f32, context.temp_allocator)
 	next: for p, i in body.outline {
 		at := walk_place(w^, take.skin[i])
 		if first >= 0 && anim_below(body.skeleton, p.bone, first) {
-			if at.z < low.z {
-				low = at
-			}
+			append(&hanging, at)
+			low = min(low, at.z)
 			continue
 		}
 		for leg in w.legs {
@@ -443,23 +445,60 @@ walk_low :: proc(w: ^Walk_Body, take: Anim_Take) {
 		return
 	}
 	joint := walk_place(w^, w.world[first].translation)
-	if low.z < .12 * w.body.profile.height {
-		w.neck, w.hangs = low - joint, true
-	} else if head := walk_place(w^, w.world[last].translation) - joint; head.x > .15 * body.size {
-		w.neck = head
+	if low < .12 * w.body.profile.height {
+		// The way that lifts it with the smaller turn.
+		w.hangs = true
+		front, back := make([][3]f32, len(hanging), context.temp_allocator), make([][3]f32, len(hanging), context.temp_allocator)
+		for p, i in hanging {
+			front[i] = p - joint
+			back[i] = {-front[i].x, 0, front[i].z}
+		}
+		lift := .1 * w.height
+		w.back = walk_raise(back, true, lift) < walk_raise(front, true, lift)
+		points := w.back ? back : front
+		// Those that are the lowest at some turn.
+		kept := make([dynamic][3]f32)
+		for k in 0 ..= 18 {
+			turn := .05 * f32(k)
+			best := points[0]
+			for p in points {
+				if p.x * math.sin(turn) + p.z * math.cos(turn) < best.x * math.sin(turn) + best.z * math.cos(turn) {
+					best = p
+				}
+			}
+			if !slice.contains(kept[:], best) {
+				append(&kept, best)
+			}
+		}
+		w.neck = kept[:]
+	} else if head := walk_place(w^, w.world[last].translation) - joint; head.x > .15 * body.size && head.x > .7 * abs(head.z) {
+		w.neck = slice.clone([][3]f32{head})
 	}
 }
 
-// How far a neck has to turn up for what it carries to be so much higher.
-walk_raise :: proc(neck: [3]f32, by: f32) -> f32 {
-	if by <= 0 {
+// How far a neck has to turn up for what it carries to be so much higher. A
+// level one turns down as well; one that hangs has no need to.
+walk_raise :: proc(neck: [][3]f32, hangs: bool, by: f32) -> f32 {
+	if hangs && by <= 0 {
 		return 0
 	}
-	// It is highest when it points straight up.
-	lo, hi := f32(0), neck.z > 0 ? min(.9, math.atan2(neck.x, neck.z)) : .9
-	for _ in 0 ..< 16 {
+	higher :: proc(neck: [][3]f32, turn: f32) -> f32 {
+		was, is := max(f32), max(f32)
+		for p in neck {
+			was = min(was, p.z)
+			is = min(is, p.x * math.sin(turn) + p.z * math.cos(turn))
+		}
+		return is - was
+	}
+	STEP :: f32(.1)
+	lo := hangs ? f32(0) : -.9
+	for lo < .9 && higher(neck, lo + STEP) < by {
+		lo += STEP
+	}
+	hi := lo + STEP
+	for _ in 0 ..< 12 {
 		a := (lo + hi) * .5
-		if neck.x * math.sin(a) + neck.z * math.cos(a) - neck.z < by {
+		if higher(neck, a) < by {
 			lo = a
 		} else {
 			hi = a
@@ -632,7 +671,7 @@ walk_loads :: proc(w: ^Walk_Body) {
 	sum: f32
 	for &leg in w.legs {
 		d := leg.home.xy - mean
-		leg.load = max(1 / count + a * d.x + b * d.y, .4 / count)
+		leg.load = max(1 / count + a * d.x + b * d.y, .1 / count)
 		sum += leg.load
 	}
 	for &leg in w.legs {
@@ -1113,7 +1152,7 @@ walk_pose :: proc(w: Walk_Body, p: Walk_Pace, phase: f32, local, world: []Transf
 	for t in w.trunk {
 		turn := linalg.lerp(hips, chest, t.along) * (1 - t.steady)
 		turns[t.bone] = {.Whole, walk_rotation(w, turn)}
-		if neck < 0 && t.steady > 0 && w.neck != {} {
+		if neck < 0 && t.steady > 0 && len(w.neck) > 0 {
 			neck = t.bone
 		}
 	}
@@ -1145,9 +1184,10 @@ walk_pose :: proc(w: Walk_Body, p: Walk_Pace, phase: f32, local, world: []Transf
 			local[i].translation = model.transform_point(model.transform_inverse(above), world[i].translation)
 		}
 		if i == neck {
-			// As much lower as the body is, the neck is raised.
+			// As much lower or higher as the body is, the neck is turned back.
 			low := linalg.dot(w.world[i].translation - world[i].translation, w.axes.z)
-			raise := walk_rotation(w, {0, -walk_raise(w.neck, low), 0})
+			turn := walk_raise(w.neck, w.hangs, low)
+			raise := walk_rotation(w, {0, w.back ? turn : -turn, 0})
 			for t in w.trunk {
 				if t.steady > 0 && (t.steady < 1 || w.hangs) {
 					turns[t.bone].by = raise * turns[t.bone].by

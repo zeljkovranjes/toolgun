@@ -26,10 +26,12 @@ public sealed class ToolgunWalkSet : GameResource
 	/// <summary>How much it leans into a curve.</summary>
 	[Property] public float Bank { get; set; }
 
-	/// <summary>What the neck keeps at its height when the body goes lower, from where the neck begins: zero for none.</summary>
-	[Property] public Vector3 Neck { get; set; }
+	/// <summary>What the neck keeps at its height when the body goes lower, from where the neck begins.</summary>
+	[Property] public List<Vector3> Neck { get; set; } = new();
 	/// <summary>It hangs to the ground, and the head turns with it.</summary>
 	[Property] public bool Hangs { get; set; }
+	/// <summary>It is turned up to the back, not to the front.</summary>
+	[Property] public bool Back { get; set; }
 
 	[Property] public string Hips { get; set; }
 	[Property] public List<ToolgunWalkTrunk> Trunk { get; set; } = new();
@@ -201,6 +203,18 @@ public sealed class ToolgunWalk : Component
 		public Rotation GoalTurn;
 	}
 
+	// What repeats with the steps: how the trunk turns and goes, and the leg of each side, which the arm of the other goes with.
+	private struct Sway
+	{
+		public Vector3 Hips, Chest, Move;
+		public float Left, Right;
+
+		public readonly Sway More( in Sway other, float times ) => new() { Hips = Hips + other.Hips * times, Chest = Chest + other.Chest * times, Move = Move + other.Move * times, Left = Left + other.Left * times, Right = Right + other.Right * times };
+		public readonly Sway Less( in Sway other ) => More( other, -1 );
+	}
+
+	private Sway _sway, _left;
+
 	private enum Part : byte { None, Trunk, Upper, Lower, Tail }
 
 	private ToolgunWalkSet _made;
@@ -228,12 +242,12 @@ public sealed class ToolgunWalk : Component
 	private float _between;
 	private string _gait;
 
-	private bool _known;
+	private bool _known, _went, _jumped;
 	private Transform _rootWas;
 	private GameObject _on;
 	private Transform _onWas;
 	private Vector3 _goes;
-	private float _spin, _phase, _going, _along_, _level, _levelWas, _drop, _slopeAhead, _slopeLeft, _air;
+	private float _spin, _phase, _wag, _hurry, _going, _along_, _level, _levelWas, _drop, _slopeAhead, _slopeLeft, _air;
 
 	protected override void OnEnabled()
 	{
@@ -426,6 +440,7 @@ public sealed class ToolgunWalk : Component
 			if ( same > most ) (best, most) = (k / 32f, same);
 		}
 		_phase = best;
+		_jumped = true;
 	}
 
 	/// <summary>Works out this frame. Called after the animation has posed the bones.</summary>
@@ -486,11 +501,62 @@ public sealed class ToolgunWalk : Component
 		_along_ += ((flat > 0.01f ? _goes.Dot( frame.Rotation * Vector3.Forward ) / MathF.Max( flat, least ) : 0) - _along_) * Toward( dt, 0.1f );
 		var top = Walk.Paces[^1].Speed * pace;
 		var cycle = Mix( _slow.Cycle, _fast.Cycle ) * pace * Stride * (speed > top ? top / speed : 1);
-		if ( goesOn ) _phase = Turn( _phase + dt / cycle );
+		var hurry = 0f;
+		if ( goesOn )
+		{
+			// Starting off, the first foot goes at once.
+			if ( !_went && _going < 0.3f ) Start( frame, up );
+			hurry = Hurry( frame, up, cycle );
+		}
+		_hurry += (hurry - _hurry) * Toward( dt, 0.06f );
+		var passes = dt / cycle * (1 + _hurry);
+		if ( goesOn ) _phase = Turn( _phase + passes );
+		_wag = Turn( _wag + passes );
+		_went = goesOn;
 
 		Feet( frame, up, height, size, cycle, goesOn, feels, dt );
 		Ground( frame, root, up, height, feels, dt );
 		Pose( model, root, frame, up, height, size, cycle, feels, dt );
+	}
+
+	// The foot farthest behind, the way the body goes, is the first to step.
+	private void Start( Transform frame, Vector3 up )
+	{
+		var (first, most) = (0, float.MinValue);
+		for ( var i = 0; i < _feet.Length; i++ )
+		{
+			_feet[i].Stepped = false;
+			// Those at the back have the least room behind them.
+			var behind = Behind( frame, up, i, out var goes ) - 0.01f * (_limbs[i].Leg.Home * frame.UniformScale).Dot( frame.Rotation.Inverse * goes.Normal );
+			if ( _feet[i].Stage == Stage.Stands && behind > most ) (first, most) = (i, behind);
+		}
+		_phase = Turn( _slow.Offsets[first] + Mix( _slow.Duty, _fast.Duty ) );
+		_jumped = true;
+	}
+
+	// How far a foot that stands is behind its place, and how that place goes over the ground.
+	private float Behind( Transform frame, Vector3 up, int i, out Vector3 goes )
+	{
+		var home = frame.PointToWorld( _limbs[i].Leg.Home );
+		goes = _goes + up.Cross( home - frame.Position ) * (_spin * (MathF.PI / 180));
+		return (home - _feet[i].At).Dot( goes.Normal );
+	}
+
+	// Steps come quicker while a foot is farther behind than it should be by now, as after a start: none was ahead then.
+	private float Hurry( Transform frame, Vector3 up, float cycle )
+	{
+		var duty = Mix( _slow.Duty, _fast.Duty );
+		var most = 0f;
+		for ( var i = 0; i < _feet.Length; i++ )
+		{
+			if ( _feet[i].Stage != Stage.Stands ) continue;
+			var behind = Behind( frame, up, i, out var goes );
+			var half = goes.Length * cycle * duty * 0.5f;
+			if ( half < 0.02f * Walk.Height * frame.UniformScale ) continue;
+			var at = MathF.Min( Turn( _phase - _slow.Offsets[i] ) / duty, 1 );
+			most = MathF.Max( most, behind / half - (2 * at - 1) );
+		}
+		return 0.9f * Math.Clamp( most - 0.15f, 0, 1 );
 	}
 
 	// How something has moved since the last frame, as what it does to a place on it.
@@ -514,6 +580,7 @@ public sealed class ToolgunWalk : Component
 	private void Begin( Transform frame, Transform root, Vector3 up )
 	{
 		_known = true;
+		(_sway, _left, _hurry) = (default, default, 0);
 		(_goes, _spin, _going, _along_, _drop, _slopeAhead, _slopeLeft, _air) = (Vector3.Zero, 0, 0, 0, 0, 0, 0, 0);
 		_level = root.Position.Dot( up );
 		_on = null;
@@ -592,6 +659,16 @@ public sealed class ToolgunWalk : Component
 			}
 		var fewest = goesOn ? Fewest : _feet.Length - Math.Max( 1, _feet.Length / 3 );
 
+		// One that missed its turn, for another was not down yet, goes as soon as it can, before all others.
+		var (late, last) = (-1, 1.1f);
+		if ( goesOn )
+			for ( var i = 0; i < _feet.Length; i++ )
+			{
+				if ( _feet[i].Stage != Stage.Stands ) continue;
+				var behind = (Behind( frame, up, i, out var goes ) - 0.03f * height) / MathF.Max( goes.Length * cycle * duty * 0.5f, 0.01f * height );
+				if ( behind > last ) (late, last) = (i, behind);
+			}
+
 		for ( var i = 0; i < _feet.Length; i++ )
 		{
 			ref var foot = ref _feet[i];
@@ -604,16 +681,13 @@ public sealed class ToolgunWalk : Component
 				case Stage.Stands:
 				{
 					if ( at < duty ) foot.Stepped = false;
-					// Far behind where the leg could reach it goes out of turn.
-					var socket = _pose[limb.Chain[0]].Position;
-					var late = goesOn && dt > 0 && _going > 0.5f && socket.Distance( foot.At ) > (limb.Total + limb.Leg.Held.z) * size * 1.15f;
 					var turn = goesOn && at >= duty && at < duty + 0.6f * (1 - duty) && !foot.Stepped;
-					if ( !(turn || late || i == astray) || standing - 1 < fewest ) break;
+					if ( !(turn || i == late || i == astray) || standing - 1 < fewest || (late >= 0 && i != late && standing - 1 == fewest) ) break;
 					standing--;
 					foot.Stage = Stage.Steps;
 					foot.Stepped = true;
 					(foot.From, foot.FromFacing, foot.Since) = (foot.At, foot.Facing, 0);
-					foot.Takes = turn ? (1 - at) * cycle : 0.35f * MathF.Sqrt( height / 386 ) * 2.5f;
+					foot.Takes = turn ? (1 - at) * cycle : goesOn ? (1 - duty) * cycle : 0.9f * MathF.Sqrt( height / 386 );
 					foot.Peak = 0;
 					Aim( ref foot, frame, up, home, height, size, goesOn ? duty * cycle * 0.5f : 0, feels, true );
 					break;
@@ -621,7 +695,7 @@ public sealed class ToolgunWalk : Component
 
 				case Stage.Steps:
 				{
-					foot.Since += dt;
+					foot.Since += dt * (1 + _hurry);
 					var s = foot.Since / foot.Takes;
 					if ( s < 0.75f ) Aim( ref foot, frame, up, home, height, size, goesOn ? duty * cycle * 0.5f : 0, feels, false );
 					if ( s >= 1 )
@@ -684,7 +758,7 @@ public sealed class ToolgunWalk : Component
 	// Where a step ends: half a stand ahead of where the body will have the foot by then, on the ground there.
 	private void Aim( ref Foot foot, Transform frame, Vector3 up, Vector3 home, float height, float size, float ahead, bool feels, bool begins )
 	{
-		var seconds = MathF.Max( foot.Takes - foot.Since, 0 ) + ahead;
+		var seconds = MathF.Max( foot.Takes - foot.Since, 0 ) / (1 + _hurry) + ahead;
 		var place = Later( frame, up, home, seconds );
 		foot.LandFacing = Rotation.FromAxis( up, _spin * seconds ) * frame.Rotation;
 		foot.Land = place;
@@ -752,6 +826,13 @@ public sealed class ToolgunWalk : Component
 		_slopeLeft += (left * (180 / MathF.PI) - _slopeLeft) * Toward( dt, Settle * 1.3f );
 	}
 
+	private float Side( bool left )
+	{
+		for ( var l = 0; l < _limbs.Length; l++ )
+			if ( _limbs[l].Leg.Left == left ) return MathF.Cos( 2 * MathF.PI * (_phase - _slow.Offsets[l]) );
+		return 0;
+	}
+
 	private static Rotation Turned( Vector3 turn ) => Rotation.FromAxis( Vector3.Up, turn.z ) * Rotation.FromAxis( Vector3.Left, turn.y ) * Rotation.FromAxis( Vector3.Forward, turn.x );
 
 	private void Pose( SceneModel model, Transform root, Transform frame, Vector3 up, float height, float size, float cycle, bool feels, float dt )
@@ -795,11 +876,17 @@ public sealed class ToolgunWalk : Component
 		var bank = -MathF.Atan( _goes.Length * _spin * (MathF.PI / 180) / 386 ) * (180 / MathF.PI) * Walk.Bank * Lean * made;
 		var lean = Mix( _slow.Lean, _fast.Lean ) * Lean * amount * _along_;
 		var way = new Vector3( amount, amount, amount * _along_ );
-		var hips = Wave( _slow.HipTurn, _fast.HipTurn ) * way + new Vector3( bank, 0.4f * lean, 0 );
-		var chest = Wave( _slow.ChestTurn, _fast.ChestTurn ) * way + new Vector3( bank, lean, 0 );
-		var move = (Wave( _slow.Move, _fast.Move ) * new Vector3( 1, 1, Bob ) + _slow.Shift + (_fast.Shift - _slow.Shift) * _between - Vector3.Up * Mix( _slow.Crouch, _fast.Crouch )) * amount * size;
+		var now = new Sway { Hips = Wave( _slow.HipTurn, _fast.HipTurn ), Chest = Wave( _slow.ChestTurn, _fast.ChestTurn ), Move = Wave( _slow.Move, _fast.Move ), Left = Side( true ), Right = Side( false ) };
+		// Where the steps went on from another place, what was fades out.
+		if ( _jumped ) _left = _sway.Less( now );
+		_jumped = false;
+		_sway = now = now.More( _left, 1 );
+		_left = default( Sway ).More( _left, MathF.Exp( -dt / 0.12f ) );
+		var hips = now.Hips * way + new Vector3( bank, 0.4f * lean, 0 );
+		var chest = now.Chest * way + new Vector3( bank, lean, 0 );
+		var move = (now.Move * new Vector3( 1, 1, Bob ) + _slow.Shift + (_fast.Shift - _slow.Shift) * _between - Vector3.Up * Mix( _slow.Crouch, _fast.Crouch )) * amount * size;
 
-		var raise = -1f;
+		var (raised, raise) = (false, 0f);
 		foreach ( var i in _order )
 		{
 			_still[i] = (_parents[i] < 0 ? body : _still[_parents[i]]).ToWorld( _local[i] );
@@ -816,11 +903,11 @@ public sealed class ToolgunWalk : Component
 				{
 					var part = Walk.Trunk[_partOf[i]];
 					var turn = Turned( Vector3.Lerp( hips, chest, part.Along ) * (1 - part.Steady) );
-					if ( part.Steady > 0 && (part.Steady < 1 || Walk.Hangs) && Walk.Neck != Vector3.Zero )
+					if ( part.Steady > 0 && (part.Steady < 1 || Walk.Hangs) && Walk.Neck.Count > 0 )
 					{
-						// As much lower as the body is, the neck is raised.
-						if ( raise < 0 ) raise = Raise( Walk.Neck, (_still[i].Position - bone.Position).Dot( axes * Vector3.Up ) / size );
-						turn = Rotation.FromAxis( Vector3.Left, -raise ) * turn;
+						// As much lower or higher as the body is, the neck is turned back.
+						if ( !raised ) (raised, raise) = (true, Raise( (_still[i].Position - bone.Position).Dot( axes * Vector3.Up ) / size ));
+						turn = Rotation.FromAxis( Vector3.Left, Walk.Back ? raise : -raise ) * turn;
 					}
 					bone.Rotation = axes * turn * inner * _still[i].Rotation;
 					break;
@@ -828,10 +915,7 @@ public sealed class ToolgunWalk : Component
 				case Part.Upper:
 				case Part.Lower:
 				{
-					// With the leg of the other side.
-					var side = 0f;
-					for ( var l = 0; l < _limbs.Length; l++ )
-						if ( _limbs[l].Leg.Left == Walk.Arms[_partOf[i]].Left ) side = MathF.Cos( 2 * MathF.PI * (_phase - _slow.Offsets[l]) );
+					var side = Walk.Arms[_partOf[i]].Left ? now.Left : now.Right;
 					var back = Mix( _slow.Swing, _fast.Swing ) * side * _along_;
 					var elbow = Mix( _slow.Elbow, _fast.Elbow );
 					var turn = _part[i] == Part.Upper ? back + 0.25f * (elbow - 12.6f) : -elbow - 0.5f * MathF.Max( -back, 0 );
@@ -840,7 +924,7 @@ public sealed class ToolgunWalk : Component
 				}
 				case Part.Tail:
 				{
-					var late = 2 * MathF.PI * _phase - 0.7f * _tail[i].Late;
+					var late = 2 * MathF.PI * _wag - 0.7f * _tail[i].Late;
 					var wag = Mix( _slow.Tail, _fast.Tail ) * _tail[i].Share * amount;
 					bone.Rotation = axes * Turned( new Vector3( 0, 0.15f * wag * MathF.Sin( 2 * late ), wag * MathF.Sin( late ) ) ) * inner * bone.Rotation;
 					break;
@@ -881,18 +965,29 @@ public sealed class ToolgunWalk : Component
 			if ( worn.IsValid() && worn.SceneModel.IsValid() ) worn.SceneModel.MergeBones( model );
 	}
 
-	// How far a neck has to turn up for what it carries to be so much higher, degrees.
-	private static float Raise( Vector3 neck, float by )
+	// How far the neck has to turn up for what it carries to be so much higher, degrees.
+	private float Raise( float by )
 	{
-		if ( by <= 0 ) return 0;
-		var (lo, hi) = (0f, neck.z > 0 ? MathF.Min( 0.9f, MathF.Atan2( neck.x, neck.z ) ) : 0.9f);
-		for ( var tries = 0; tries < 12; tries++ )
+		if ( Walk.Hangs && by <= 0 ) return 0;
+		const float step = 0.1f;
+		var lo = Walk.Hangs ? 0 : -0.9f;
+		while ( lo < 0.9f && Higher( lo + step ) < by ) lo += step;
+		var hi = lo + step;
+		for ( var tries = 0; tries < 10; tries++ )
 		{
 			var a = (lo + hi) * 0.5f;
-			if ( neck.x * MathF.Sin( a ) + neck.z * MathF.Cos( a ) - neck.z < by ) lo = a;
+			if ( Higher( a ) < by ) lo = a;
 			else hi = a;
 		}
 		return hi * (180 / MathF.PI);
+	}
+
+	private float Higher( float turn )
+	{
+		var (was, now) = (float.MaxValue, float.MaxValue);
+		var (sin, cos) = MathF.SinCos( turn );
+		foreach ( var p in Walk.Neck ) (was, now) = (MathF.Min( was, p.z ), MathF.Min( now, p.x * sin + p.z * cos ));
+		return now - was;
 	}
 
 	// How far a hip has to come down for its leg to reach.
