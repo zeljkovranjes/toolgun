@@ -372,7 +372,7 @@ mocap_controls :: proc() {
 					mocap_dialog_answer(.Mocap_Target, model.path)
 				}
 			}
-			muted("Choose or drop a project VMDL. Toolgun backs it up and adds the exported clip.", SIZE_SMALL)
+			tip("Choose or drop a project VMDL. Toolgun backs it up and adds the exported clip.")
 			if send := p.sending; send != nil && job_done(send) {
 				if !send.ok {
 					if banner(.Error) {
@@ -442,14 +442,14 @@ mocap_controls :: proc() {
 		if button("mocap-weights", "Download / verify prepared weights", enabled = field_text(&p.models) != "") {
 			mocap_start({install = true, prepared_weights = true, models = field_text(&p.models)})
 		}
-		muted("Optional · 34 MB, or 1.3 GB with Radeon OpenCL. Requires the original models.", SIZE_SMALL)
+		tip("Optional · 34 MB, or 1.3 GB with Radeon OpenCL. Requires the original models.")
 	} else {
 		muted("Reprocess a saved capture locally. No video or model download required.", SIZE_SMALL)
 	}
 	divider()
 	section_label("Motion cleanup")
 	_ = scrub("mocap-smooth", "Stabilization", &p.smooth, 0.01, 0, 1)
-	muted("0 keeps the original. Higher values filter jitter and repair short tracking glitches.", SIZE_SMALL)
+	tip("0 keeps the original. Higher values filter jitter and repair short tracking glitches.")
 	section_label("Output · FBX and .hmotion")
 	mocap_picker("mocap-folder", &p.folder, "Output directory", .Mocap_Folder)
 	_ = field("mocap-name", &p.name, "New capture name")

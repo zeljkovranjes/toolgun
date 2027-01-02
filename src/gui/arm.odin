@@ -798,54 +798,29 @@ arm_frame :: proc() {
 @(private = "file")
 arm_header :: proc() -> (api: bool) {
 	s := &app.arm
-	busy := s.converting != nil
-	blocked := busy ? "" : arm_blocked()
 	command, request_needed := arm_command()
 	work_command(command)
 	if act(.Copy_Command) {
 		copy_text(command)
 	}
-	work_status(busy ? "Converting…" : blocked)
-	if workbar(s.output_mode == .Existing ? s.existing : arm_project()) {
-		if button("arm-add", "Add files…") {
+	if workbar() {
+		if button("arm-add", "Open…") {
 			dialog_open_file(.Arm_Sources, many = true)
 		}
-		if busy {
-			if button("arm-cancel", "Cancel") {
-				arm_convert_cancel()
-			}
-		} else if button("arm-convert", "Convert", .Primary, enabled = blocked == "") {
-			arm_convert_start()
+		act_tip(clay.ID("arm-add"), .Open, "First-person clips, several at once")
+		work_file(len(s.files) > 0 && !s.files[0].removed ? s.files[0].path : "")
+	}
+	if job := s.converting; job != nil {
+		stage, done, total := usecases.arm_progress_read(&job.arm.progress, context.temp_allocator)
+		text := stage != "" ? stage : "starting"
+		if total > 0 {
+			text = fmt.tprintf("%s, %d of %s done", text, done, presenters.plural(total, "clip", "clips"))
 		}
-		if hovered(clay.ID("arm-add")) {
-			tooltip("Add files · Ctrl+O", .Regular)
-		} else if hovered(clay.ID("arm-convert")) {
-			tooltip(blocked == "" ? "Convert checked clips · Ctrl+Enter" : blocked, .Regular)
-		} else if hovered(clay.ID("arm-cancel")) {
-			tooltip("Cancel conversion · Esc", .Regular)
-		}
+		work_status(text)
+	} else {
+		work_status(arm_blocked())
 	}
 	return request_needed
-}
-
-// Rows of one file are contiguous, including after an asynchronous read.
-@(private = "file")
-arm_summary :: proc() -> string {
-	s := &app.arm
-	on, files, last := 0, 0, -1
-	for item in s.rows {
-		if item.on {
-			on += 1
-			if last != item.file {
-				last = item.file
-				files += 1
-			}
-		}
-	}
-	if len(s.rows) == 0 {
-		return ""
-	}
-	return fmt.tprintf("%d/%d clips · %s", on, len(s.rows), presenters.plural(files, "file", "files"))
 }
 
 @(private = "file")
@@ -859,20 +834,13 @@ arm_main :: proc() {
 			backgroundColor = t.surface,
 			border = {color = t.divider, width = {bottom = 1}},
 		}) {
-			section_label("Sources")
-			if field("arm-filter", &s.filter, "Filter clips or files") {
+			if field("arm-filter", &s.filter, "Search clips and files") {
 				s.selected = 0
 				if data := clay.GetScrollContainerData(list); data.found {
 					data.scrollPosition.y = 0
 				}
 			}
 			arm_filter_rows()
-			if len(s.filter.text) > 0 {
-				if link("arm-filter-clear", "Clear", size = SIZE_SMALL) {
-					field_set(&s.filter, "")
-					focus_on(clay.ID("arm-filter"))
-				}
-			}
 			if len(s.visible) > 0 {
 				if link("arm-all", "All", size = SIZE_SMALL) {
 					arm_tick(s.visible[:], true)
@@ -911,7 +879,7 @@ arm_main :: proc() {
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			backgroundColor = ui.dragging ? t.selection : t.background,
 		}) {
-			if s.converting != nil || s.converted != nil {
+			if s.converting == nil && s.converted != nil {
 				if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), layoutDirection = .TopToBottom}}) {
 					arm_conversion()
 				}
@@ -943,39 +911,49 @@ arm_reveal :: proc(list, item: clay.ElementId) {
 
 @(private = "file")
 arm_side_width :: proc() -> f32 {
-	return workspace_width() >= 1040 ? 320 : 280
+	return work_dock_width() + 4
 }
 
 @(private = "file")
 arm_side :: proc(api: bool) {
 	s := &app.arm
-	t := ui.theme
-	if clay.UI(clay.ID("arm-side"))({
-		layout = {sizing = {fixed(arm_side_width()), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.divider, width = {left = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		if api {
-			if row() {
-				if button("arm-copy-request", "Copy request") {
+	if side_panel("arm-side") {
+		if side_scroll("arm-settings") {
+			if disclosure("arm-target-section", "Onto which arms", &s.target_closed) {
+				arm_target_panel()
+			}
+			if disclosure("arm-options-section", "Fine-tune", &s.options_closed) {
+				arm_options_panel()
+			}
+			if api {
+				if link("arm-copy-request", "Copy the command's request.json", size = SIZE_SMALL) {
 					request, _ := arm_request()
 					copy_text(presenters.arm_request_json(request, context.temp_allocator))
 				}
-				label("request.json", t.text_muted, SIZE_SMALL, .Regular, .None)
+				tip("The command needs this file for mappings that are not saved.")
 			}
-			muted("The command needs this file for unsaved mappings.", SIZE_SMALL)
 		}
-		if disclosure("arm-target-section", "Target rig", &s.target_closed) {
-			arm_target_panel()
-		}
-		if disclosure("arm-output-section", "Output", &s.output_closed) {
+		if side_foot() {
 			arm_output_panel()
-		}
-		if disclosure("arm-options-section", "Conversion", &s.options_closed) {
-			arm_options_panel()
+			foot_state(busy = s.converting != nil)
+			if s.converting != nil {
+				if button("arm-cancel", "Cancel") {
+					arm_convert_cancel()
+				}
+				act_tip(clay.ID("arm-cancel"), .Close)
+			} else if on := arm_ticked(); main_button("arm-convert", on > 0 ? fmt.tprintf("Convert %s", presenters.plural(on, "clip", "clips")) : "Convert", enabled = arm_blocked() == "") {
+				arm_convert_start()
+			}
 		}
 	}
+}
+
+@(private = "file")
+arm_ticked :: proc() -> (on: int) {
+	for item in app.arm.rows {
+		on += item.on ? 1 : 0
+	}
+	return
 }
 
 // ---- sources ----------------------------------------------------------------------------------
@@ -1032,15 +1010,7 @@ arm_sources :: proc() -> (remove: int) {
 		}
 	}
 	if files == 0 {
-		if clay.UI(clay.ID("arm-drop"))({
-			layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
-		}) {
-			heading("Drop first-person clips here")
-			muted("FBX, VMDL or VMDL_C", SIZE_SMALL)
-			if button("arm-drop-add", "Add files…") {
-				dialog_open_file(.Arm_Sources, many = true)
-			}
-		}
+		empty_view("arm-drop", "Drop first-person clips", "FBX, VMDL or VMDL_C, several at once", .Arm_Sources)
 		return
 	}
 	if len(s.visible) == 0 && len(s.rows) > 0 {
@@ -1062,7 +1032,6 @@ arm_sources :: proc() -> (remove: int) {
 		source := arm_source_of(file)
 		if clay.UI()({
 			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-			backgroundColor = t.surface,
 			border = {color = t.divider, width = {bottom = 1}},
 		}) {
 			all := on == last - first
@@ -1081,7 +1050,7 @@ arm_sources :: proc() -> (remove: int) {
 				label(usecases.arm_graph_text(source.graph), t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 			arm_mapping_chip(arm_file_mapping(file))
-			if button("arm-row-mapping", "Mapping…", index = u32(file)) {
+			if button("arm-row-mapping", "Bones…", index = u32(file)) {
 				arm_mapping_open(file)
 			}
 		}
@@ -1187,10 +1156,12 @@ arm_row :: proc(item: ^Arm_Row, r, visible: int) -> (remove: bool) {
 			}
 		}
 		label(length, t.text_muted, SIZE_SMALL, .Regular, .None)
-		if link("arm-row-preview", "Preview", u32(r), size = SIZE_SMALL) {
-			arm_preview_open(r)
+		if selected || hovered(id) {
+			if link("arm-row-preview", "Preview", u32(r), size = SIZE_SMALL) {
+				arm_preview_open(r)
+			}
+			remove = link("arm-row-remove", "Remove", u32(r), size = SIZE_SMALL, plain = true)
 		}
-		remove = link("arm-row-remove", "Remove", u32(r), size = SIZE_SMALL, plain = true)
 	}
 	return
 }
@@ -1281,17 +1252,10 @@ arm_target_panel :: proc() {
 			}
 		case:
 			target := &s.target.arm.target
-			path_line("arm-target-path", s.target_path, t.text_muted)
-			if row() {
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					muted(usecases.arm_graph_text(target.graph), SIZE_SMALL)
-				}
-				label(fmt.tprintf("%d bones", len(target.rig.bones)), t.text, SIZE_SMALL, .Regular, .None)
-			}
 			if row() {
 				arm_mapping_chip(arm_target_mapping())
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if button("arm-target-mapping", "Mapping…") {
+				if button("arm-target-mapping", "Bones…") {
 					arm_mapping_open(-1)
 				}
 			}
@@ -1307,59 +1271,46 @@ arm_target_panel :: proc() {
 @(private = "file")
 arm_output_panel :: proc() {
 	s := &app.arm
-	t := ui.theme
-	if column(SPACE_2) {
+	if property_row("Save") {
 		mode := int(s.output_mode)
-		if segmented("arm-output-mode", {"New VMDL", "Add to VMDL"}, &mode) {
+		if choices("arm-output-mode", {"As a new one", "Into a model"}, &mode) {
 			s.output_mode = Arm_Output_Mode(mode)
 		}
-		switch s.output_mode {
-		case .New:
-			label("Project", t.text_muted, SIZE_SMALL, wrap = .None)
-			if row() {
-				if field("arm-project", &s.project, "/path/to/project", path = true) {
+		tip(s.output_mode == .New ? "What is at this place already is kept." : "A clip of a name there is already gets _retargeted behind its own.")
+	}
+	switch s.output_mode {
+	case .New:
+		if project_directory() == "" || arm_project() != project_directory() {
+			if property_row("Project") {
+				if suggest_field("arm-project", &s.project, .Folder, "Its folder", needs = false) {
 					gui_set(ARM_PROJECT_SETTING, field_text(&s.project))
 				}
-				if button("arm-project-choose", "Browse…") {
+				if button("arm-project-choose", "…") {
 					dialog_open_folder(.Arm_Project, field_text(&s.project))
 				}
 			}
-			label("Model in Assets", t.text_muted, SIZE_SMALL, wrap = .None)
-			if field("arm-model", &s.model, usecases.ARM_DEFAULT_OUTPUT, path = true) {
+		}
+		if property_row("Save as") {
+			if suggest_field("arm-model", &s.model, .Save_Path, usecases.ARM_DEFAULT_OUTPUT) {
 				gui_set(ARM_MODEL_SETTING, field_text(&s.model))
 			}
-			project := arm_project()
-			model := strings.trim_space(field_text(&s.model))
-			if project != "" && model != "" {
-				arm_path_line("arm-output-path", fmt.tprintf("%s/Assets/%s", project, model))
-			}
-			muted("Existing sequences at this path are kept.", SIZE_SMALL)
-		case .Existing:
-			if button("arm-output-choose", s.existing == "" ? "Choose VMDL…" : "Choose another VMDL…") {
+		}
+	case .Existing:
+		if property_row("Model") {
+			if button("arm-output-choose", s.existing == "" ? "Choose…" : elide_middle(filepath.base(s.existing), .Regular, pxu(SIZE_BODY), px(150))) {
 				dialog_open_file(.Arm_Output)
 			}
-			if row := model_list_menu(.Arm_Output, "arm-output-models", "Models of this project", 232); row != nil {
+			if row := model_list_menu(.Arm_Output, "arm-output-models", "", 36); row != nil {
 				arm_dialog_answer(.Arm_Output, {row.path})
 			}
-			if s.existing != "" {
-				arm_path_line("arm-output-path", s.existing)
-				if arm_project() == "" {
-					if banner(.Error) {
-						glyph(.Error)
-						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-							body(fmt.tprintf("%s is not in a project's Assets folder: choose a model inside one.", filepath.base(s.existing)))
-						}
-					}
-				}
+		}
+		if s.existing != "" && arm_project() == "" {
+			if row(SPACE_2) {
+				glyph(.Error, SIZE_SMALL)
+				label("It is not in a project's Assets folder.", ui.theme.text, SIZE_SMALL)
 			}
-			muted("Name conflicts from other sources get a _retargeted suffix.", SIZE_SMALL)
 		}
 	}
-}
-
-// A path cut at its start to fit, with Copy for all of it (rule LN9).
-arm_path_line :: proc(id, path: string) {
-	path_line(id, path, ui.theme.text)
 }
 
 // ---- options ----------------------------------------------------------------------------------
@@ -1367,38 +1318,27 @@ arm_path_line :: proc(id, path: string) {
 @(private = "file")
 arm_options_panel :: proc() {
 	s := &app.arm
-	t := ui.theme
-	if column(SPACE_1) {
-		if row() {
-			label("Sample fps", t.text, wrap = .None)
-			fps, ok := strconv.parse_f32(strings.trim_space(field_text(&s.fps)))
-			_ = field("arm-fps", &s.fps, "30", invalid = !ok || fps < 1 || fps > 240, width = 72)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("arm-options-reset", "Defaults", size = SIZE_SMALL) {
-				s.options = usecases.arm_default_request()
-				field_set(&s.fps, "30")
-			}
+	fps, ok := strconv.parse_f32(strings.trim_space(field_text(&s.fps)))
+	if row(SPACE_2) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			label("Frames a second", ui.theme.text, SIZE_SMALL, wrap = .None)
 		}
-		if hovered(clay.ID("arm-fps")) {
-			tooltip(presenters.ARM_FPS_HELP, .Regular)
+		_ = field("arm-fps", &s.fps, "30", invalid = !ok || fps < 1 || fps > 240, width = NUMBER_WIDTH)
+		tip(presenters.ARM_FPS_HELP)
+	}
+	for info, o in presenters.ARM_OPTIONS {
+		// What only works with another is not there without it.
+		dependent := o == .Travel_Scale || o == .Weapon_Grip
+		if dependent && !s.options.motion.transfer_wrist_position {
+			continue
 		}
-		for info, o in presenters.ARM_OPTIONS {
-			dependent := o == .Travel_Scale || o == .Weapon_Grip
-			enabled := !dependent || s.options.motion.transfer_wrist_position
-			id := clay.ID("arm-option-row", u32(o))
-			if clay.UI(id)({
-				layout = {sizing = {grow(), fixed(24)}, padding = {left = dependent ? pxu(SPACE_4) : 0}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-				backgroundColor = hovered(id) ? t.hover : clay.Color{},
-			}) {
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(info.name, enabled ? t.text : t.disabled)
-				}
-				_ = check("arm-option", "", presenters.arm_option(&s.options, o), enabled, u32(o))
-				if hovered(id) {
-					tooltip(enabled ? info.help : "Enable wrist travel first.", .Regular)
-				}
-			}
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = dependent ? pxu(SPACE_6) : 0}}}) {
+			_ = check("arm-option", info.name, presenters.arm_option(&s.options, o), index = u32(o), hint = info.help)
 		}
+	}
+	if link("arm-options-reset", "Back to the defaults", size = SIZE_SMALL) {
+		s.options = usecases.arm_default_request()
+		field_set(&s.fps, "30")
 	}
 }
 
@@ -1408,22 +1348,6 @@ arm_options_panel :: proc() {
 arm_conversion :: proc() {
 	s := &app.arm
 	t := ui.theme
-	if job := s.converting; job != nil {
-		if column(SPACE_2) {
-			stage, done, total := usecases.arm_progress_read(&job.arm.progress, context.temp_allocator)
-			text := stage != "" ? stage : "starting"
-			if total > 0 {
-				text = fmt.tprintf("%s · %d of %s baked", text, done, presenters.plural(total, "clip", "clips"))
-			}
-			if row() {
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(fmt.tprintf("%s · %d s", text, int((sdl.GetTicks() - job.started) / 1000)), t.text_muted, SIZE_SMALL)
-				}
-			}
-			progress_bar(total > 0 ? done * 1000 / total : -1)
-		}
-		return
-	}
 	job := s.converted
 	if job == nil {
 		return
@@ -1436,7 +1360,7 @@ arm_conversion :: proc() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 					body("Cancelled. Nothing was written.")
 				}
-				if link("arm-result-dismiss", "Dismiss", size = SIZE_SMALL) {
+				if close_button("arm-result-dismiss") {
 					job_drop(&s.converted)
 				}
 			}
@@ -1449,7 +1373,7 @@ arm_conversion :: proc() {
 				body(a.failure.message)
 				if row() {
 					if a.failure.code == "mapping_required" {
-						if button("arm-failure-mapping", "Mapping…") {
+						if button("arm-failure-mapping", "Bones…") {
 							arm_mapping_open(arm_file_index(a.failure.input))
 						}
 					}
@@ -1475,11 +1399,15 @@ arm_conversion :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				body(report.summary)
 			}
-			if button("arm-result-show", "Show folder") {
+			if button("arm-result-show", show_in_file_manager_label()) {
 				open_path(filepath.dir(fmt.tprintf("%s/%s", job.arm.request.assets, a.result.output_model)))
 			}
 			if button("arm-result-copy", "Copy report") {
 				copy_text(arm_report_text(report))
+			}
+			if close_button("arm-result-dismiss") {
+				job_drop(&s.converted)
+				return
 			}
 		}
 		changes := report.changes

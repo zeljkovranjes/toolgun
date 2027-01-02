@@ -876,24 +876,22 @@ anim_check_window :: proc() {
 	anim_view_pose()
 	t := ui.theme
 	if clay.UI(clay.ID("anim-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
-		if workbar(s.path) {
-			if button("anim-open", "Open…") {
-				dialog_open_file(.Anim_Check_Model)
-			}
-			model_list_button(.Anim)
-			if s.changed {
-				if button("anim-again", "Check again", .Primary) {
-					anim_read(s.path, s.files[:], again = true)
-				}
-				if hovered(clay.ID("anim-again")) {
-					tooltip("The model, its clips or what you said about it changed on disk · F5", .Regular)
+		if workbar() {
+			open_button("anim-open", .Anim_Check_Model, .Anim)
+			work_file(s.path)
+			if len(s.undo) > 0 || len(s.redo) > 0 {
+				undo, redo := undo_buttons(len(s.undo) > 0, len(s.redo) > 0)
+				if undo {
+					anim_undo(&s.undo, &s.redo)
+				} else if redo {
+					anim_undo(&s.redo, &s.undo)
 				}
 			}
 		}
 		anim_status()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			empty := s.opened == nil && s.opening == nil
-			docked := s.opened != nil && workspace_width() >= 944
+			docked := s.opened != nil && work_docks()
 			if row, shown := model_list_dock(.Anim, s.path, empty); shown {
 				docked = false
 				if row != nil {
@@ -923,20 +921,26 @@ anim_status :: proc() {
 		work_command(presenters.anim_check_command(s.path, s.files[:]))
 	}
 	switch {
-	case s.opening != nil:
-		work_status(fmt.tprintf("Reading %s…", filepath.base(s.opening.path)))
+	case s.error != "":
+		work_status(s.error, .Error)
 	case s.bodying != nil:
 		work_status("Reading the body again…")
 	case s.checking != nil:
 		done, all := sync.atomic_load(&s.checking.anim.done), len(anim_session().source.clips)
 		work_status(done < all ? fmt.tprintf("Checking %d of %d clips", done + 1, all) : "Looking how the clips join…")
-	case s.checked != nil:
+	case s.checked != nil && !s.changed:
 		faults, warnings := 0, 0
 		for c in s.counts {
 			faults += c.faults
 			warnings += c.warnings
 		}
-		work_status(fmt.tprintf("%s · %s · %s", presenters.plural(len(s.counts), "clip", "clips"), presenters.plural(faults, "fault", "faults"), presenters.plural(warnings, "warning", "warnings")))
+		if faults + warnings == 0 {
+			work_status("Nothing wrong in any clip", .Success)
+		} else {
+			work_status(fmt.tprintf("%s, %s in %s", presenters.plural(faults, "fault", "faults"), presenters.plural(warnings, "warning", "warnings"), presenters.plural(len(s.counts), "clip", "clips")), faults > 0 ? .Error : .Warning)
+		}
+	case s.changed:
+		work_status("The model or its clips changed on disk.", .Warning)
 	}
 }
 
@@ -945,15 +949,6 @@ anim_main :: proc(empty: bool) {
 	s := &app.anim_check
 	t := ui.theme
 	if clay.UI(clay.ID("anim-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
-		if s.error != "" {
-			if banner(.Error) {
-				glyph(.Error)
-				banner_body("anim-error", s.error)
-				if link("anim-error-dismiss", "Dismiss", size = SIZE_SMALL) {
-					s.error = ""
-				}
-			}
-		}
 		if row, shown := model_list_main(.Anim, s.path, empty); shown {
 			if row != nil {
 				anim_check_open_file(row.path)
@@ -961,22 +956,20 @@ anim_main :: proc(empty: bool) {
 			return
 		}
 		if s.opened == nil {
-			if clay.UI(clay.ID("anim-drop"))({
-				layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = ui.dragging ? t.selection : t.viewport,
-			}) {
-				if s.opening != nil {
-					muted(fmt.tprintf("Reading %s…", filepath.base(s.opening.path)))
-				} else {
-					heading("Drop a model to check its clips")
-					if button("anim-drop-open", "Open model…") {
-						dialog_open_file(.Anim_Check_Model)
-					}
-				}
+			if s.opening != nil {
+				view_says(fmt.tprintf("Reading %s…", filepath.base(s.opening.path)))
+			} else {
+				empty_view("anim-drop", s.error != "" ? s.error : "Drop a model to check its clips", "VMDL, FBX, glTF, GLB, VRM, DMX or BVH", .Anim_Check_Model)
 			}
 			return
 		}
 		anim_view_panel()
 		anim_strip_panel()
 	}
+}
+
+// Reads what is open once more, with what was changed in it.
+anim_check_again :: proc() {
+	s := &app.anim_check
+	anim_read(s.path, s.files[:], again = true)
 }

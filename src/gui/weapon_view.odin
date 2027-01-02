@@ -163,19 +163,21 @@ weapon_view_panel :: proc(delta: f32) {
 		wv.time += delta
 		windows[.Weapon].again = true
 	}
-	if clay.UI(clay.ID("weapon-view"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+	if clay.UI(clay.ID("weapon-view"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+		if app.weapon.path == "" {
+			empty_view("weapon-drop", "Drop a weapon", "FBX, GLB or glTF, with or without arms", .Weapon_File)
+			return
+		}
 		if weapon_session() == nil {
 			weapon_canvas()
 			return
 		}
-		if row(SPACE_3) {
-			heading("Preview")
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if clay.UI()(view_strip()) {
 			mode := weapon_testing() ? 2 : wv.first
 			// What is thrown leaves the board the test shoots at.
 			session := weapon_session()
-			modes := []string{"First person", "Third person", "Test"}
-			if session != nil && session.setup.type == .Throwable {
+			modes := []string{"First person", "Third person", "Try it"}
+			if session.setup.type == .Throwable {
 				modes = modes[:2]
 			}
 			if segmented("weapon-view-mode", modes, &mode) {
@@ -186,16 +188,25 @@ weapon_view_panel :: proc(delta: f32) {
 					wv.first = mode
 				}
 			}
+			switch {
+			case weapon_testing():
+			case wv.first == 0:
+				_ = segmented("weapon-eye-mode", {"Drag turns", "Drag moves"}, &wv.eye_mode)
+			case:
+				if Weapon_Page(app.weapon.page) == .Grip {
+					_ = segmented("weapon-grip-mode", {"Move hand", "Move weapon", "Turn weapon"}, &wv.grip_mode)
+				}
+			}
+			if !weapon_testing() && wv.first == 1 {
+				if view_menu() {
+					if view_reset_asked() {
+						weapon_view_reset()
+					}
+				}
+			}
 		}
 		if weapon_testing() {
 			weapon_test_toolbar()
-		} else if wv.first == 0 {
-			weapon_eye_toolbar()
-		} else if Weapon_Page(app.weapon.page) == .Grip {
-			if row(SPACE_2) {
-				label("Drag", ui.theme.text, SIZE_SMALL, .Semibold, .None)
-				_ = segmented("weapon-grip-mode", {"Move hand", "Move model", "Rotate model"}, &wv.grip_mode)
-			}
 		}
 		weapon_canvas()
 		if weapon_testing() {
@@ -212,17 +223,15 @@ weapon_view_first :: proc() {
 	wv.first, wv.playing, wv.drag = 0, false, .None
 }
 
-@(private = "file")
-weapon_eye_toolbar :: proc() {
+// The eye as numbers, for what dragging in the view does not reach.
+weapon_eye_panel :: proc() {
 	s := &app.weapon
-	t := ui.theme
-	eye_field :: proc(id: string, f: ^Field, name: string, index: u32) {
-		t := ui.theme
-		label(name, t.text_muted, SIZE_SMALL, wrap = .None)
-		if clay.UI()({layout = {sizing = {fixed(54), fit()}}}) {
-			_, ok := parse_number(field_text(f))
-			if field(fmt.tprintf("%s-%d", id, index), f, "0", invalid = !ok) {
-				if index == 6 {
+	eye_field :: proc(k: Weapon_Eye_Field, name: string) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
+			label(name, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+			_, ok := parse_number(field_text(&app.weapon.eye[k]))
+			if field(fmt.tprintf("weapon-eye-%d", int(k)), &app.weapon.eye[k], "0", invalid = !ok) {
+				if k == .Fov {
 					app.weapon.fov_manual = true
 				} else {
 					app.weapon.eye_manual = true
@@ -230,42 +239,27 @@ weapon_eye_toolbar :: proc() {
 			}
 		}
 	}
-	names := [Weapon_Eye_Field]string{.X = "X", .Y = "Y", .Z = "Z", .Pitch = "Pitch", .Yaw = "Yaw", .Roll = "Roll", .Fov = "FOV"}
-	angles :: proc(s: ^Weapon_State, names: [Weapon_Eye_Field]string) {
-		for k in Weapon_Eye_Field.Pitch ..= Weapon_Eye_Field.Roll {
-			eye_field("weapon-eye", &s.eye[k], names[k], u32(k))
-		}
-		label("°", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+	if row(SPACE_1) {
+		eye_field(.X, "X in")
+		eye_field(.Y, "Y in")
+		eye_field(.Z, "Z in")
 	}
-	compact := workspace_width() - (weapon_source_docked() ? 240 : 0) < 920
-	if row(SPACE_2) {
-		label("Eye", t.text, SIZE_SMALL, .Semibold, .None)
-		for k in Weapon_Eye_Field.X ..= Weapon_Eye_Field.Z {
-			eye_field("weapon-eye", &s.eye[k], names[k], u32(k))
-		}
-		label("in", t.text_muted, SIZE_SMALL, wrap = .None)
-		if !compact {
-			angles(s, names)
-		}
+	if row(SPACE_1) {
+		eye_field(.Pitch, "Pitch °")
+		eye_field(.Yaw, "Yaw °")
+		eye_field(.Roll, "Roll °")
 	}
-	if compact {
-		if row(SPACE_2) {
-			angles(s, names)
-		}
-	}
-	if row(SPACE_2) {
-		eye_field("weapon-eye", &s.eye[.Fov], names[.Fov], u32(Weapon_Eye_Field.Fov))
-		label("° across", t.text_muted, SIZE_SMALL, wrap = .None)
-		_ = segmented("weapon-eye-mode", {"Drag turns", "Drag moves"}, &wv.eye_mode)
+	if row(SPACE_1) {
+		eye_field(.Fov, "Width of view °")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if button("weapon-eye-reset", compact ? "Reset" : "Reset to automatic", enabled = s.eye_manual || s.fov_manual) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+	}
+	if s.eye_manual || s.fov_manual {
+		if link("weapon-eye-reset", "Back to automatic", size = SIZE_SMALL) {
 			weapon_eye_reset()
 		}
-	}
-	session := weapon_session()
-	source := s.eye_manual ? "placed by hand" : (session != nil && session.has_eye ? session.eye_auto_source : "")
-	if source != "" {
-		label(source, t.text_muted, SIZE_SMALL)
+	} else if session := weapon_session(); session != nil && session.has_eye && session.eye_auto_source != "" {
+		muted(session.eye_auto_source, SIZE_SMALL)
 	}
 }
 
@@ -420,15 +414,13 @@ weapon_canvas :: proc() {
 			text := ""
 			session := weapon_session()
 			switch {
-			case s.path == "":
-				text = "Choose a weapon file to see it here."
 			case s.shown == nil:
 				text = "Reading the weapon…"
 			case !s.shown.ok:
 				text = s.shown.error
 			case testing:
 				if !weapon.stats_apply(session.setup.type) {
-					text = "An item has no attack to test. Choose another type under File."
+					text = "An item has no attack to test. Choose another kind under Weapon."
 				}
 			case wv.first == 0 && !s.shown.weapon.preview.has_fp:
 				text = "The file has no first-person arms: the viewmodel is the weapon alone, placed by the hold."
@@ -436,14 +428,14 @@ weapon_canvas :: proc() {
 				text = "No grip was found, so the weapon is not held."
 			}
 			if text != "" {
-				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(min(520, workspace_width() - 328))}), fit()}, padding = pad(SPACE_3, SPACE_2)}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
+				if clay.UI()({layout = {sizing = {clay.SizingFit({max = px(min(520, workspace_width() - 348))}), fit()}, padding = pad(SPACE_3, SPACE_2)}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
 					muted(text)
 				}
 			}
 			if session == nil {
 				return
 			}
-			hint := "Drag to orbit · wheel to zoom"
+			hint := ""
 			if testing && data.found && has_camera {
 				weapon_test_hud(session, camera, data.boundingBox)
 			}
@@ -458,7 +450,7 @@ weapon_canvas :: proc() {
 				hints := [3]string{"Drag an arrow to move a hand · drag elsewhere to orbit", "Drag an arrow to move the weapon in the hand · drag elsewhere to orbit", "Drag a ring to turn the weapon in the hand · drag elsewhere to orbit"}
 				hint = hints[clamp(wv.grip_mode, 0, 2)]
 			}
-			if testing && !weapon.stats_apply(session.setup.type) {
+			if hint == "" || testing && !weapon.stats_apply(session.setup.type) {
 				return
 			}
 			if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .RightBottom, parent = .RightBottom}, offset = {-px(SPACE_2), -px(SPACE_2)}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
@@ -468,62 +460,49 @@ weapon_canvas :: proc() {
 	}
 }
 
+// What plays, under the view.
 @(private = "file")
 weapon_view_legend :: proc() {
 	t := ui.theme
-	swatch :: proc(color: clay.Color, text: string) {
-		if clay.UI()({layout = {sizing = {fixed(12), fixed(12)}}, backgroundColor = color, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
-		label(text, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-	}
-	if row(SPACE_2) {
-		if wv.first == 0 {
-			session := weapon_session()
-			if session != nil && app.weapon.shown.weapon.preview.has_fp {
-				clips := app.weapon.shown.weapon.preview.fp.asset.clips
-				name := weapon_view_clip_name(session)
-				if button("weapon-view-play", wv.playing ? "Pause" : "Play", enabled = len(clips) > 0) {
-					wv.playing = !wv.playing
-				}
-				weapon_next_clip(clips, name)
-				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Regular, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Regular, .None)
-			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			label("16:9", t.text_muted, SIZE_SMALL, .Regular, .None)
-		} else {
-			// The weapon's clips play in the hands while the grip is
-			// adjusted: its parts move as the world model's do in game.
-			if session := weapon_session(); session != nil && session.has_grip {
-				clips := session.analysis.asset.clips
-				name := weapon_view_clip_name(session)
-				if button("weapon-view-play-third", wv.playing ? "Pause" : "Play", enabled = len(clips) > 0) {
-					wv.playing = !wv.playing
-				}
-				weapon_next_clip(clips, name)
-				label(elide(name != "" ? weapon.clip_label(name) : "rest pose", .Regular, pxu(SIZE_SMALL), px(144)), t.text_muted, SIZE_SMALL, .Regular, .None)
-			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("weapon-view-reset", "Reset view", size = SIZE_SMALL) {
-				weapon_view_reset()
-			}
+	s := app.weapon.shown
+	session := weapon_session()
+	clips: []weapon.Clip
+	note := ""
+	if wv.first == 0 {
+		if s.weapon.preview.has_fp {
+			clips = s.weapon.preview.fp.asset.clips
 		}
-	}
-	if s := app.weapon.shown; wv.first == 0 && s != nil && s.ok && s.weapon.preview.hands_note != "" {
-		muted(s.weapon.preview.hands_note, SIZE_SMALL)
-	}
-	if wv.first == 1 {
-		if Weapon_Page(app.weapon.page) == .Grip {
-			if row(SPACE_1) {
-				swatch(t.accent_text, "Firing hand")
-				if wv.grip_mode == 0 {
-					swatch(t.warning, "Support hand")
-				}
-				swatch(t.error, "Forward")
-				swatch(t.success, "Side")
-				swatch(t.info, "Up")
-			}
+		note = s.weapon.preview.hands_note
+	} else {
+		// The weapon's clips play in the hands while the grip is adjusted:
+		// its parts move as the world model's do in game.
+		if session.has_grip {
+			clips = session.analysis.asset.clips
 		}
-		if s := app.weapon.shown; s != nil && s.ok && s.weapon.preview.character_note != "" {
-			muted(s.weapon.preview.character_note, SIZE_SMALL)
+		note = s.weapon.preview.character_note
+	}
+	if len(clips) == 0 && note == "" {
+		return
+	}
+	if clay.UI()(view_strip(true)) {
+		if len(clips) > 0 {
+			name := weapon_view_clip_name(session)
+			if button("weapon-view-play", wv.playing ? "Pause" : "Play") || act(.Play) {
+				wv.playing = !wv.playing
+			}
+			act_tip(clay.ID("weapon-view-play"), .Play)
+			weapon_next_clip(clips, name)
+			label(elide(name != "" ? weapon.clip_label(name) : "At rest", .Regular, pxu(SIZE_SMALL), px(200)), t.text_muted, SIZE_SMALL, wrap = .None)
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if note != "" {
+			id := clay.ID("weapon-view-note")
+			if clay.UI(id)({layout = {sizing = {fit(), fit()}}}) {
+				glyph(.Info, SIZE_SMALL)
+			}
+			if hovered(id) {
+				tooltip(note, .Regular)
+			}
 		}
 	}
 }

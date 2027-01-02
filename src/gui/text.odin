@@ -192,9 +192,9 @@ measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfi
 // changed, before anything is drawn.
 text_prepare :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 	context.allocator = windows[.Main].ctx.allocator
-	if ui.work.viewport {
-		set_font(u16(Font.Mono), pxu(SIZE_SMALL))
-		iter := fs.TextIterInit(&glyphs.fonts, 0, 0, "XYZ0123456789 tris")
+	if ui.kind != .Main {
+		set_font(u16(Font.Regular), pxu(SIZE_SMALL))
+		iter := fs.TextIterInit(&glyphs.fonts, 0, 0, "XYZ0123456789, trianglesfps")
 		quad: fs.Quad
 		for fs.TextIterNext(&glyphs.fonts, &iter, &quad) {}
 	}

@@ -171,6 +171,12 @@ Item :: struct {
 	use:     Use_Kind,
 	// Too big for one hand.
 	heavy:   bool,
+	// What is done with it, when it was set up for that; then the way round it
+	// is where it is used, from its own space to the head's (X where it looks,
+	// Y its left, Z up), by the hand that has it, and how far from that place.
+	what:     What,
+	use_turn: [Side]Quat,
+	use_off:  Vec3,
 	// What of it goes to the body (a stock's end, a cup's rim), and the line
 	// one looks along.
 	use_at:  Vec3,

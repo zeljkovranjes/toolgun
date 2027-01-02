@@ -1,9 +1,8 @@
 package main
 
-import sdl "vendor:sdl3"
 import clay "../vendor/clay"
 
-Rail_Icon :: enum { Home, Folder, Tools, Install, Doctor, Tree, Wire, Graphite, Settings, Window, Right, Down }
+Rail_Icon :: enum { Home, Folder, Tools, Install, Doctor, Tree, Wire, Graphite, Settings, Window, Right, Down, Drink, Eat, Call, Look, Smoke, Read, Aim, Carry, Carry_Both }
 Rail_Draw :: struct {
 	icon: Rail_Icon,
 	color: clay.Color,
@@ -29,6 +28,15 @@ draw_rail_icon :: proc(b: clay.BoundingBox, d: Rail_Draw) {
 		.Window = {{4,4},{17,4},{17,16},{4,16},{4,4},{-1,0},{4,8},{17,8}},
 		.Right = {{7,3},{14,10},{7,17}},
 		.Down = {{3,7},{10,14},{17,7}},
+		.Drink = {{4,5},{5,17},{12,17},{13,5},{4,5},{-1,0},{13,8},{17,8},{17,13},{12,14},{-1,0},{4,9},{13,9}},
+		.Eat = {{3,11},{4,7},{7,4},{13,4},{16,7},{17,11},{3,11},{-1,0},{2,13},{18,13},{-1,0},{3,15},{5,17},{15,17},{17,15},{3,15}},
+		.Call = {{4,3},{8,3},{9,7},{6,9},{11,14},{13,11},{17,12},{17,16},{14,17},{8,14},{5,10},{3,5},{4,3}},
+		.Look = {{6,2},{14,2},{14,18},{6,18},{6,2},{-1,0},{6,5},{14,5},{-1,0},{6,15},{14,15}},
+		.Smoke = {{2,13},{15,13},{15,16},{2,16},{2,13},{-1,0},{6,13},{6,16},{-1,0},{18,13},{18,16},{-1,0},{15,10},{15,8},{18,7},{18,4}},
+		.Read = {{10,5},{6,3},{2,4},{2,16},{6,15},{10,17},{14,15},{18,16},{18,4},{14,3},{10,5},{10,17}},
+		.Aim = {{10,1},{10,6},{-1,0},{10,14},{10,19},{-1,0},{1,10},{6,10},{-1,0},{14,10},{19,10},{-1,0},{6,6},{14,6},{14,14},{6,14},{6,6}},
+		.Carry = {{5,7},{5,17},{15,17},{15,7},{5,7},{-1,0},{7,7},{7,3},{13,3},{13,7}},
+		.Carry_Both = {{5,5},{15,5},{15,15},{5,15},{5,5},{-1,0},{1,8},{3,10},{1,12},{-1,0},{19,8},{17,10},{19,12},{-1,0},{5,10},{15,10}},
 		.Graphite = {{10,2},{10,18},{-1,0},{13,4},{13,16},{-1,0},{16,6},{16,14}},
 	}
 	if d.icon == .Graphite {
@@ -47,69 +55,3 @@ draw_rail_icon :: proc(b: clay.BoundingBox, d: Rail_Draw) {
 	}
 }
 
-@(private = "file")
-rail_button :: proc(icon: Rail_Icon, hint: string, on: bool) -> bool {
-	id := clay.ID("mode", u32(icon))
-	t := ui.theme
-	focus := focusable(id)
-	if clay.UI(id)({
-		layout = {sizing = {grow(), fixed(40)}, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = action_fill(id, on),
-		border = action_focus(focus),
-	}) {
-		rail_icon(icon, on ? t.on_accent : hovered(id) ? t.text : t.text_muted)
-	}
-	if hovered(id) {
-		tooltip(hint, .Regular)
-	}
-	if clicked(id) || focus && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-		focus_on(id)
-		return true
-	}
-	return false
-}
-
-mode_rail :: proc() {
-	t := ui.theme
-	main := ui.kind == .Main
-	if clay.UI(clay.ID("mode-rail"))({
-		layout = {sizing = {fixed(RAIL_WIDTH), grow()}, layoutDirection = .TopToBottom},
-		backgroundColor = t.surface, border = {color = t.border, width = {right = 1}},
-	}) {
-		if rail_button(.Home, "Home", main && app.screen == .Home) {
-			show_main(.Home)
-		}
-		if rail_button(.Folder, "Projects", main && (app.screen == .Projects || app.screen == .New_Project || app.screen == .Project)) {
-			show_main(.Projects)
-		}
-		if rail_button(.Tools, "All tools", main && app.screen == .Tools) {
-			show_main(.Tools)
-		}
-		if ui.work.tree || ui.work.viewport {
-			if clay.UI()({layout = {sizing = {grow(), fixed(4)}}}) {}
-		}
-		outliner := ui.kind == .Rigger || ui.kind == .Retarget
-		tree_tip := outliner ? (ui.hide_tree ? "Show outliner" : "Hide outliner") : (ui.hide_tree ? "Show left panel" : "Hide left panel")
-		if ui.work.tree && rail_button(.Tree, tree_tip, !ui.hide_tree) {
-			ui.hide_tree = !ui.hide_tree
-		}
-		if ui.work.viewport && rail_button(.Wire, "Wireframe", ui.wireframe) {
-			ui.wireframe = !ui.wireframe
-		}
-		if ui.work.viewport && (ui.kind == .Rigger || ui.kind == .Retarget && !app.retarget.duo.on) {
-			if rail_button(.Graphite, ui.graphite ? "Graphite shading · Show original materials" : "Show graphite shading", ui.graphite) {
-				ui.graphite = !ui.graphite
-			}
-		}
-		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {}
-		if rail_button(.Doctor, "Doctor", main && app.screen == .Doctor) {
-			show_main(.Doctor)
-		}
-		if rail_button(.Install, "Install and branches", main && app.screen == .Install) {
-			show_main(.Install)
-		}
-		if rail_button(.Settings, "Settings  Ctrl+,", main && app.screen == .Settings) || key_pressed(sdl.K_COMMA, CTRL) {
-			show_main(.Settings)
-		}
-	}
-}

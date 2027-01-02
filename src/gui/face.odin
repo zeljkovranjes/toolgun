@@ -58,7 +58,7 @@ Face_State :: struct {
 	filter:     Field,
 	closed:     struct {
 		heads: [2]bool,
-		shapes, parts, markers, warnings, output: bool,
+		shapes, parts, markers, warnings: bool,
 	},
 	// Parts left out of each head's preview ("mesh (material)"), to see the
 	// eyes behind glasses or hair; the model keeps them.
@@ -105,6 +105,7 @@ face_open_window :: proc() {
 	context.allocator = windows[.Face].ctx.allocator
 	s.started = true
 	s.selected, s.marker = -1, -1
+	s.closed.heads, s.closed.parts, s.closed.markers = true, true, true
 	s.camera = face_camera_default()
 }
 
@@ -526,7 +527,7 @@ face_frame :: proc() {
 	if clay.UI(clay.ID("face-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		face_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			docked := face_result() != nil && workspace_width() >= 1040
+			docked := face_result() != nil && work_docks()
 			if row, shown := model_list_dock(face_list(s.listed), face_shown_path(s.listed), face_none()); shown {
 				docked = false
 				face_pick(s.listed, row)
@@ -546,54 +547,37 @@ face_frame :: proc() {
 }
 
 @(private = "file")
-face_summary :: proc() -> string {
-	result := face_result()
-	if result == nil {
-		return ""
-	}
-	tr := &result.transfer
-	problems := 0
-	for sh in tr.shapes {
-		if domain.face_quality_alarming(sh.quality) {
-			problems += 1
-		}
-	}
-	parts := make([dynamic]string, context.temp_allocator)
-	append(&parts, presenters.plural(len(tr.shapes), "shape", "shapes"))
-	if len(result.visemes) > 0 {
-		append(&parts, presenters.plural(len(result.visemes), "viseme", "visemes"))
-	}
-	if problems > 0 {
-		append(&parts, fmt.tprintf("%d with a warning", problems))
-	}
-	return strings.join(parts[:], " · ", context.temp_allocator)
-}
-
-@(private = "file")
 face_header :: proc() {
 	s := &app.face
-	blocked := face_blocked()
-	busy := s.writing != nil
-	path := s.paths[FACE_TARGET] != "" ? s.paths[FACE_TARGET] : s.paths[FACE_SOURCE]
-	if workbar(path) {
-		compact := workspace_width() < 920
-		if button("face-open-source", compact ? "Source" : "Open source…") {
-			dialog_open_file(.Face_Source)
-		}
-		if button("face-open-target", compact ? "Target" : "Open target…") {
-			dialog_open_file(.Face_Target)
+	if workbar() {
+		for side in 0 ..< 2 {
+			// Each head's button says whose it is, then what it has.
+			id := side == FACE_SOURCE ? "face-open-source" : "face-open-target"
+			name := side == FACE_SOURCE ? "From…" : "Onto…"
+			if s.paths[side] != "" {
+				name = fmt.tprintf("%s %s", side == FACE_SOURCE ? "From" : "Onto", elide_middle(filepath.base(s.paths[side]), .Regular, pxu(SIZE_BODY), px(120)))
+			}
+			if button(id, name) {
+				dialog_open_file(side == FACE_SOURCE ? .Face_Source : .Face_Target)
+			}
+			act_tip(clay.ID(id), side == FACE_SOURCE ? .Open : .Open_Other, side == FACE_SOURCE ? "The head with the shapes" : "The head that gets them")
 		}
 		if !face_none() {
 			model_list_button(face_list(s.listed))
 		}
-		if button("face-write", busy ? "Writing…" : compact ? "Write" : "Write model", .Primary, enabled = blocked == "" && !busy) {
-			face_write_start()
-		}
-		if hovered(clay.ID("face-write")) {
-			tooltip(blocked != "" ? blocked : "Write model · Ctrl+Enter", .Regular)
-		}
+		ui.work.file = s.paths[FACE_TARGET] != "" ? s.paths[FACE_TARGET] : s.paths[FACE_SOURCE]
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 	}
-	work_status(busy ? "Writing model…" : blocked)
+	switch {
+	case s.ran != nil && job_done(s.ran) && !s.ran.ok && s.running == nil && !s.stale:
+		work_status(s.ran.error, .Error)
+	case s.writing != nil:
+		work_status("Saving…")
+	case s.running != nil:
+		work_status("Fitting the shapes…")
+	case:
+		work_status(face_blocked())
+	}
 	work_command(face_command())
 }
 
@@ -601,23 +585,11 @@ face_header :: proc() {
 face_main :: proc() {
 	s := &app.face
 	if clay.UI(clay.ID("face-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.theme.viewport}) {
-		face_result_banner()
 		for side in 0 ..< 2 {
 			if s.open_error[side] != "" {
 				if banner(.Error) {
 					glyph(.Error)
 					banner_body(side == FACE_SOURCE ? "face-source-error" : "face-target-error", s.open_error[side])
-				}
-			}
-		}
-		if s.ran != nil && job_done(s.ran) && !s.ran.ok && s.running == nil && !s.stale {
-			if banner(.Error) {
-				glyph(.Error)
-				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-					banner_body("face-fit-error", s.ran.error)
-					if button("face-fit-copy", "Copy details") {
-						copy_text(s.ran.error)
-					}
 				}
 			}
 		}
@@ -636,8 +608,9 @@ face_main :: proc() {
 			if segmented("face-angle", PREVIEW_ANGLES[:], &angle) {
 				s.camera.angle = View_Angle(angle)
 			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("face-reset-view", "Reset view", size = SIZE_SMALL) {
+			if view_menu() {
+			}
+			if view_reset_asked() {
 				s.camera = face_camera_default()
 			}
 		}
@@ -654,14 +627,14 @@ face_main :: proc() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 					label(elide(sh.name, .Regular, pxu(SIZE_SMALL), room), ui.theme.text, SIZE_SMALL, .Regular, .None)
 				}
-				if clay.UI()({layout = {sizing = {fixed(124), fit()}}}) {
+				if clay.UI()({layout = {sizing = {fixed(160), fit()}}}) {
 					weight := s.weights[s.selected] * 100
 					if scrub("face-weight", "Weight %", &weight, 1, 0, 100, index = u32(s.selected)) {
 						s.weights[s.selected] = weight / 100
 						face_preview_pose()
 					}
 				}
-				if link("face-selected-rest", "Reset", size = SIZE_SMALL) {
+				if button("face-selected-rest", "Rest", enabled = s.weights[s.selected] != 0) {
 					s.weights[s.selected] = 0
 					face_preview_pose()
 				}
@@ -883,72 +856,38 @@ face_list_jobs :: proc(side: int) -> domain.Hand_Edits_At {
 face_empty :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("face-drop"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
 		backgroundColor = ui.dragging ? t.selection : t.viewport,
 	}) {
-		heading("Transfer expressions and visemes")
-		muted("Drop the source head first, then the target.", SIZE_SMALL)
-		if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_2)}}) {
-			if button("face-drop-source", "Open source…") {
-				dialog_open_file(.Face_Source)
-			}
-			if button("face-drop-target", "Open target…") {
-				dialog_open_file(.Face_Target)
-			}
+		label("Drop a head that has expressions", t.text, SIZE_TITLE, .Semibold)
+		muted("Then the head that gets them. FBX, glTF, GLB, VRM, DMX or VMDL")
+		if button("face-drop-source", "Open…", .Primary) {
+			dialog_open_file(.Face_Source)
 		}
+		act_tip(clay.ID("face-drop-source"), .Open)
 	}
 }
 
-// What the last write did, or why it failed.
+// What the last save did, or why it failed.
 @(private = "file")
 face_result_banner :: proc() {
 	s := &app.face
-	t := ui.theme
 	job := s.written
 	if job == nil {
 		return
 	}
-	if !job.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-				body(job.error)
-				if row() {
-					if button("face-result-copy", "Copy details") {
-						copy_text(job.error)
-					}
-					if button("face-result-dismiss", "Dismiss") {
-						job_drop(&s.written)
-					}
-				}
-			}
+	text, file := job.error, ""
+	notes: [1]string
+	count := 0
+	if job.ok {
+		file = job.face.written.vmdl
+		text = fmt.tprintf("Saved %s with its shapes and visemes", filepath.base(file))
+		if job.face.markers != "" {
+			notes[0], count = "The markers you moved are kept beside it.", 1
 		}
-		return
 	}
-	written := job.face.written
-	if banner(.Success) {
-		glyph(.Success)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Wrote %s with its shapes and visemes", filepath.base(written.vmdl)))
-			label(elide(written.vmdl, .Regular, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
-			if beside := len(written.files) - 1; beside > 0 {
-				muted(fmt.tprintf("and %s beside it: its mesh, materials and textures", presenters.plural(beside, "file", "files")), SIZE_SMALL)
-			}
-			if job.face.markers != "" {
-				label(elide(job.face.markers, .Regular, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("face-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
-			}
-			if row() {
-				if button("face-result-show", show_in_file_manager_label()) {
-					open_path(filepath.dir(written.vmdl))
-				}
-				if button("face-result-copy-path", "Copy path") {
-					copy_text(written.vmdl)
-				}
-				if button("face-result-dismiss", "Dismiss") {
-					job_drop(&s.written)
-				}
-			}
-		}
+	if result_notice("face-result", job.ok, text, file, notes[:count], {.Ragdoll, .Sway, .Publish}) {
+		job_drop(&s.written)
 	}
 }
 
@@ -1028,45 +967,50 @@ face_shapes_panel :: proc(docked: bool) {
 		sh := &shapes[s.selected]
 		target := face_file(FACE_TARGET)
 		words := domain.face_quality_words(sh.quality, context.temp_allocator)
-		label(break_long_words(sh.name, .Regular, pxu(SIZE_SMALL), px(212)), t.text, SIZE_SMALL, .Regular)
-		if row() {
-			muted("Max. movement", SIZE_SMALL)
-			label(presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0), t.text, SIZE_SMALL, .Regular, .None)
-		}
+		muted(fmt.tprintf("Moves up to %s", presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0)), SIZE_SMALL)
 		if words != "" {
 			muted(words, SIZE_SMALL)
 		}
-	} else {
-		muted("Drag a slider to pose both heads.", SIZE_SMALL)
 	}
 }
 
 @(private = "file")
 face_side :: proc(docked: bool) {
 	s := &app.face
-	if clay.UI(clay.ID("face-side"))(mesh_dock()) {
-		fitted := face_result() != nil
-		if fitted && !docked && disclosure("face-shapes-section", "Shapes", &s.closed.shapes) {
-			face_shapes_panel(false)
-		}
-		if disclosure("face-source-section", "Source", &s.closed.heads[FACE_SOURCE]) {
-			face_head_panel(FACE_SOURCE)
-		}
-		if disclosure("face-target-section", "Target", &s.closed.heads[FACE_TARGET]) {
-			face_head_panel(FACE_TARGET)
-		}
-		if disclosure("face-output-section", "Output", &s.closed.output) {
-			face_output_panel()
-		}
-		if fitted {
-			if disclosure("face-parts-section", "Preview visibility", &s.closed.parts) {
-				face_parts_panel()
+	if face_none() {
+		return
+	}
+	fitted := face_result() != nil
+	if side_panel("face-side") {
+		if side_scroll("face-settings") {
+			if fitted {
+				if !docked && disclosure("face-shapes-section", "Shapes", &s.closed.shapes) {
+					face_shapes_panel(false)
+				}
+				if disclosure("face-warnings-section", "To look at", &s.closed.warnings) {
+					face_warnings_panel()
+				}
+				if disclosure("face-markers-section", "Markers", &s.closed.markers) {
+					face_markers_panel()
+				}
+				if disclosure("face-parts-section", "Hide in the view", &s.closed.parts) {
+					face_parts_panel()
+				}
 			}
-			if disclosure("face-warnings-section", "Warnings", &s.closed.warnings) {
-				face_warnings_panel()
+			for side in 0 ..< 2 {
+				if face_file(side) != nil && disclosure(side == FACE_SOURCE ? "face-source-section" : "face-target-section", side == FACE_SOURCE ? "The head it is from" : "The head it goes onto", &s.closed.heads[side]) {
+					face_head_panel(side)
+				}
 			}
-			if disclosure("face-markers-section", "Markers", &s.closed.markers) {
-				face_markers_panel()
+		}
+		if side_foot() {
+			face_result_banner()
+			if s.paths[FACE_TARGET] != "" {
+				save_place("face-output", &s.output, .Face_Output)
+			}
+			foot_state(busy = s.writing != nil || s.running != nil)
+			if main_button("face-write", "Save model", enabled = face_blocked() == "" && s.writing == nil) {
+				face_write_start()
 			}
 		}
 	}
@@ -1076,7 +1020,6 @@ face_side :: proc(docked: bool) {
 // preview so the eyes and the mouth can be seen.
 @(private = "file")
 face_parts_panel :: proc() {
-	t := ui.theme
 	if column(SPACE_2) {
 		result := face_result()
 		index: u32 = 0
@@ -1089,7 +1032,7 @@ face_parts_panel :: proc() {
 				key := face_part_key(i)
 				shown := !face_part_hidden(side, key)
 				if row(SPACE_2) {
-					if check("face-part-shown", fmt.tprintf("%s · %s", side == FACE_SOURCE ? "Source" : "Target", face_part_label(head, c)), &shown, index = index) {
+					if check("face-part-shown", fmt.tprintf("%s: %s", side == FACE_SOURCE ? "From" : "Onto", face_part_label(head, c)), &shown, index = index) {
 						face_part_hide(side, key, !shown)
 					}
 				}
@@ -1099,7 +1042,7 @@ face_parts_panel :: proc() {
 		if index == 0 {
 			muted("No accessories covering the face.", SIZE_SMALL)
 		} else {
-			muted("Hidden parts stay in the model.", SIZE_SMALL)
+			tip("They stay in the model.")
 		}
 	}
 }
@@ -1159,42 +1102,25 @@ face_part_hide :: proc(side: int, key: string, hide: bool) {
 
 @(private = "file")
 face_head_panel :: proc(side: int) {
-	s := &app.face
-	t := ui.theme
 	source := side == FACE_SOURCE
-	if column(SPACE_2) {
-		if s.paths[side] == "" {
-			muted(source ? "Ctrl+O · A head with blend shapes, morphs or expressions. FBX, glTF, GLB, VRM, DMX or VMDL." : "Ctrl+Shift+O · The mesh to receive the shapes. FBX, glTF, GLB, VRM, DMX, OBJ, or a VMDL made of one of them.", SIZE_SMALL)
-			return
+	file := face_file(side)
+	rows := make([dynamic][]string, context.temp_allocator)
+	append(&rows, []string{"Triangles", fmt.tprintf("%d", file.triangles)})
+	if source {
+		names := make([]string, len(file.shapes), context.temp_allocator)
+		for sh, i in file.shapes {
+			names[i] = sh.name
 		}
-		path_line(source ? "face-path-source" : "face-path-target", s.paths[side], t.text)
-		if s.opening[side] != nil {
-			progress_bar(-1)
-			return
-		}
-		file := face_file(side)
-		if file == nil {
-			return
-		}
-		rows := make([dynamic][]string, context.temp_allocator)
-		append(&rows, []string{"Triangles", fmt.tprintf("%d", file.triangles)})
-		if source {
-			names := make([]string, len(file.shapes), context.temp_allocator)
-			for sh, i in file.shapes {
-				names[i] = sh.name
-			}
-			convention := domain.face_convention(names, len(file.frames) > 0)
-			append(&rows, []string{"Shapes", fmt.tprintf("%d, named as %s", len(file.shapes), domain.FACE_CONVENTION_NAMES[convention])})
-		}
-		if result := face_result(); result != nil {
-			head := source ? &result.transfer.source : &result.transfer.target
-			notes := source ? result.transfer.source_notes : result.transfer.target_notes
-			append(&rows, []string{"Looks", domain.FACE_FRONT_NAMES[head.front]})
-			append(&rows, []string{"Markers", fmt.tprintf("eyes from %s, mouth from %s", notes.eyes, notes.mouth)})
-		}
-		append(&rows, []string{"Read in", fmt.tprintf("%.2f s", file.seconds)})
-		key_values(rows[:], mono_values = false, label_width = 80)
+		convention := domain.face_convention(names, len(file.frames) > 0)
+		append(&rows, []string{"Shapes", fmt.tprintf("%d, named as %s", len(file.shapes), domain.FACE_CONVENTION_NAMES[convention])})
 	}
+	if result := face_result(); result != nil {
+		head := source ? &result.transfer.source : &result.transfer.target
+		notes := source ? result.transfer.source_notes : result.transfer.target_notes
+		append(&rows, []string{"Looks", domain.FACE_FRONT_NAMES[head.front]})
+		append(&rows, []string{"Markers", fmt.tprintf("eyes from %s, mouth from %s", notes.eyes, notes.mouth)})
+	}
+	key_values(rows[:])
 }
 
 // What is wrong, shape by shape and with the fit, in the CLI's words.
@@ -1263,7 +1189,7 @@ face_markers_panel :: proc() {
 			s.markers = {}
 			s.stale = true
 		}
-		muted("Drag a marker on either head to refit. Esc deselects.", SIZE_SMALL)
+		tip("Drag a marker on either head to refit. Esc deselects.")
 		source, ok_s := face_markers_of(FACE_SOURCE)
 		target, ok_t := face_markers_of(FACE_TARGET)
 		if !ok_s || !ok_t {
@@ -1306,18 +1232,3 @@ face_markers_panel :: proc() {
 	}
 }
 
-@(private = "file")
-face_output_panel :: proc() {
-	s := &app.face
-	t := ui.theme
-	if column(SPACE_2) {
-		label("New model", t.text_muted, SIZE_SMALL, wrap = .None)
-		if row() {
-			_ = field("face-output", &s.output, "head_face.vmdl", path = true)
-			if button("face-output-choose", "Choose…") {
-				dialog_save_file(.Face_Output)
-			}
-		}
-		muted("Writes the target with morphs and lip-sync visemes. Existing files are never overwritten.", SIZE_SMALL)
-	}
-}

@@ -66,7 +66,7 @@ Gibs_State :: struct {
 	// A shot's fall stops here, seconds; 0 runs on.
 	fall_to:     f32,
 	closed:      struct {
-		cuts, parts, part, preset, cut, inside, open, physics, breaking, game, second, output, model, pieces: bool,
+		cuts, parts, part, cut, inside, fine, open, physics, breaking, game, model, pieces: bool,
 	},
 }
 
@@ -88,6 +88,7 @@ gibs_open_window :: proc() {
 	context.allocator = windows[.Gibs].ctx.allocator
 	s.started = true
 	s.selected, s.part, s.cut, s.split = -1, -1, -1, -1
+	s.closed = {inside = true, fine = true, open = true, physics = true, breaking = true, game = true, model = true}
 	s.camera = lod_camera_default()
 	s.start = usecases.gibs_defaults()
 	gibs_use(s.start)
@@ -425,7 +426,7 @@ gibs_frame :: proc() {
 	if clay.UI(clay.ID("gibs-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		gibs_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			docked := gibs_result() != nil && workspace_width() >= 944
+			docked := gibs_result() != nil && work_docks()
 			if row, shown := model_list_dock(.Gibs, s.path, s.opened == nil && s.opening == nil); shown {
 				docked = false
 				if row != nil {
@@ -451,32 +452,30 @@ gibs_frame :: proc() {
 }
 
 @(private = "file")
-gibs_summary :: proc() -> string {
-	result := gibs_result()
-	if result == nil {
-		return ""
-	}
-	return fmt.tprintf("%s · %s tris · %s", presenters.plural(len(result.bodies), "piece", "pieces"), presenters.lod_count_text(result.triangles), presenters.gibs_kilograms(result.mass))
-}
-
-@(private = "file")
 gibs_header :: proc() {
 	s := &app.gibs
-	blocked := gibs_blocked()
-	busy := s.writing != nil
-	if workbar(s.path) {
-		if button("gibs-open", "Open…") {
-			dialog_open_file(.Gibs_Model)
-		}
-		model_list_button(.Gibs)
-		if button("gibs-write", busy ? "Exporting…" : "Export", .Primary, enabled = blocked == "" && !busy) {
-			gibs_write_start()
-		}
-		if hovered(clay.ID("gibs-write")) {
-			tooltip(blocked != "" ? blocked : "Write the model and its pieces · Ctrl+Enter", .Regular)
+	if workbar() {
+		open_button("gibs-open", .Gibs_Model, .Gibs)
+		work_file(s.path)
+		if gibs_result() != nil {
+			undo, redo := undo_buttons(len(s.undo) > 0, len(s.redo) > 0)
+			if undo || redo {
+				history_go(undo)
+			}
 		}
 	}
-	work_status(busy ? "Exporting…" : blocked)
+	switch {
+	case gibs_problem() != "":
+		work_status(gibs_problem(), .Error)
+	case s.built != nil && job_done(s.built) && !s.built.ok:
+		work_status(s.built.error, .Error)
+	case s.writing != nil:
+		work_status("Saving…")
+	case s.building != nil:
+		work_status("Cutting the pieces…")
+	case:
+		work_status(gibs_blocked())
+	}
 	work_command(gibs_command())
 }
 
@@ -485,22 +484,15 @@ gibs_main :: proc() {
 	s := &app.gibs
 	t := ui.theme
 	if clay.UI(clay.ID("gibs-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
-		gibs_banner()
 		if s.open_error != "" {
 			if banner(.Error) {
 				glyph(.Error)
 				banner_body("gibs-open-error", s.open_error)
 			}
 		}
-		if s.built != nil && job_done(s.built) && !s.built.ok {
-			if banner(.Error) {
-				glyph(.Error)
-				banner_body("gibs-cut-error", s.built.error)
-			}
-		}
 		if s.opened == nil && s.opening == nil {
 			if row, shown := model_list_main(.Gibs, s.path, true); !shown {
-				gibs_empty()
+				empty_view("gibs-drop", "Drop a model to break", "VMDL, FBX, glTF, GLB, OBJ or DMX", .Gibs_Model)
 			} else if row != nil {
 				gibs_open_file(row.path)
 			}
@@ -518,18 +510,19 @@ gibs_main :: proc() {
 			if segmented("gibs-angle", PREVIEW_ANGLES[:], &angle) {
 				s.camera.angle = View_Angle(angle)
 			}
+			if result != nil {
+				gibs_edit_strip()
+			}
 			show := int(s.show)
 			if segmented("gibs-show", GIBS_SHOW_NAMES[:], &show, enabled = result != nil) {
 				s.show = Gibs_Show(show)
 				windows[.Gibs].again = true
 			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("gibs-reset-view", "Reset view", size = SIZE_SMALL) {
+			if view_menu() {
+			}
+			if view_reset_asked() {
 				s.camera = lod_camera_default()
 			}
-		}
-		if result != nil {
-			gibs_edit_strip()
 		}
 		canvas := clay.ID("gibs-canvas")
 		// A line or a handle being dragged does not turn the view.
@@ -642,89 +635,46 @@ gibs_overlay :: proc() {
 	}
 }
 
-@(private = "file")
-gibs_empty :: proc() {
-	t := ui.theme
-	if clay.UI(clay.ID("gibs-drop"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = ui.dragging ? t.selection : t.viewport,
-	}) {
-		heading("Drop a model to cut it into pieces")
-		muted("VMDL, FBX, glTF, GLB, OBJ or DMX", SIZE_SMALL)
-		if button("gibs-drop-open", "Open model…") {
-			dialog_open_file(.Gibs_Model)
-		}
-		muted("Ctrl+O", SIZE_SMALL)
-	}
-}
-
-// What the last export did, or why it failed.
+// What the last save did, or why it failed.
 @(private = "file")
 gibs_banner :: proc() {
 	s := &app.gibs
-	t := ui.theme
 	job := s.written
 	if job == nil {
 		return
 	}
-	written := job.gibs.written
-	if banner(job.ok ? .Success : .Error) {
-		glyph(job.ok ? .Success : .Error)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			if job.ok {
-				pieces := 0
-				for f in written.files {
-					pieces += f.kind == .Mesh && filepath.base(filepath.dir(f.path)) == "gibs" ? 1 : 0
-				}
-				character := ""
-				for f in written.files {
-					character = strings.has_suffix(f.path, ".gibs") ? f.path : character
-				}
-				if character != "" {
-					body(fmt.tprintf("Wrote %s and its parts", filepath.base(character)))
-				} else {
-					body(fmt.tprintf("Wrote %s and %s", filepath.base(written.model_file), presenters.plural(pieces, "piece", "pieces")))
-				}
-				label(elide(written.model_file, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("gibs-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
-				if written.prefab != "" {
-					label(fmt.tprintf("Drag %s into a scene to try it.", filepath.base(written.prefab)), t.text_muted, SIZE_SMALL)
-				}
-				for n in written.notes {
-					label(n, t.text_muted, SIZE_SMALL)
-				}
-			} else {
-				body(job.error)
-			}
-			if row() {
-				if job.ok {
-					if button("gibs-result-show", show_in_file_manager_label()) {
-						open_path(filepath.dir(written.model_file))
-					}
-					if button("gibs-result-path", "Copy path") {
-						copy_text(written.model_file)
-					}
-				} else if button("gibs-result-copy", "Copy details") {
-					copy_text(job.error)
-				}
-				if button("gibs-result-dismiss", "Dismiss") {
-					job_drop(&s.written)
-				} else if job.ok {
-					gibs_next(written.model_file)
-				}
-			}
+	text, file := job.error, ""
+	notes := make([dynamic]string, context.temp_allocator)
+	if job.ok {
+		written := job.gibs.written
+		file = written.model_file
+		pieces, character := 0, ""
+		for f in written.files {
+			pieces += f.kind == .Mesh && filepath.base(filepath.dir(f.path)) == "gibs" ? 1 : 0
+			character = strings.has_suffix(f.path, ".gibs") ? f.path : character
 		}
+		if character != "" {
+			text = fmt.tprintf("Saved %s and its parts", filepath.base(character))
+		} else {
+			text = fmt.tprintf("Saved %s and %s", filepath.base(file), presenters.plural(pieces, "piece", "pieces"))
+		}
+		if written.prefab != "" {
+			append(&notes, fmt.tprintf("Drag %s into a scene to try it.", filepath.base(written.prefab)))
+		}
+		append(&notes, ..written.notes)
+	}
+	if result_notice("gibs-result", job.ok, text, file, notes[:], {.Lod, .Publish}) {
+		job_drop(&s.written)
+	} else if job.ok {
+		gibs_next(file)
 	}
 }
 
-// After an export: the next prop that does not break yet.
+// After a save: the next prop that does not break yet.
 @(private = "file")
 gibs_next :: proc(written: string) {
 	next := model_list_next(.Gibs, app.gibs.path, written)
-	if next == nil {
-		return
-	}
-	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-	if link("gibs-next", fmt.tprintf("Next prop: %s", next.name)) {
+	if next != nil && link("gibs-next", fmt.tprintf("Next prop: %s", next.name), size = SIZE_SMALL) {
 		gibs_open_file(next.path)
 	}
 }
@@ -747,11 +697,11 @@ gibs_placed_note :: proc() {
 	if model == nil || model.uses_without_prop == 0 {
 		return
 	}
-	if banner(.Info) {
-		glyph(.Info)
+	if row(SPACE_2) {
+		glyph(.Info, SIZE_SMALL)
 		times := model.uses_without_prop == 1 ? "once" : fmt.tprintf("%d times", model.uses_without_prop)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			body(fmt.tprintf("Placed %s without a Prop component. It only breaks where it has one.", times))
+			label(fmt.tprintf("Placed %s without a Prop component. It only breaks where it has one.", times), ui.theme.text, SIZE_SMALL)
 		}
 	}
 }
@@ -761,55 +711,61 @@ gibs_placed_note :: proc() {
 @(private = "file")
 gibs_side :: proc(docked: bool) {
 	s := &app.gibs
-	if clay.UI(clay.ID("gibs-side"))(mesh_dock()) {
-		if row() {
-			section_label("Settings")
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("gibs-defaults", "Defaults", size = SIZE_SMALL) {
-				gibs_use(s.start)
+	session := gibs_session()
+	if session == nil {
+		return
+	}
+	result := gibs_result()
+	character := result != nil && result.character
+	if side_panel("gibs-side") {
+		if side_scroll("gibs-settings") {
+			gibs_placed_note()
+			if gibs_edit_selected() && disclosure("gibs-part-section", gibs_edit_title(), &s.closed.part, remember = false) {
+				gibs_edit_panel()
+			}
+			if disclosure("gibs-cut-section", "How it breaks", &s.closed.cut) {
+				if !character {
+					gibs_presets_panel()
+				}
+				gibs_cut_panel()
+			}
+			if disclosure("gibs-inside-section", "Inside", &s.closed.inside) {
+				gibs_inside_panel()
+			}
+			if disclosure("gibs-fine-section", "Fine-tune the cut", &s.closed.fine) {
+				gibs_fine_panel()
+			}
+			if disclosure("gibs-open-section", "Open and hollow parts", &s.closed.open) {
+				gibs_hollow_panel()
+			}
+			if disclosure("gibs-physics-section", "Weight and collision", &s.closed.physics) {
+				gibs_physics_panel()
+			}
+			if !character && disclosure("gibs-breaking-section", "What breaks it", &s.closed.breaking) {
+				gibs_breaking_panel()
+			}
+			if disclosure("gibs-game-section", "In the game", &s.closed.game) {
+				gibs_game_panel()
+			}
+			if !docked && result != nil {
+				gibs_tree()
+			}
+			if disclosure("gibs-model-section", "Model", &s.closed.model) {
+				gibs_model_panel()
 			}
 		}
-		gibs_placed_note()
-		if gibs_edit_selected() && disclosure("gibs-part-section", gibs_edit_title(), &s.closed.part) {
-			gibs_edit_panel()
-		}
-		result := gibs_result()
-		character := result != nil && result.character
-		if !character && disclosure("gibs-preset-section", "Presets", &s.closed.preset) {
-			gibs_presets_panel()
-		}
-		if disclosure("gibs-cut-section", "Cutting", &s.closed.cut) {
-			gibs_cut_panel()
-		}
-		if problem := gibs_problem(); problem != "" {
-			if banner(.Error) {
-				glyph(.Error)
-				banner_body("gibs-problem", problem)
+		if side_foot() {
+			gibs_banner()
+			vmdl := session.source.kind == .VMDL
+			mode := s.into_model ? 0 : 1
+			if save_place("gibs-output", &s.output, .Gibs_Output, vmdl ? &mode : nil) {
+				s.into_model = mode == 0
 			}
-		}
-		if disclosure("gibs-inside-section", "Inside faces", &s.closed.inside) {
-			gibs_inside_panel()
-		}
-		if disclosure("gibs-open-section", "Open and hollow parts", &s.closed.open) {
-			gibs_hollow_panel()
-		}
-		if disclosure("gibs-physics-section", "Piece physics", &s.closed.physics) {
-			gibs_physics_panel()
-		}
-		if !character && disclosure("gibs-breaking-section", "What breaks it", &s.closed.breaking) {
-			gibs_breaking_panel()
-		}
-		if !character && disclosure("gibs-game-section", "Pieces in the game", &s.closed.game) {
-			gibs_game_panel()
-		}
-		if disclosure("gibs-output-section", "Output", &s.closed.output) {
-			gibs_output_panel()
-		}
-		if s.path != "" && disclosure("gibs-model-section", "Model", &s.closed.model) {
-			gibs_model_panel()
-		}
-		if !docked && result != nil {
-			gibs_tree()
+			switch_row("gibs-prefab", "With a prefab to drag into a scene", &s.settings.prefab)
+			foot_state(busy = s.writing != nil || s.building != nil)
+			if main_button("gibs-write", "Save pieces", enabled = gibs_blocked() == "" && s.writing == nil) {
+				gibs_write_start()
+			}
 		}
 	}
 }
@@ -848,7 +804,6 @@ int_scrub :: proc(id, caption: string, value: ^int, lo, hi: int) -> bool {
 
 switch_row :: proc(id, caption: string, value: ^bool) -> bool {
 	return check(id, caption, value)
-	return false
 }
 
 @(private = "file")
@@ -860,19 +815,13 @@ gibs_presets_panel :: proc() {
 		.Vase             = "Vase",
 		.Brick_Wall       = "Brick wall",
 		.Metal_Barrel     = "Metal barrel",
-		.Explosive_Barrel = "Explosive barrel",
+		.Explosive_Barrel = "Explosive",
 	}
-	for first := 0; first < len(usecases.Gibs_Preset); first += 3 {
-		if row(SPACE_1) {
-			for k in first ..< min(first + 3, len(usecases.Gibs_Preset)) {
-				p := usecases.Gibs_Preset(k)
-				if button("gibs-preset", names[p], index = u32(k)) {
-					gibs_use(usecases.gibs_preset(p, s.settings))
-				}
-			}
-		}
+	at := -1
+	if choices("gibs-preset", slice.enumerated_array(&names), &at, 3) {
+		gibs_use(usecases.gibs_preset(usecases.Gibs_Preset(at), s.settings))
 	}
-	muted("A preset fills in the settings below. Change any of them after.", SIZE_SMALL)
+	tip("Like one of these: fills in all the settings. Change any of them after.")
 }
 
 @(private = "file")
@@ -884,37 +833,18 @@ gibs_cut_panel :: proc() {
 		if session := gibs_session(); session != nil && usecases.gibs_has_limbs(session^) {
 			gibs_limbs_row(session)
 		}
-		// Two rows share one choice.
-		names := [2][]string{{"Auto", "Only my cuts", "Its parts"}, {"Glass", "Wood", "Stone", "Metal"}}
-		styles := [2][]domain.Fracture_Style{{.Auto, .Cuts, .Parts}, {.Glass, .Wood, .Stone, .Metal}}
-		for group, i in names {
-			style := -1
-			for k, at in styles[i] {
-				style = k == o.style ? at : style
-			}
-			if segmented(i == 0 ? "gibs-style" : "gibs-style-more", group, &style) {
-				o.style = styles[i][style]
-				s.stale = true
-			}
+		names := [?]string{"Auto", "My cuts", "Its parts", "Glass", "Wood", "Stone", "Metal"}
+		styles := [?]domain.Fracture_Style{.Auto, .Cuts, .Parts, .Glass, .Wood, .Stone, .Metal}
+		about := [?]string{"", "Breaks only where you slice it. Raise Pieces for smaller chunks.", "Comes apart into its own separate parts.", "Shards that run from where it is hit.", "Splinters along the grain.", "Chunks.", "Bent plates."}
+		style := 0
+		for k, at in styles {
+			style = k == o.style ? at : style
 		}
-	}
-	if result != nil && o.style == .Auto {
-		muted(fmt.tprintf("%s.", result.cut.reason), SIZE_SMALL)
-	}
-	if o.style == .Cuts {
-		muted("Breaks where you cut it. Raise Pieces for smaller chunks.", SIZE_SMALL)
-	} else if o.style != .Parts {
-		if row() {
-			label("Separate parts", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-			parts := int(o.parts)
-			if segmented("gibs-parts", {"Auto", "On", "Off"}, &parts) {
-				o.parts = domain.Fracture_Parts(parts)
-				s.stale = true
-			}
+		if choices("gibs-style", names[:], &style) {
+			o.style = styles[style]
+			s.stale = true
 		}
-		muted("On breaks each loose part, such as a plank, by itself.", SIZE_SMALL)
-	} else {
-		muted("The model comes apart into its own separate parts.", SIZE_SMALL)
+		tip(style == 0 && result != nil ? fmt.tprintf("%s.", result.cut.reason) : about[style])
 	}
 	count := o.count
 	if count == 0 {
@@ -923,6 +853,42 @@ gibs_cut_panel :: proc() {
 	if int_scrub("gibs-count", o.count == 0 ? "Pieces (auto)" : "Pieces", &count, 1, domain.FRACTURE_MOST_PIECES) {
 		o.count = count
 		s.stale = true
+	}
+	if p, set := o.impact.?; set && result != nil && !result.character {
+		if row() {
+			label(fmt.tprintf("Hit at %.1f, %.1f, %.1f", p.x, p.y, p.z), ui.theme.text, SIZE_SMALL)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if link("gibs-impact-reset", "At its middle", size = SIZE_SMALL) {
+				o.impact = nil
+				s.stale = true
+			}
+		}
+	}
+	section_reset("gibs-cut-reset", {"style", "parts", "pieces", "variation", "smallest", "seed", "impact", "grain", "slices", "choices", "for"})
+}
+
+// What a good default makes few people change.
+@(private = "file")
+gibs_fine_panel :: proc() {
+	s := &app.gibs
+	o := &s.settings.cut
+	result := gibs_result()
+	if property_row("Made as") {
+		kind := int(s.settings.made_for)
+		if choices("gibs-for", {"Auto", "Prop", "Character"}, &kind) {
+			s.settings.made_for = usecases.Gibs_For(kind)
+			s.stale = true
+		}
+	}
+	if o.style != .Cuts && o.style != .Parts {
+		if property_row("Loose parts") {
+			parts := int(o.parts)
+			if choices("gibs-parts", {"Auto", "On", "Off"}, &parts) {
+				o.parts = domain.Fracture_Parts(parts)
+				s.stale = true
+			}
+		}
+		tip("On breaks each loose part, such as a plank, by itself.")
 	}
 	// Cuts alone leave nothing to vary.
 	whole := o.style == .Cuts && o.count == 0 && len(o.choices) == 0
@@ -945,17 +911,6 @@ gibs_cut_panel :: proc() {
 				s.stale = true
 			}
 		}
-		p, set := o.impact.?
-		if result != nil && !result.character {
-			if row() {
-				label(set ? fmt.tprintf("Hit at %.1f, %.1f, %.1f", p.x, p.y, p.z) : "Hit at its middle", ui.theme.text, SIZE_SMALL)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if set && link("gibs-impact-reset", "Middle", size = SIZE_SMALL) {
-					o.impact = nil
-					s.stale = true
-				}
-			}
-		}
 		wood := o.style == .Wood
 		if result != nil {
 			for piece in result.cut.pieces {
@@ -963,20 +918,18 @@ gibs_cut_panel :: proc() {
 			}
 		}
 		if wood {
-			if row() {
-				label("Grain", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+			if property_row("Grain") {
 				g, given := o.grain.?
 				at := !given ? 0 : g == {1, 0, 0} ? 1 : g == {0, 1, 0} ? 2 : g == {0, 0, 1} ? 3 : -1
-				if segmented("gibs-grain", {"Auto", "X", "Y", "Z"}, &at) {
+				if choices("gibs-grain", {"Auto", "X", "Y", "Z"}, &at) {
 					axes := [4]Maybe([3]f32){nil, [3]f32{1, 0, 0}, [3]f32{0, 1, 0}, [3]f32{0, 0, 1}}
 					o.grain = axes[at]
 					s.stale = true
 				}
 			}
-			muted("Auto runs it along each part's longest side.", SIZE_SMALL)
+			tip("Auto runs it along each part's longest side.")
 		}
 	}
-	section_reset("gibs-cut-reset", {"style", "parts", "pieces", "variation", "smallest", "seed", "impact", "grain", "slices", "choices", "for"})
 }
 
 @(private = "file")
@@ -997,15 +950,14 @@ gibs_inside_panel :: proc() {
 gibs_hollow_panel :: proc() {
 	s := &app.gibs
 	o := &s.settings.cut
-	if row() {
-		label("Openings", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+	if property_row("Openings") {
 		at := int(o.openings)
-		if segmented("gibs-openings", {"Auto", "Close", "Sheet"}, &at) {
+		if choices("gibs-openings", {"Auto", "Close", "Sheet"}, &at) {
 			o.openings = domain.Fracture_Openings(at)
 			s.stale = true
 		}
 	}
-	muted("Close fills a hole in the mesh. Sheet gives an open surface a thickness.", SIZE_SMALL)
+	tip("Close fills a hole in the mesh. Sheet gives an open surface a thickness.")
 	thickness := o.thickness
 	if result := gibs_result(); thickness <= 0 && result != nil {
 		thickness = domain.fracture_thickness(result.cut.diagonal)
@@ -1018,10 +970,9 @@ gibs_hollow_panel :: proc() {
 		section_reset("gibs-open-reset", {"openings", "thickness", "wall"})
 		return
 	}
-	if row() {
-		label("Inside", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+	if property_row("Inside") {
 		at := o.wall < 0 ? 0 : o.wall == 0 ? 1 : 2
-		if segmented("gibs-wall", {"Auto", "Solid", "Hollow"}, &at) {
+		if choices("gibs-wall", {"Auto", "Solid", "Hollow"}, &at) {
 			o.wall = at == 0 ? -1 : at == 1 ? 0 : 0.5
 			s.stale = true
 		}
@@ -1029,18 +980,16 @@ gibs_hollow_panel :: proc() {
 	if o.wall > 0 {
 		s.stale |= scrub("gibs-wall-size", "Walls (in)", &o.wall, 0.05, 0.01, 100)
 	}
-	muted("Hollow cuts a solid part as a shell. Auto does so for metal, glass that is not a pane and thick wood.", SIZE_SMALL)
+	tip("Hollow cuts a solid part as a shell. Auto does so for metal, glass that is not a pane and thick wood.")
 	section_reset("gibs-open-reset", {"openings", "thickness", "wall"})
 }
 
 @(private = "file")
 gibs_physics_panel :: proc() {
 	s := &app.gibs
-	t := ui.theme
 	result := gibs_result()
-	if row() {
-		label("Surface", t.text_muted, SIZE_SMALL)
-		if field("gibs-surface", &s.surface, "From the material", path = true) {
+	if property_row("Surface") {
+		if suggest_field("gibs-surface", &s.surface, .Own, "From the material", gibs_session().surfaces) {
 			s.settings.surface = strings.clone(strings.trim_space(field_text(&s.surface)), ui.ctx.allocator)
 			s.stale = true
 		}
@@ -1055,14 +1004,13 @@ gibs_physics_panel :: proc() {
 	}
 	s.stale |= int_scrub("gibs-hulls", "Max. hulls per piece", &s.settings.hulls, 1, 16)
 	if result == nil || !result.character {
-		if row() {
-			label("Whole model", t.text_muted, SIZE_SMALL, wrap = .None)
+		if property_row("Whole model") {
 			at := int(s.settings.collision)
-			if segmented("gibs-collision", {"Auto", "Keep", "Make"}, &at) {
+			if choices("gibs-collision", {"Auto", "Keep", "Make"}, &at) {
 				s.settings.collision = usecases.Gibs_Collision(at)
 			}
 		}
-		muted("Auto keeps the model's own collision and makes one when it has none. A model without collision cannot be hit.", SIZE_SMALL)
+		tip("Auto keeps the model's own collision and makes one when it has none. A model without collision cannot be hit.")
 	}
 	section_reset("gibs-physics-reset", {"surface", "mass", "hulls", "collision"})
 }
@@ -1074,19 +1022,18 @@ gibs_breaking_panel :: proc() {
 	scrub("gibs-health", "Health", &o.health, 1, 1, 100_000)
 	scrub("gibs-speed", "Impact speed (in/s)", &o.impact_speed, 10, 1, 100_000)
 	scrub("gibs-damage", o.impact_damage <= 0 ? "Impact damage (by mass)" : "Impact damage", &o.impact_damage, 1, 0, 100_000)
-	muted("A hit faster than this speed costs the damage, more the faster it is. At 0 damage it is a tenth of the mass.", SIZE_SMALL)
+	tip("A hit faster than this speed costs the damage, more the faster it is. At 0 damage it is a tenth of the mass.")
 	switch_row("gibs-flammable", "Can catch fire", &o.flammable)
 	switch_row("gibs-explosive", "Explodes", &o.explosive)
 	if o.explosive {
 		scrub("gibs-blast-damage", "Blast damage", &o.explosive_damage, 5, 1, 100_000)
 		scrub("gibs-blast-radius", "Blast radius (in)", &o.explosive_radius, 10, 1, 100_000)
 		scrub("gibs-blast-force", "Blast force", &o.explosive_force, 0.1, 0.1, 1000)
-		muted("s&box sets it off at once on any hard impact, whatever its health.", SIZE_SMALL)
+		tip("s&box sets it off at once on any hard impact, whatever its health.")
 	}
-	if row() {
-		label("Break sound", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+	if property_row("Break sound") {
 		at := o.break_sound == "auto" ? 0 : o.break_sound == "none" ? 1 : 2
-		if segmented("gibs-sound", {"Auto", "None", "Chosen"}, &at) {
+		if choices("gibs-sound", {"Auto", "None", "Chosen"}, &at) {
 			switch at {
 			case 0:
 				o.break_sound = "auto"
@@ -1099,13 +1046,13 @@ gibs_breaking_panel :: proc() {
 		}
 	}
 	if o.break_sound != "auto" && o.break_sound != "none" {
-		if field("gibs-sound-path", &s.sound, "sounds/crash.sound", path = true) {
+		if suggest_field("gibs-sound-path", &s.sound, .Sound, "sounds/crash.sound") {
 			if text := strings.trim_space(field_text(&s.sound)); strings.has_suffix(text, ".sound") {
 				o.break_sound = strings.clone(text, ui.ctx.allocator)
 			}
 		}
 	}
-	muted("The sound comes from the collision's surface, so it needs collision made here.", SIZE_SMALL)
+	tip("The sound comes from the collision's surface, so it needs collision made here.")
 	section_reset("gibs-breaking-reset", {"health", "impact-speed", "impact-damage", "flammable", "explosive", "blast-damage", "blast-radius", "blast-force", "break-sound"})
 }
 
@@ -1135,75 +1082,33 @@ gibs_game_panel :: proc() {
 			muted(fmt.tprintf("%s break again, into %d.", presenters.plural(result.breaking, "piece", "pieces"), result.second), SIZE_SMALL)
 		}
 	}
-	section_reset("gibs-game-reset", {"fade", "local-below", "second", "second-share", "second-health"})
-}
-
-@(private = "file")
-gibs_output_panel :: proc() {
-	s := &app.gibs
-	t := ui.theme
-	session := gibs_session()
-	vmdl_source := session != nil && session.source.kind == .VMDL
-	if vmdl_source {
-		mode := s.into_model ? 0 : 1
-		if segmented("gibs-output-mode", {"Into the model", "New model"}, &mode) {
-			s.into_model = mode == 0
-		}
+	if result := gibs_result(); s.settings.prefab && (result == nil || !result.character) {
+		switch_row("gibs-static", "Stays put until it breaks", &s.settings.fixed)
 	}
-	if vmdl_source && s.into_model && gibs_result() != nil && gibs_result().character {
-		muted("The model stays as it is. Its parts go into a gibs folder beside it, with a .gibs file for the Gibs component. Exporting again replaces them.", SIZE_SMALL)
-	} else if vmdl_source && s.into_model {
-		muted("Backs the model up, then changes only its health and its break pieces. The pieces go into a gibs folder beside it. Exporting again replaces them.", SIZE_SMALL)
-	} else {
-		label("New model", t.text_muted, SIZE_SMALL, wrap = .None)
-		if row() {
-			_ = field("gibs-output", &s.output, "Assets/models/crate.vmdl", path = true)
-			if button("gibs-output-choose", "Choose…") {
-				dialog_save_file(.Gibs_Output)
-			}
-		}
-		muted("Choose a place in your project's Assets folder.", SIZE_SMALL)
-	}
-	switch_row("gibs-prefab", "Write a prefab", &s.settings.prefab)
-	if s.settings.prefab && (gibs_result() == nil || !gibs_result().character) {
-		switch_row("gibs-static", "It stays put until it breaks", &s.settings.fixed)
-	}
-	section_reset("gibs-output-reset", {"prefab", "static"})
+	section_reset("gibs-game-reset", {"static", "fade", "local-below", "second", "second-share", "second-health"})
 }
 
 @(private = "file")
 gibs_model_panel :: proc() {
-	s := &app.gibs
-	t := ui.theme
-	if column(SPACE_2) {
-		path_line("gibs-path", s.path, t.text)
-		if s.opening != nil {
-			progress_bar(-1)
-			return
+	session := gibs_session()
+	rows := [2][]string {
+		{"Triangles", fmt.tprintf("%d", session.triangles)},
+		{"Settings", session.saved ? "kept beside the model" : "new"},
+	}
+	key_values(rows[:])
+	if result := gibs_result(); result != nil {
+		more := [3][]string {
+			{"Parts", fmt.tprintf("%d", result.cut.parts)},
+			{"Volume", fmt.tprintf("%.2f%% kept", 100 * (1 - result.volume_error))},
+			{"Hulls", fmt.tprintf("%d", result.hulls)},
 		}
-		session := gibs_session()
-		if session == nil {
-			return
+		key_values(more[:])
+		for n in result.notes {
+			muted(n, SIZE_SMALL)
 		}
-		result := gibs_result()
-		key_values({
-			{"Triangles", fmt.tprintf("%d", session.triangles)},
-			{"Settings", session.saved ? "kept beside the model" : "new"},
-		}, mono_values = false, label_width = 76)
-		if result != nil {
-			key_values({
-				{"Parts", fmt.tprintf("%d", result.cut.parts)},
-				{"Volume", fmt.tprintf("%.2f%% kept", 100 * (1 - result.volume_error))},
-				{"Hulls", fmt.tprintf("%d", result.hulls)},
-				{"Cut in", fmt.tprintf("%.2f s", result.seconds)},
-			}, mono_values = false, label_width = 76)
-			for n in result.notes {
-				label(n, t.text_muted, SIZE_SMALL)
-			}
-		}
-		for n in session.notes {
-			label(n, t.text_muted, SIZE_SMALL)
-		}
+	}
+	for n in session.notes {
+		muted(n, SIZE_SMALL)
 	}
 }
 

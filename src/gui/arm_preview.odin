@@ -529,8 +529,7 @@ preview_toolbar :: proc() {
 	t := ui.theme
 	d := preview_data()
 	if preview.first == 0 {
-		if row(SPACE_3) {
-			label("FOV", t.text, SIZE_SMALL, wrap = .None)
+		if property_row("FOV") {
 			if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
 				fov, ok := strconv.parse_f32(strings.trim_space(field_text(&preview.fov)))
 				_ = field("arm-preview-fov", &preview.fov, "75", invalid = !ok || fov < 35 || fov > 120)

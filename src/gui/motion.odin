@@ -2347,7 +2347,8 @@ motion_header :: proc() {
 	s := &app.motion
 	open := s.session != ""
 	title := s.path != "" ? motion.clip_name(s.path) : s.copied ? fmt.tprintf("Copy of %s", s.document.name) : s.document.name
-	if workbar(open ? title : "") {
+	if workbar() {
+		work_file("", open ? title : "")
 		motion_pages()
 		motion_actions()
 		if button("motion-undo", "Undo", enabled = open && s.undo != "") {
@@ -3029,7 +3030,7 @@ motion_remove :: proc(node: int) {
 motion_side :: proc() {
 	s := &app.motion
 	t := ui.theme
-	if clay.UI(clay.ID("motion-side"))(mesh_dock()) {
+	if side_panel("motion-side") {
 		node := motion.node_find(s.document, s.node)
 		pose: ^motion.Pose
 		if node != nil {

@@ -126,7 +126,7 @@ model_export_panel :: proc(m: ^Model_Export, rig: ^Retarget_Rig) {
 	} else {
 		muted("Animation graphs need a source with clips.", SIZE_SMALL)
 	}
-	muted("Separate entries with a semicolon (;).", SIZE_SMALL)
+	tip("Separate entries with a semicolon (;).")
 	if panel_heading("Sockets · name:bone") {
 		model_pick_button(m, .Bone, "Bone…")
 	}
@@ -151,7 +151,7 @@ model_export_panel :: proc(m: ^Model_Export, rig: ^Retarget_Rig) {
 		_ = check("model-sway", "Sway", &m.sway)
 		_ = check("model-collision", "Fit collision", &m.fit_collision)
 	}
-	muted("Sway needs a bone-merged renderer. Fit collision adds one hull for traces and selection.", SIZE_SMALL)
+	tip("Sway needs a bone-merged renderer. Fit collision adds one hull for traces and selection.")
 }
 
 @(private = "file")

@@ -8,6 +8,9 @@ import sdl "vendor:sdl3"
 
 import clay "../vendor/clay"
 
+// clay.ElementId by a name that a field called clay does not hide.
+Element :: clay.ElementId
+
 // A window, its input for the frame being built, and keyboard focus. Each OS
 // window has one; ui is the one whose events or frame are being handled.
 Ui :: struct {
@@ -55,7 +58,7 @@ Ui :: struct {
 	// What Esc closes: the innermost X of this frame and of the last.
 	closes, closes_last: u32,
 	// The control drawn last, which a tip is about.
-	explains:         clay.ElementId,
+	explains:         Element,
 	// A setting picked in the search, until it is in sight.
 	seek:             Seek,
 	wireframe:        bool,

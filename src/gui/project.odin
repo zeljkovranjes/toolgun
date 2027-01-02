@@ -5,7 +5,6 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 
-import sdl "vendor:sdl3"
 
 import "../domain"
 import "../presenters"
@@ -36,6 +35,8 @@ Project_State :: struct {
 	unmoved: string,
 	// The model each window failed to read last: not offered there again.
 	refused:   [Window]string,
+	// The model last worked on while no project is open.
+	last_model: domain.Project_Model,
 	// Its models, for every tool's list.
 	index:     Model_Index,
 }
@@ -241,10 +242,15 @@ project_model_setting :: proc(project: string) -> string {
 // shows only what it is told to.
 project_model :: proc(reads: []string, bones: bool) -> string {
 	project := project_directory()
-	if project == "" || shot.path != "" {
+	if shot.path != "" {
 		return ""
 	}
-	path := usecases.project_model_for(app.services, project, gui_setting(project_model_setting(project)), reads, bones)
+	path := ""
+	if project != "" {
+		path = usecases.project_model_for(app.services, project, gui_setting(project_model_setting(project)), reads, bones)
+	} else if domain.project_model_fits(app.project.last_model, reads, bones) && app.services.files.kind(app.project.last_model.path) == .File {
+		path = app.project.last_model.path
+	}
 	return domain.same_path(path, app.project.refused[ui.kind]) ? "" : path
 }
 
@@ -252,11 +258,19 @@ project_model :: proc(reads: []string, bones: bool) -> string {
 project_model_opened :: proc(path: string, bones: bool) {
 	project := project_directory()
 	model := domain.Project_Model{path, !bones}
-	if project == "" || shot.path != "" || !domain.project_model_fits(model, domain.MODEL_FILES[:], false) || !usecases.project_holds(app.services, project, path) {
+	if shot.path != "" || !domain.project_model_fits(model, domain.MODEL_FILES[:], false) || project != "" && !usecases.project_holds(app.services, project, path) {
 		return
 	}
 	if domain.same_path(app.project.refused[ui.kind], path) {
 		app.project.refused[ui.kind] = ""
+	}
+	if project == "" {
+		// For as long as Toolgun runs: another day's work is another model.
+		if app.project.last_model.path != path || app.project.last_model.static != model.static {
+			delete(app.project.last_model.path, windows[.Main].ctx.allocator)
+			app.project.last_model = {strings.clone(path, windows[.Main].ctx.allocator), model.static}
+		}
+		return
 	}
 	key, text := project_model_setting(project), domain.project_model_text(model, context.temp_allocator)
 	if gui_setting(key) != text {

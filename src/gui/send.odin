@@ -317,10 +317,9 @@ send_frame :: proc() {
 		dialog_open_file(.Send_Animation)
 	}
 	if clay.UI(clay.ID("send-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.theme.background}) {
-		if workbar(s.shown != nil ? s.shown.path : "") {
-			if button("send-open-top", "Open animation…") {
-				dialog_open_file(.Send_Animation)
-			}
+		if workbar() {
+			open_button("send-open", .Send_Animation)
+			work_file(s.shown != nil ? s.shown.path : "")
 		}
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
@@ -346,9 +345,10 @@ send_view :: proc() {
 			}
 		}
 		view_pose(&s.rig)
-		if over {
-			work_status("Drag to turn · wheel to zoom · double-click to reset")
-		}
+	}
+	if s.shown == nil && !send_reading() {
+		empty_view("send-drop", "Drop an animation", "FBX, glTF, GLB, BVH, VMDL or a saved capture (.hmotion)", .Send_Animation)
+		return
 	}
 	draw := new(Custom_Draw, context.temp_allocator)
 	draw^ = Send_Draw{}
@@ -358,10 +358,8 @@ send_view :: proc() {
 		clip = {horizontal = true, vertical = true},
 	}) {
 		if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
-			if s.shown == nil {
-				if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
-					muted(send_reading() ? "Reading the animation…" : "Drop an animation here, or press Open animation.")
-				}
+			if s.shown == nil && send_reading() {
+				view_says("Reading the animation…")
 			}
 		}
 	}
@@ -397,7 +395,7 @@ send_player :: proc() {
 		return
 	}
 	if clay.UI()(view_strip(true)) {
-		if button("send-play", s.rig.playing ? "Pause" : "Play") || ui.focus != clay.ID("send-play").id && !ui.text_input && key_pressed(sdl.K_SPACE) {
+		if button("send-play", s.rig.playing ? "Pause" : "Play") || ui.focus != clay.ID("send-play").id && act(.Play) {
 			s.rig.playing = !s.rig.playing
 			ui.again = true
 		}
@@ -465,96 +463,46 @@ send_step :: proc() -> (text: string, level: Glyph, ready: bool) {
 @(private = "file")
 send_panel :: proc() {
 	s := &app.send
-	t := ui.theme
 	text, level, ready := send_step()
-	if clay.UI()({
-		layout = {sizing = {fixed(MOVIE_PANEL_WIDTH), grow()}, layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.window_border, width = {left = 1}},
-	}) {
-		_ = movie_step_panel(text, level, s.note)
+	if side_panel("send-side") {
 		movie_panel_scroll(&s.link)
-		if clay.UI(clay.ID("hold-panel"))({
-			layout = {sizing = {grow(), grow()}, padding = {pxu(SPACE_3), pxu(SPACE_3), pxu(SPACE_1), pxu(SPACE_3)}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
-			if disclosure("send-project-fold", "Project", &s.closed[.Project], remember = false) {
+		if side_scroll("hold-panel") {
+			if disclosure("send-project-fold", "Movie Maker", &s.closed[.Project], remember = false) {
 				was := s.button
-				path, changed := movie_project_panel(&s.link, .Send_Project, "The folder of your s&box project.")
+				path, changed := movie_project_panel(&s.link, .Send_Project)
 				if changed {
 					send_project_set(path)
 				} else if s.button != was {
 					s.closed[.Project] = s.button == .Installed
 				}
 			}
-			if disclosure("send-animation-fold", "Animation", &s.closed[.Animation], remember = false) {
+			if s.shown != nil && disclosure("send-animation-fold", "Animation", &s.closed[.Animation], remember = false) {
 				send_animation_panel()
 			}
-			if disclosure("send-character-fold", "Character", &s.closed[.Character], remember = false) {
-				if s.root == "" {
-					muted("The characters of your movie show here once a project is chosen.", SIZE_SMALL)
-				} else {
-					movie_picker(&s.link)
-					if folder, _ := movie_characters_panel(&s.link, nil, s.folder, "Sending…", said = s.asked != "" ? s.live.message : text); folder != "" {
-						send_choose(folder)
-					}
+			if s.root != "" && disclosure("send-character-fold", "Onto whom", &s.closed[.Character], remember = false) {
+				movie_picker(&s.link)
+				if folder, _ := movie_characters_panel(&s.link, nil, s.folder, "Sending…", said = s.asked != "" ? s.live.message : text); folder != "" {
+					send_choose(folder)
 				}
 			}
 		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_3)}, border = {color = t.divider, width = {top = 1}}}) {
+		if side_foot() {
+			if s.note != "" {
+				muted(s.note, SIZE_SMALL)
+			}
+			work_status(text, level == .Info ? .None : level)
+			foot_state(busy = s.sending != nil || s.asked != "" || send_reading())
 			name := send_character()
-			if send_button(name == "" ? "Send to Movie Maker" : fmt.tprintf("Send to %s", name), ready) {
+			if main_button("send-go", name == "" ? "Send to Movie Maker" : fmt.tprintf("Send to %s", name), ready) {
 				send_go()
 			}
 		}
 	}
 }
 
-// As wide as the panel.
-@(private = "file")
-send_button :: proc(text: string, enabled: bool) -> bool {
-	t := ui.theme
-	id := clay.ID("send-go")
-	focused := enabled && focusable(id)
-	pressed := enabled && (clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)))
-	if pressed {
-		focus_on(id)
-	}
-	room := element_width(id) - 2 * px(SPACE_2)
-	if clay.UI(id)({
-		layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_2, 0), childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = action_fill(id, true, t.widget, enabled),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = widget_edge(focused, enabled && hovered(id)),
-		clip = {horizontal = true},
-	}) {
-		label(room > 0 ? elide(text, .Semibold, pxu(SIZE_BODY), room) : "", enabled ? t.on_accent : t.disabled, SIZE_BODY, .Semibold, .None)
-	}
-	return pressed
-}
-
 @(private = "file")
 send_animation_panel :: proc() {
 	s := &app.send
-	t := ui.theme
-	if row() {
-		id := clay.ID("send-file")
-		room := element_width(id)
-		name := s.shown != nil ? filepath.base(s.shown.path) : "No file yet"
-		if clay.UI(id)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-			label(room > 0 ? elide(name, .Regular, pxu(SIZE_BODY), room) : "", s.shown != nil ? t.text : t.text_muted, wrap = .None)
-		}
-		if s.shown != nil && hovered(id) {
-			tooltip(s.shown.path)
-		}
-		if button("send-open", s.shown != nil ? "Change…" : "Choose…", s.shown != nil || s.root == "" ? .Normal : .Primary) {
-			dialog_open_file(.Send_Animation)
-		}
-	}
-	if s.shown == nil {
-		muted("FBX, glTF, GLB, BVH, VMDL or a saved capture (.hmotion).", SIZE_SMALL)
-		return
-	}
 	clips := s.shown.source.clips
 	if len(clips) > 1 {
 		names := make([]string, len(clips), context.temp_allocator)
@@ -573,18 +521,16 @@ send_animation_panel :: proc() {
 		muted("One pose, without a length.", SIZE_SMALL)
 		return
 	}
-	muted(send_part() ? fmt.tprintf("Uses %.2f of %.2f seconds.", s.to - s.from, s.length) : fmt.tprintf("%.2f seconds long.", s.length), SIZE_SMALL)
 	frame := 1 / clip.fps
-	if row() {
-		if scrub("send-from", "From (s)", &s.from, .01, 0, max(s.to - frame, 0)) {
-			s.rig.time, s.rig.playing = s.from, false
-			send_touched()
-		}
-		if scrub("send-to", "To (s)", &s.to, .01, min(s.from + frame, s.length), s.length) {
-			s.rig.time, s.rig.playing = s.to, false
-			send_touched()
-		}
+	if scrub("send-from", "From (s)", &s.from, .01, 0, max(s.to - frame, 0)) {
+		s.rig.time, s.rig.playing = s.from, false
+		send_touched()
 	}
+	if scrub("send-to", "To (s)", &s.to, .01, min(s.from + frame, s.length), s.length) {
+		s.rig.time, s.rig.playing = s.to, false
+		send_touched()
+	}
+	tip(fmt.tprintf("The clip is %.2f seconds long.", s.length))
 }
 
 // ---- in shot mode -----------------------------------------------------------------------------

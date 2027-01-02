@@ -67,23 +67,29 @@ finder_keys :: proc() {
 
 // The name of the tool, which opens the search.
 finder_button :: proc() {
-	part, is_tool := window_part(ui.kind).?
-	if !is_tool {
-		return
+	name := "Search"
+	if part, is_tool := window_part(ui.kind).?; is_tool {
+		name = presenters.TOOLS[presenters.TOOL_PARTS[part].tool].name
 	}
 	id := clay.ID("finder-button")
 	focused := focusable(id)
 	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_DOWN)) {
 		finder_open()
 	}
+	main := ui.kind == .Main
 	if clay.UI(id)({
-		layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = action_fill(id, false),
+		layout = {sizing = {main ? fixed(SIDEBAR_WIDTH - 2 * SPACE_2) : fit(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = main ? ui.theme.field : action_fill(id, false),
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = action_focus(focused),
+		border = main ? widget_edge(focused, hovered(id)) : action_focus(focused),
 	}) {
-		label(presenters.TOOLS[presenters.TOOL_PARTS[part].tool].name, ui.theme.text, font = .Semibold, wrap = .None)
-		chevron()
+		label(name, main ? ui.theme.text_muted : ui.theme.text, font = main ? .Regular : .Semibold, wrap = .None)
+		if main {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			label(act_key(.Find), ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+		} else {
+			chevron()
+		}
 	}
 	act_tip(id, .Find, "Other tools and every setting")
 }

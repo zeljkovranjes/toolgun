@@ -387,7 +387,7 @@ weapon_test_toolbar :: proc() {
 	if session != nil && !weapon.stats_apply(session.setup.type) {
 		return
 	}
-	if row(SPACE_2) {
+	if clay.UI()(view_strip()) {
 		label("Distance", t.text, SIZE_SMALL, .Semibold, .None)
 		span := math.ln(DISTANCE_HIGH / DISTANCE_LOW)
 		if clay.UI()({layout = {sizing = {fixed(200), fit()}}}) {
@@ -398,9 +398,8 @@ weapon_test_toolbar :: proc() {
 		label(fmt.tprintf("%.0f in · %.1f m", wt.distance, wt.distance * 0.0254), t.text_muted, SIZE_SMALL, .Regular, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if session != nil && (len(app.weapon.shown.weapon.sounds.clips) > 0 || weapon_attach_heard()) {
-			label("Sound", t.text_muted, SIZE_SMALL, wrap = .None)
 			on := !wt.muted
-			if check("weapon-test-sound", "", &on) {
+			if check("weapon-test-sound", "Sound", &on) {
 				wt.muted = !on
 				if wt.muted {
 					weapon_audio_stop()
@@ -418,47 +417,49 @@ weapon_test_legend :: proc() {
 	if session == nil || !weapon.stats_apply(session.setup.type) {
 		return
 	}
-	if session.setup.type == .Launcher {
-		muted("s&box's own weapon fires straight shots, so the rocket is tested as one.", SIZE_SMALL)
-	}
-	audio := &app.weapon.shown.weapon.sounds
-	if list := session.setup.attachments[:]; len(list) > 0 && weapon.is_firearm(session.setup.type) {
-		if row(SPACE_1) {
-			label("On the gun", ui.theme.text, SIZE_SMALL, .Semibold, .None)
-			for slot in weapon.Attach_Slot {
-				has := false
-				for part in list {
-					has |= part.slot == slot
-				}
-				if !has {
-					continue
-				}
-				i := wt.parts[slot]
-				if button("weapon-test-part", i >= 0 && i < len(list) ? list[i].name : fmt.tprintf("No %s", strings.to_lower(weapon.ATTACH_SLOTS[slot].label, context.temp_allocator)), index = u32(slot)) {
-					weapon.attach_next(list, &wt.parts, slot)
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}, backgroundColor = ui.theme.surface}) {
+		if session.setup.type == .Launcher {
+			muted("s&box's own weapon fires straight shots, so the rocket is tested as one.", SIZE_SMALL)
+		}
+		audio := &app.weapon.shown.weapon.sounds
+		if list := session.setup.attachments[:]; len(list) > 0 && weapon.is_firearm(session.setup.type) {
+			if row(SPACE_1) {
+				label("On the gun", ui.theme.text, SIZE_SMALL, .Semibold, .None)
+				for slot in weapon.Attach_Slot {
+					has := false
+					for part in list {
+						has |= part.slot == slot
+					}
+					if !has {
+						continue
+					}
+					i := wt.parts[slot]
+					if button("weapon-test-part", i >= 0 && i < len(list) ? list[i].name : fmt.tprintf("No %s", strings.to_lower(weapon.ATTACH_SLOTS[slot].label, context.temp_allocator)), index = u32(slot)) {
+						weapon.attach_next(list, &wt.parts, slot)
+					}
 				}
 			}
 		}
-	}
-	if column(2) {
-		if text := usecases.weapon_sounds_text(&audio.found); text != "" {
-			muted(text, SIZE_SMALL)
-		}
-		if note := weapon_audio_note(); note != "" {
-			muted(note, SIZE_SMALL)
-		}
-		// Every file, those with the same reason together.
-		for skipped, i in audio.found.skipped {
-			names := make([dynamic]string, context.temp_allocator)
-			said := false
-			for other, k in audio.found.skipped {
-				if other.reason == skipped.reason {
-					said |= k < i
-					append(&names, file_name(other.path))
-				}
+		if column(2) {
+			if text := usecases.weapon_sounds_text(&audio.found); text != "" {
+				muted(text, SIZE_SMALL)
 			}
-			if !said {
-				muted(fmt.tprintf("Left out %s: %s.", strings.join(names[:], ", ", context.temp_allocator), skipped.reason), SIZE_SMALL)
+			if note := weapon_audio_note(); note != "" {
+				muted(note, SIZE_SMALL)
+			}
+			// Every file, those with the same reason together.
+			for skipped, i in audio.found.skipped {
+				names := make([dynamic]string, context.temp_allocator)
+				said := false
+				for other, k in audio.found.skipped {
+					if other.reason == skipped.reason {
+						said |= k < i
+						append(&names, file_name(other.path))
+					}
+				}
+				if !said {
+					muted(fmt.tprintf("Left out %s: %s.", strings.join(names[:], ", ", context.temp_allocator), skipped.reason), SIZE_SMALL)
+				}
 			}
 		}
 	}

@@ -275,7 +275,7 @@ rigger_save_fixes_row :: proc() {
 			muted(f.message, SIZE_SMALL)
 		}
 	}
-	muted("Remembers moved joints, finger counts and attachments when you reopen this model. Save rig exports the model.", SIZE_SMALL)
+	tip("Remembers moved joints, finger counts and attachments when you reopen this model. Save rig exports the model.")
 }
 
 rigger_attachment_editor :: proc() {
@@ -352,7 +352,7 @@ rigger_attachment_editor :: proc() {
 			f.selected, f.picking = -1, false
 			s.view.version += 1
 		}
-		muted("Choose a bone in the tree or on the model to attach rigidly. Bend it to check the result.", SIZE_SMALL)
+		tip("Choose a bone in the tree or on the model to attach rigidly. Bend it to check the result.")
 	}
 	if s.wizard != nil && s.wizard.creature == .None {
 		rigger_save_fixes_row()

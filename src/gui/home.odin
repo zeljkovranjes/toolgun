@@ -67,24 +67,6 @@ home_screen :: proc() {
 				}
 			}
 
-			if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_4), childAlignment = {y = .Center}}}) {
-				if link("home-projects", "Projects", size = SIZE_SMALL) {
-					go(.Projects)
-				}
-				if link("home-retarget", "Retargeter", size = SIZE_SMALL) {
-					tool_open(.Retargeter)
-				}
-				if link("home-rig", "Rigger", size = SIZE_SMALL) {
-					tool_open(.Rigger)
-				}
-				if link("home-doctor", "Doctor", size = SIZE_SMALL) {
-					go(.Doctor)
-				}
-				if link("home-install", "Install", size = SIZE_SMALL) {
-					go(.Install)
-				}
-			}
-
 			width := min(f32(480), workspace_width() - 2 * SPACE_4)
 			needs_setup := app.engine == nil && app.install.lookup == nil && app.install.shown != nil
 			if recent := app.projects.recent; recent != nil && len(recent.rows) > 0 {

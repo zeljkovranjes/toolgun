@@ -98,7 +98,7 @@ patch_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("Patch matching rebuilds the motion from clips of the target itself, in place of steps 3-4. It runs when the source's limbs do not match the target's (a humanoid onto a dog), or always.")
+	tip("Patch matching rebuilds the motion from clips of the target itself, in place of steps 3-4. It runs when the source's limbs do not match the target's (a humanoid onto a dog), or always.")
 
 	target := rig_source(&s.rigs[.Target])
 	if target != nil && target.path != patch_ui.target {
@@ -128,7 +128,7 @@ patch_options :: proc() {
 			}
 		}
 	}
-	option_help("The target's own clips that patch matching takes its motion from; a walk on the target for a walk on the source.")
+	tip("The target's own clips that patch matching takes its motion from; a walk on the target for a walk on the source.")
 	pairs_section()
 
 	for n in Patch_Number {
@@ -157,7 +157,7 @@ patch_options :: proc() {
 				}
 			}
 		}
-		option_help(spec.help)
+		tip(spec.help)
 	}
 	if row() {
 		option_label("Measured from", true)
@@ -167,7 +167,7 @@ patch_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("Bone pairs carry how far each source bone turns from its mean pose over the clip (robust to different rest poses), or from its rest.")
+	tip("Bone pairs carry how far each source bone turns from its mean pose over the clip (robust to different rest poses), or from its rest.")
 }
 
 // What the user chose for patch matching, in the job's memory: the ticked
@@ -293,7 +293,7 @@ pairs_section :: proc() {
 			pair_picker(patch_ui.step == .Source ? from.skeleton : onto.skeleton)
 		}
 	}
-	option_help("Each pair carries a source bone's motion onto a target bone; the rest of the target follows its own clips. Pairs are found from the mapping and body profiles; remove those that fight the target's gait, or add your own (a source arm onto a front leg).")
+	tip("Each pair carries a source bone's motion onto a target bone; the rest of the target follows its own clips. Pairs are found from the mapping and body profiles; remove those that fight the target's gait, or add your own (a source arm onto a front leg).")
 }
 
 // The list a pair's bone is picked from while it is being added, besides a

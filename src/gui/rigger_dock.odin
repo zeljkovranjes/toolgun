@@ -15,7 +15,6 @@ Rigger_Dock :: struct {
 	width:       f32,
 	properties:  bool,
 	picker:      bool,
-	menu:        bool,
 	search:      Field,
 	focus_search: bool,
 	invalid_line: bool,
@@ -233,29 +232,22 @@ rigger_tree_select :: proc(tree: ^Rigger_Tree, i: int, accept: bool) {
 	ui.again = true
 }
 
-// A short window can use the whole dock to pick a joint. Both layouts
-// keep the same query, folded branches, selection and scroll containers.
-rigger_tree :: proc(picker: bool) {
+// On the left by itself, over the settings it is used with, or in a short
+// window in their place to pick one joint. All keep the same query, folded
+// branches, selection and scroll containers.
+Rigger_Tree_Place :: enum {
+	Full,
+	Short,
+	Picker,
+}
+
+rigger_tree :: proc(place: Rigger_Tree_Place) {
 	s := &app.rigger
-	t := ui.theme
 	width := s.dock.width
-	tree_height := picker ? grow() : clay.SizingPercent(0.36)
-	if s.wizard == nil {
-		tree_height = fixed(84)
-	}
+	picker := place == .Picker
 	if clay.UI(clay.ID("rigger-tree"))({
-		layout = {sizing = {grow(), tree_height}, layoutDirection = .TopToBottom},
-		backgroundColor = t.faint,
+		layout = {sizing = {grow(), place == .Short ? clay.SizingPercent(.32) : grow()}, layoutDirection = .TopToBottom},
 	}) {
-		if s.wizard == nil {
-			if clay.UI()({layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}}, backgroundColor = t.header}) {
-				heading("Landmarks")
-			}
-			if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}}}) {
-				muted(s.loading != nil ? "Detecting landmarks…" : "No character loaded", SIZE_SMALL)
-			}
-			return
-		}
 		tree, selected := &s.dock.points, s.selected_point
 		rig: ^domain.Rig_Generated
 		if rigger_show_bones() {
@@ -272,33 +264,14 @@ rigger_tree :: proc(picker: bool) {
 			s.dock.focus_search = false
 			focus_on(clay.ID("rigger-search"))
 		}
-		if clay.UI()({
-			layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-			backgroundColor = t.header, border = {color = t.divider, width = {bottom = 1}},
-		}) {
-			if clay.UI()({layout = {sizing = {fixed(84), fit()}}}) {
-				heading(rigger_tree_title())
-			}
-			room := width - 84 - 3 * SPACE_2
-			clearable := field_text(search) != ""
-			if clearable {
-				room -= 40
-			}
-			if picker {
-				room -= 64
-			}
-			if field("rigger-search", search, "Search", width = room) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
+			if field("rigger-search", search, rig != nil ? "Search bones" : "Search points") {
 				tree.reveal = field_text(search) == ""
 				if scroll := clay.GetScrollContainerData(list); scroll.found {
 					scroll.scrollPosition.y = 0
 				}
 			}
-			if clearable && link("rigger-clear-search", "Clear", size = SIZE_SMALL) {
-				field_set(search, "")
-				focus_on(clay.ID("rigger-search"))
-				tree.reveal = true
-			}
-			if picker && link("rigger-back", "Inspector", size = SIZE_SMALL) {
+			if picker && close_button("rigger-back") {
 				s.dock.picker = false
 			}
 		}
@@ -370,8 +343,8 @@ rigger_tree :: proc(picker: bool) {
 			if begin > 0 {
 				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(begin) * px(ROW_HEIGHT))}}}) {}
 			}
-			for i, offset in rows[begin:end] {
-				rigger_tree_row(tree, i, list, width, focused, query != "", (begin + offset) % 2 == 0)
+			for i in rows[begin:end] {
+				rigger_tree_row(tree, i, list, width, focused, query != "")
 			}
 			if end < len(rows) {
 				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(len(rows) - end) * px(ROW_HEIGHT))}}}) {}
@@ -381,7 +354,7 @@ rigger_tree :: proc(picker: bool) {
 }
 
 @(private = "file")
-rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width: f32, focused, filtering, stripe: bool) {
+rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width: f32, focused, filtering: bool) {
 	t := ui.theme
 	n := &tree.nodes[i]
 	id := clay.ID("rigger-tree-row", u32(i))
@@ -399,9 +372,6 @@ rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width:
 	on := n.role != "" && n.role == tree.selected
 	indent := f32(min(n.depth, 12)) * SPACE_2 + SPACE_1
 	decl := list_row(id, on)
-	if stripe && !on && !hovered(id) {
-		decl.backgroundColor = t.background
-	}
 	decl.layout.sizing.height = fixed(ROW_HEIGHT)
 	decl.layout.childGap = pxu(SPACE_1)
 	decl.layout.padding = {left = pxu(indent), right = pxu(SPACE_2)}

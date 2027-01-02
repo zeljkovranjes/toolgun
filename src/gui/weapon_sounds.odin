@@ -36,7 +36,7 @@ weapon_page_sounds :: proc() {
 		muted("An item has no sounds of its own. Choose another type under File.", SIZE_SMALL)
 		return
 	}
-	muted("Baked with the weapon. Several files take turns.", SIZE_SMALL)
+	tip("Baked with the weapon. Several files take turns.")
 	for action in weapon.Sound_Action {
 		if weapon.sound_applies(setup.type, action) {
 			sound_row(setup, action)

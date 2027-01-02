@@ -376,7 +376,6 @@ retarget_preview_release :: proc() {
 	shown = {}
 	canvases = {}
 	canvas = &canvases[.Source]
-	toolbar_narrow = false
 }
 
 shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, version: int) {
@@ -513,40 +512,25 @@ retarget_center :: proc() {
 	t := ui.theme
 	camera := &s.camera
 	both := extras_side_by_side()
-	if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-		// The toolbar on one row, or on two when the column is narrower than
-		// it (as last laid out): the view toggles go to the second.
-		toolbar := clay.ID("retarget-toolbar")
-		narrow := false
-		if data := clay.GetElementData(toolbar); data.found && data.boundingBox.width > 0 {
-			narrow = toolbar_width(both) > data.boundingBox.width
-		}
-		if narrow != toolbar_narrow {
-			toolbar_narrow = narrow
-			windows[.Retarget].again = true
-		}
-		if clay.UI(toolbar)({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}, backgroundColor = t.header}) {
-			if row() {
-				extras_layout_switch()
-				if !both && (ui.hide_tree || stock_picker_shown()) {
-					side := int(s.side)
-					if segmented("retarget-preview-side", PREVIEW_SIDES[:], &side) {
-						s.side = Retarget_Side(side)
-						s.selected_role, s.picker_role = -1, -1
-					}
-				}
-				angle := int(camera.angle)
-				if segmented("retarget-angle", PREVIEW_ANGLES[:], &angle) {
-					camera.angle = View_Angle(angle)
-				}
-				if !narrow {
-					view_toggles(camera)
-				}
+	if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+		if clay.UI()(view_strip()) {
+			angle := int(camera.angle)
+			if segmented("retarget-angle", PREVIEW_ANGLES[:], &angle) {
+				camera.angle = View_Angle(angle)
 			}
-			if narrow {
-				if row() {
-					view_toggles(camera)
-				}
+			extras_layout_switch()
+			if !both {
+				side_switch("retarget-preview-side")
+			}
+			if view_menu() {
+				_ = check("retarget-show-mesh", "Mesh", &camera.show_mesh)
+				_ = check("retarget-show-bones", "Bones", &camera.show_bones)
+				_ = check("retarget-skin-contact", "Skin pressed in where it touches", &camera.skin_contact)
+			}
+			if view_reset_asked() {
+				hide := camera^
+				camera^ = CAMERA_DEFAULT
+				camera.show_mesh, camera.show_bones, camera.skin_contact = hide.show_mesh, hide.show_bones, hide.skin_contact
 			}
 		}
 
@@ -605,41 +589,6 @@ retarget_center :: proc() {
 PREVIEW_SIDES := [?]string{"Source", "Target"}
 @(private)
 PREVIEW_ANGLES := [?]string{"Front", "Side", "Orbit"}
-
-// Whether the toolbar took two rows when last laid out.
-@(private = "file")
-toolbar_narrow: bool
-
-// The preview toolbar's width on one row.
-@(private = "file")
-toolbar_width :: proc(both: bool) -> f32 {
-	gap := px(SPACE_2)
-	small := pxu(SIZE_SMALL)
-	width := segmented_width(PREVIEW_LAYOUTS[:]) + gap * 3 + segmented_width(PREVIEW_ANGLES[:])
-	if !both && (ui.hide_tree || stock_picker_shown()) {
-		width += gap + segmented_width(PREVIEW_SIDES[:])
-	}
-	// Three checkboxes and their labels, the spacer and Reset view.
-	width += 6 * gap + 3 * px(16) + text_width("Mesh", .Regular, small) + text_width("Bones", .Regular, small) + text_width("Skin contact", .Regular, small)
-	width += 2 * gap + text_width("Reset view", .Regular, small)
-	return math.ceil(width)
-}
-
-// Show the mesh and bones, the target's skin pressed in where it touches
-// itself (Retarget Guard's Layer 2, preview only), and reset the camera.
-@(private = "file")
-view_toggles :: proc(camera: ^Camera) {
-	t := ui.theme
-	_ = check("retarget-show-mesh", "Mesh", &camera.show_mesh)
-	_ = check("retarget-show-bones", "Bones", &camera.show_bones)
-	_ = check("retarget-skin-contact", "Skin contact", &camera.skin_contact)
-	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-	if link("retarget-reset-view", "Reset view", size = SIZE_SMALL) {
-		hide := camera^
-		camera^ = CAMERA_DEFAULT
-		camera.show_mesh, camera.show_bones, camera.skin_contact = hide.show_mesh, hide.show_bones, hide.skin_contact
-	}
-}
 
 // Orbit by dragging, zoom with the wheel, and a click on a bone: it takes the
 // role selected in the mapping table, or selects its own role.
@@ -721,7 +670,7 @@ preview_overlay :: proc(rig: ^Retarget_Rig) {
 	t := ui.theme
 	source := rig.view.source
 	if rig_source(rig) == nil {
-		text := s.side == .Source ? "Open a source rig or clip to preview it." : "Choose a target armature to preview it."
+		text := s.side == .Source ? "Open an animation to see it." : "Choose whom it is for, on the right."
 		if rig.loading != nil {
 			text = "Reading…"
 		}
@@ -780,8 +729,6 @@ preview_legend :: proc() {
 			swatch(t.bone, 8)
 			label("No role", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		label("Drag to orbit · wheel to zoom", t.text_muted, SIZE_SMALL, wrap = .None)
 	}
 }
 

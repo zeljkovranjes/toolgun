@@ -348,7 +348,7 @@ attach_add_buttons :: proc(list: []weapon.Attachment) {
 		labels[i] = weapon.ATTACH_MADE[k].part.name
 	}
 	picked := -1
-	choice_grid("weapon-attach-made", labels, &picked, 2)
+	_ = choices("weapon-attach-made", labels, &picked, 2)
 	if picked >= 0 {
 		part, _ := weapon.attach_made(weapon.ATTACH_MADE[open[picked]].key)
 		weapon_attach_add(part)
@@ -408,7 +408,7 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 			labels[int(slot)] = slot == .Underbarrel ? "Under" : info.label
 		}
 		slot := int(part.slot)
-		choice_grid("weapon-attach-slot", labels[:], &slot, 3)
+		_ = choices("weapon-attach-slot", labels[:], &slot, 3)
 		if slot != int(part.slot) {
 			p := &attach_edit()[index]
 			p.slot, p.fitted = weapon.Attach_Slot(slot), false
@@ -433,7 +433,7 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 		}
 		if len(effects) > 1 {
 			label("Does", t.text_muted, SIZE_SMALL, wrap = .None)
-			choice_grid("weapon-attach-effect", names[:], &picked, 2)
+			_ = choices("weapon-attach-effect", names[:], &picked, 2)
 			if picked < len(effects) && effects[picked] != part.effect {
 				attach_edit()[index].effect = effects[picked]
 			}
@@ -525,7 +525,7 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 			views[int(view)] = names[1]
 		}
 		view := int(part.view)
-		choice_grid("weapon-attach-view", views[:], &view, 2)
+		_ = choices("weapon-attach-view", views[:], &view, 2)
 		if view != int(part.view) {
 			attach_edit()[index].view = weapon.Scope_View(view)
 			part.view = weapon.Scope_View(view)
@@ -559,7 +559,7 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 				styles[int(style)] = names[1]
 			}
 			style := int(part.look.reticle)
-			choice_grid("weapon-attach-reticle", styles[:], &style, 3)
+			_ = choices("weapon-attach-reticle", styles[:], &style, 3)
 			if style != int(part.look.reticle) {
 				attach_edit()[index].look.reticle = weapon.Reticle(style)
 				part.look.reticle = weapon.Reticle(style)
@@ -593,7 +593,7 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 				nights[int(style)] = names[1]
 			}
 			night := int(part.night.style)
-			choice_grid("weapon-attach-night", nights[:], &night, 3)
+			_ = choices("weapon-attach-night", nights[:], &night, 3)
 			if night != int(part.night.style) {
 				p := &attach_edit()[index]
 				style := weapon.Night_Style(night)

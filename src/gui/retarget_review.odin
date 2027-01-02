@@ -18,7 +18,7 @@ import clay "../vendor/clay"
 review: struct {
 	pose, presets, roles, trunk, limbs, pipeline, reach, variants: bool,
 	steps: [7]bool,
-	help: bool,
+	body, tree: bool,
 } = {
 	// Each tab opens with its main section alone unfolded: the body roles
 	// (Map), the trunk (Body), the passes and the baseline (Options) and the
@@ -42,8 +42,20 @@ side_switch :: proc(id: string) {
 mapping_tab :: proc() {
 	s := &app.retarget
 	t := ui.theme
-	if extras_side_by_side() && (ui.hide_tree || stock_picker_shown()) {
-		side_switch("retarget-map-side")
+	side_switch("retarget-map-side")
+	if compat, ok := s.compat.?; ok && compat.verdict != .Compatible {
+		compat_banner(compat)
+	}
+	defer if disclosure("retarget-body-group", "The body that was found", &review.body) {
+		body_tab()
+	}
+	if !retarget_tree_docked() && rig_source(&s.rigs[s.side]) != nil && disclosure("retarget-bones-group", "Bones", &review.tree) {
+		if clay.UI(clay.ID("retarget-outliner"))({
+			layout = {sizing = {grow(), fixed(200)}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+			clip = {horizontal = true, vertical = true},
+		}) {
+			retarget_tree()
+		}
 	}
 	rig := &s.rigs[s.side]
 	source := rig_source(rig)
@@ -54,14 +66,6 @@ mapping_tab :: proc() {
 			target_panel()
 		}
 		return
-	}
-	if compat, ok := s.compat.?; ok && compat.verdict != .Compatible {
-		if row() {
-			verdict_chip(compat.verdict)
-			if link("retarget-map-body", "Details", size = SIZE_SMALL) {
-				s.tab = .Body
-			}
-		}
 	}
 	if i := retarget_tree_selected(); i >= 0 && disclosure("retarget-bone-pose", "Local transform", &review.pose) {
 		bone := source.skeleton.bones[i]
@@ -483,12 +487,6 @@ preset_menu :: proc(rig: ^Retarget_Rig) {
 body_tab :: proc() {
 	s := &app.retarget
 	t := ui.theme
-	if extras_side_by_side() && (ui.hide_tree || stock_picker_shown()) {
-		side_switch("retarget-body-side")
-	}
-	if compat, ok := s.compat.?; ok {
-		compat_banner(compat)
-	}
 	rig := &s.rigs[s.side]
 	source := rig_source(rig)
 	if source == nil {
@@ -544,11 +542,6 @@ body_tab :: proc() {
 options_tab :: proc() {
 	t := ui.theme
 	s := &app.retarget
-	if row() {
-		muted(presenters.retarget_steps_text(preview_passes()), SIZE_SMALL)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		_ = check("retarget-option-help", "Help", &review.help)
-	}
 	adjustment_panel()
 	if disclosure("retarget-pipeline", "Passes", &review.pipeline) {
 		for pass in domain.Retarget_Pass {
@@ -598,7 +591,7 @@ options_tab :: proc() {
 						label(option.value, t.disabled, SIZE_SMALL)
 					}
 				}
-				option_help(option.help)
+				tip(option.help)
 			}
 		}
 	}
@@ -619,17 +612,17 @@ baseline_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("Both rests are turned to this pose through the mapping before rotations are copied; Auto takes the target's own T or A.")
+	tip("Both rests are turned to this pose through the mapping before rotations are copied; Auto takes the target's own T or A.")
 	if row() {
 		option_label("A pose angle", true)
 		number_field(.A_Pose_Angle, &b.a_pose_angle, 0, 90)
 	}
-	option_help("Degrees the arms hang below the horizontal in the A reference.")
+	tip("Degrees the arms hang below the horizontal in the A reference.")
 
 	if check("retarget-proportion-trick", "Proportion trick", &b.proportion_trick) {
 		options_changed()
 	}
-	option_help("Keeps the target's own posture for the parts ticked below (its shoulder slope, neck, head and foot angles): they move as much as the source's do instead of pointing where the source's point.")
+	tip("Keeps the target's own posture for the parts ticked below (its shoulder slope, neck, head and foot angles): they move as much as the source's do instead of pointing where the source's point.")
 	for part in domain.Natural_Part {
 		on := part in b.natural
 		if check("retarget-natural", fmt_tprint("Natural ", presenters.NATURAL_NAMES[part]), &on, enabled = b.proportion_trick, index = u32(part)) {
@@ -648,13 +641,13 @@ baseline_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("Reference the source model's animations instead of copying them.")
+	tip("Reference the source model's animations instead of copying them.")
 
 	if row() {
 		option_label("Spine spread", true)
 		label("By chain length", t.text_muted, SIZE_SMALL, wrap = .None)
 	}
-	option_help("The source spine's bend is spread over the target's spine bones by where each ends along the chain.")
+	tip("The source spine's bend is spread over the target's spine bones by where each ends along the chain.")
 
 	if row() {
 		option_label("Twist bones", true)
@@ -664,18 +657,18 @@ baseline_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("Regenerated from the limb's twist, spread by where each sits along it: where the source has no bone of that name, always, or never (they follow their parent).")
+	tip("Regenerated from the limb's twist, spread by where each sits along it: where the source has no bone of that name, always, or never (they follow their parent).")
 	if row() {
 		option_label("Twist amount", true)
 		number_field(.Twist_Amount, &b.twist_amount, 0, 2)
 	}
-	option_help("Share of the limb's twist its twist bones take.")
+	tip("Share of the limb's twist its twist bones take.")
 
 	if row() {
 		option_label("Root motion scale", true)
 		number_field(.Root_Scale, &b.root_scale, 0, 1000)
 	}
-	option_help("0 scales the root's motion by the ratio of hip heights.")
+	tip("0 scales the root's motion by the ratio of hip heights.")
 	if check("retarget-in-place", "In place", &b.in_place) {
 		options_changed()
 	}
@@ -689,7 +682,7 @@ baseline_options :: proc() {
 		option_label("Shortest bone", true)
 		number_field(.Min_Bone, &b.min_bone, 0, 0.5)
 	}
-	option_help("A bone shorter than this share of the body's height is not aligned.")
+	tip("A bone shorter than this share of the body's height is not aligned.")
 }
 
 // Step 2's options, live: each change remakes the Target preview.
@@ -701,47 +694,47 @@ foot_contact_options :: proc() {
 		option_label("Toe height", true)
 		number_field(.Toe_Height, &c.toe_height_scale, 0, 10)
 	}
-	option_help("Multiplies each leg's contact height (5% of the body's height by default): a toe lower than this above the ground can be planted.")
+	tip("Multiplies each leg's contact height (5% of the body's height by default): a toe lower than this above the ground can be planted.")
 	if row() {
 		option_label("Toe speed", true)
 		number_field(.Toe_Speed, &c.toe_speed_scale, 0, 10)
 	}
-	option_help("Multiplies each leg's contact speed (15% of the body's height per second by default): a toe slower than this can be planted.")
+	tip("Multiplies each leg's contact speed (15% of the body's height per second by default): a toe slower than this can be planted.")
 	if row() {
 		option_label("Heel speed", true)
 		number_field(.Heel_Speed, &c.heel_speed, 0, 10)
 	}
-	option_help("Share of the body's height per second under which a heel is planted, whatever its height.")
+	tip("Share of the body's height per second under which a heel is planted, whatever its height.")
 	if row() {
 		option_label("Toe joint", true)
 		number_field(.Toe_Joint, &c.toe_joint, 0, 1)
 	}
-	option_help("A contact bone whose joint is this share of the height above the ground at rest is a toe; a higher one (a paw, a hoof) is planted at its tip.")
+	tip("A contact bone whose joint is this share of the height above the ground at rest is a toe; a higher one (a paw, a hoof) is planted at its tip.")
 	if row() {
 		option_label("Own ground", true)
 		number_field(.Own_Ground, &c.own_ground, 0, 1)
 	}
-	option_help("A foot's ground is its own lowest point when that is within this share of the height of the lowest foot's.")
+	tip("A foot's ground is its own lowest point when that is within this share of the height of the lowest foot's.")
 	if row() {
 		option_label("Clip ground", true)
 		number_field(.Clip_Ground, &c.clip_ground, 0, 1)
 	}
-	option_help("The target's ground is its rest's lowest foot, unless its planted feet stand further than this share of the height from it in the clip (a rest off the floor, as a BVH's): then it is where they stand.")
+	tip("The target's ground is its rest's lowest foot, unless its planted feet stand further than this share of the height from it in the clip (a rest off the floor, as a BVH's): then it is where they stand.")
 	if row() {
 		option_label("Gap window", true)
 		number_field(.Fill_Gap, &c.fill_gap, 0, 2)
 	}
-	option_help("Seconds: gaps this short between contacts are filled.")
+	tip("Seconds: gaps this short between contacts are filled.")
 	if row() {
 		option_label("Shortest contact", true)
 		number_field(.Min_Contact, &c.min_contact, 0, 2)
 	}
-	option_help("Seconds: contacts shorter than this are dropped.")
+	tip("Seconds: contacts shorter than this are dropped.")
 	if row() {
 		option_label("Blend", true)
 		number_field(.Contact_Blend, &c.blend, 0, 2)
 	}
-	option_help("Seconds over which a pin eases in before and out after each contact.")
+	tip("Seconds over which a pin eases in before and out after each contact.")
 
 	if check("retarget-plant", "Plant", &c.plant) {
 		options_changed()
@@ -756,23 +749,23 @@ foot_contact_options :: proc() {
 		option_label("Leg reach", true)
 		number_field(.Max_Reach, &c.max_reach, 0.5, 1)
 	}
-	option_help("How far a leg may stretch, as a share of its length.")
+	tip("How far a leg may stretch, as a share of its length.")
 
 	if row() {
 		option_label("Treadmill speed", true)
 		number_field(.Treadmill, &c.treadmill, 0, 10)
 	}
-	option_help("An in-place walk is found when the feet share a ground speed faster than this share of the height per second.")
+	tip("An in-place walk is found when the feet share a ground speed faster than this share of the height per second.")
 	if row() {
 		option_label("Treadmill votes", true)
 		number_field(.Treadmill_Votes, &c.treadmill_votes, 1, 10)
 	}
-	option_help("...and that speed holds this many times more of the low toes than still ground does.")
+	tip("...and that speed holds this many times more of the low toes than still ground does.")
 	if row() {
 		option_label("Treadmill slack", true)
 		number_field(.Treadmill_Speed, &c.treadmill_speed, 1, 10)
 	}
-	option_help("The speed limits are multiplied by this on moving ground, where hand-keyed feet slide.")
+	tip("The speed limits are multiplied by this on moving ground, where hand-keyed feet slide.")
 
 	if row() {
 		option_label("Leg solver", true)
@@ -782,7 +775,7 @@ foot_contact_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("PBIK is Unreal's full-body IK on the legs; FABRIK moves each leg alone. Both keep bone lengths.")
+	tip("PBIK is Unreal's full-body IK on the legs; FABRIK moves each leg alone. Both keep bone lengths.")
 	if row() {
 		option_label("IK iterations", true)
 		iterations := f32(c.pbik_iterations)
@@ -795,34 +788,28 @@ foot_contact_options :: proc() {
 		number_field(.Fabrik_Iterations, &iterations, 0, 500)
 		c.iterations = int(iterations)
 	}
-	option_help("Also the passes that land the full-body IK exactly on its pins.")
+	tip("Also the passes that land the full-body IK exactly on its pins.")
 	if row() {
 		option_label("FABRIK tolerance", true)
 		number_field(.Fabrik_Tolerance, &c.tolerance, 0, 0.01)
 	}
-	option_help("Close enough to a pin, as a share of the height.")
+	tip("Close enough to a pin, as a share of the height.")
 
 	if check("retarget-footsteps", "Footstep events", &c.footsteps) {
 		options_changed()
 	}
-	option_help("An AE_FOOTSTEP event where each foot lands, as stock walks have, found on the clip as written: the model's AnimFile and its AnimGraph2 clip both get them.")
+	tip("An AE_FOOTSTEP event where each foot lands, as stock walks have, found on the clip as written: the model's AnimFile and its AnimGraph2 clip both get them.")
 	if row() {
 		option_label("Footstep volume", true)
 		number_field(.Footstep_Volume, &c.footstep_volume, 0, 1)
 	}
-	option_help("The events' volume; stock walks use 0.75.")
+	tip("The events' volume; stock walks use 0.75.")
 }
 
 option_label :: proc(text: string, enabled: bool) {
 	t := ui.theme
-	if clay.UI()({layout = {sizing = {fixed(104), fit()}}}) {
+	if clay.UI()({layout = {sizing = {fixed(LABEL_WIDTH), fit()}}}) {
 		label(text, enabled ? t.text_muted : t.disabled, SIZE_SMALL)
-	}
-}
-
-option_help :: proc(help: string) {
-	if review.help && help != "" {
-		muted(help, SIZE_SMALL)
 	}
 }
 
@@ -843,10 +830,10 @@ number_field :: proc(which: Number_Option, value: ^f32, low, high: f32) {
 
 export_tab :: proc() {
 	s := &app.retarget
-	if model_export_ready() && disclosure("retarget-source-model", "Model export · original bones", &s.model_export.closed) {
+	if model_export_ready() && disclosure("retarget-source-model", "The whole model, on its own bones", &s.model_export.closed) {
 		model_export_panel(&s.model_export, &s.rigs[.Source])
 	}
-	if disclosure("retarget-variants", "Clip variants", &review.variants) {
+	if disclosure("retarget-variants", "More of each clip", &review.variants) {
 		if row() {
 			option_label("Mirror", true)
 			_ = check("retarget-export-mirror", "_mirror", &s.variants.mirror)
@@ -867,8 +854,5 @@ export_tab :: proc() {
 				_ = field("retarget-additive-reference", &s.additive_reference, "CLIP:FRAME (Idle:0)")
 			}
 		}
-	}
-	if disclosure("retarget-output-group", "Output", &s.files_closed[2]) {
-		output_panel()
 	}
 }

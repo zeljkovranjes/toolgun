@@ -44,7 +44,7 @@ rigger_gmod_panel :: proc() {
 				return
 			}
 		}
-		muted("Extract the original models, materials and textures into a new folder. Select extra formats to convert with the original skeleton.", SIZE_SMALL)
+		tip("Extract the original models, materials and textures into a new folder. Select extra formats to convert with the original skeleton.")
 		for f in ([3]domain.Rig_Export_Format{.Fbx, .Glb, .Vmdl}) {
 			if row() {
 				on := f in s.gmod_formats

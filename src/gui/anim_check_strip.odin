@@ -24,7 +24,7 @@ Anim_Strip :: struct {
 }
 
 @(private = "file")
-STRIP_HEIGHT :: 50
+ANIM_STRIP_HEIGHT :: 50
 @(private = "file")
 LANES :: 4
 @(private = "file")
@@ -98,12 +98,13 @@ anim_strip_panel :: proc() {
 	if clay.UI()({
 		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
-		border = {color = t.border, width = {top = 1}},
 	}) {
 		if row(SPACE_2) {
 			// As wide as the longer word, so the row stays.
-			if clay.UI()({layout = {sizing = {clay.SizingFixed(text_width("Pause", .Regular, pxu(SIZE_BODY)) + 2 * px(SPACE_2) + 2), fit()}, childAlignment = {x = .Center}}}) {
-				if button("anim-play", s.playing ? "Pause" : "Play", enabled = length > 0) || length > 0 && !ui.text_input && ui.focus != clay.ID("anim-play").id && key_pressed(sdl.K_SPACE) {
+			if clay.UI()({layout = {sizing = {clay.SizingFixed(text_width("Pause", .Regular, pxu(SIZE_BODY)) + 2 * px(SPACE_3) + 2), fit()}, childAlignment = {x = .Center}}}) {
+				play := button("anim-play", s.playing ? "Pause" : "Play", enabled = length > 0)
+				act_tip(clay.ID("anim-play"), .Play)
+				if play || length > 0 && ui.focus != clay.ID("anim-play").id && act(.Play) {
 					s.playing = !s.playing
 					if s.playing && s.time >= length {
 						s.time = 0
@@ -119,9 +120,6 @@ anim_strip_panel :: proc() {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if take != nil && take.clip.fps > 0 {
 				label(fmt.tprintf("%.2f s", s.time), t.text_muted, SIZE_SMALL, .Regular, .None)
-				if hovered(clay.ID("anim-strip")) && !ui.down {
-					work_status(fmt.tprintf("Frame %.1f of %d · arrow keys go one frame", s.time * take.clip.fps, max(take.clip.frames - 1, 0)))
-				}
 			}
 		}
 		id := clay.ID("anim-strip")
@@ -132,7 +130,7 @@ anim_strip_panel :: proc() {
 			anim_strip_input(id, take, length)
 		}
 		if clay.UI(id)({
-			layout = {sizing = {grow(), fixed(STRIP_HEIGHT)}},
+			layout = {sizing = {grow(), fixed(ANIM_STRIP_HEIGHT)}},
 			border = list_frame(focused),
 			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 			custom = {customData = draw},

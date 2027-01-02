@@ -85,3 +85,8 @@ find_all :: proc(typed: string, allocator := context.temp_allocator) -> []Found 
 	}
 	return out[:]
 }
+
+// The settings a search finds. Their ids are those of the windows.
+SETTINGS := [?]Setting {
+	{"Levels of detail", "lod reduce triangles polygon performance distance", .Lod, "", "", "lod-levels"},
+}

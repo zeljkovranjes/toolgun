@@ -237,7 +237,7 @@ mocap_clip_panel :: proc() {
 	if c.limit < c.count {
 		label(fmt.tprintf("Clip limit %s · using frames %d–%d. Drag the strip to move the take, or raise the limit in Toolgun's Settings.", mocap_length(f64(mocap_limit_seconds())), c.first, c.after - 1), t.warning, SIZE_SMALL)
 	}
-	muted("Drag the brackets to trim or the ruler to scrub. Space loops the take · ←/→ step · I/O set in/out.", SIZE_SMALL)
+	tip("Drag the brackets to trim or the ruler to scrub. Space loops the take · ←/→ step · I/O set in/out.")
 }
 
 // After text fields and buttons have taken their keys, request only the final

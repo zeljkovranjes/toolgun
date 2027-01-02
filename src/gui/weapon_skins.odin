@@ -124,7 +124,7 @@ weapon_page_skins :: proc() {
 			weapon_skin_add({name = weapon.skin_name_free(setup.skins[:], TINTS[0].name, context.temp_allocator), tint = TINTS[0].color})
 		}
 	}
-	muted("A folder's images go to the materials they are named after.", SIZE_SMALL)
+	tip("A folder's images go to the materials they are named after.")
 }
 
 weapon_skin_add :: proc(skin: weapon.Skin) {
@@ -184,7 +184,7 @@ skin_details :: proc(setup: ^weapon.Weapon_Setup, index: int) {
 		}
 		label("Material", t.text_muted, SIZE_SMALL, wrap = .None)
 		was := picked
-		choice_grid("weapon-skin-material", names[:], &picked, 2)
+		_ = choices("weapon-skin-material", names[:], &picked, 2)
 		if picked != was {
 			skin.material = picked == 0 ? "" : session.materials.materials[picked - 1].name
 			weapon_setup_changed()

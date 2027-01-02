@@ -61,7 +61,6 @@ studio_bone :: proc(a, b: [2]f32, color: sdl.FColor, selected: bool) {
 	}
 }
 
-@(private = "file")
 studio_label :: proc(at: [2]f32, text: string, color: clay.Color) {
 	draw_text({x = at.x, y = at.y}, {fontId = u16(Font.Mono), fontSize = pxu(SIZE_SMALL), textColor = color, stringContents = {length = i32(len(text)), chars = raw_data(text)}})
 }
@@ -89,5 +88,5 @@ studio_mesh_stats :: proc(box: clay.BoundingBox, triangles: int, offset: f32 = 0
 	if !show_stats || box.width < px(230) || triangles == 0 {
 		return
 	}
-	studio_label({box.x + px(12), box.y + px(16) + offset}, fmt.tprintf("%d tris", triangles), ui.theme.text_muted)
+	studio_label({box.x + px(12), box.y + px(16) + offset}, ui.work.fps > 0 ? fmt.tprintf("%d triangles, %d fps", triangles, ui.work.fps) : fmt.tprintf("%d triangles", triangles), ui.theme.text_muted)
 }

@@ -357,22 +357,11 @@ converter_frame :: proc() {
 @(private = "file")
 converter_header :: proc() {
 	s := &app.converter
-	blocked := converter_blocked()
-	busy := s.writing != nil
-	if workbar(s.path) {
-		if button("converter-open", "Open…") {
-			dialog_open_file(.Converter_File)
-		}
-		model_list_button(.Converter)
-		if button("converter-write", busy ? "Converting…" : "Convert", .Primary, enabled = blocked == "" && !busy) {
-			converter_write_start()
-		}
-		if hovered(clay.ID("converter-write")) {
-			tooltip(blocked != "" ? blocked : "Convert · Ctrl+Enter", .Regular)
-		}
+	if workbar() {
+		open_button("converter-open", .Converter_File, .Converter)
+		work_file(s.path)
 	}
-	session := converter_session()
-	work_status(busy ? "Converting…" : blocked)
+	work_status(s.writing != nil ? "Converting…" : converter_blocked())
 	work_command(converter_command())
 }
 
@@ -381,7 +370,6 @@ converter_main :: proc() {
 	s := &app.converter
 	t := ui.theme
 	if clay.UI(clay.ID("converter-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
-		converter_result_banner()
 		if s.open_error != "" {
 			if banner(.Error) {
 				glyph(.Error)
@@ -403,20 +391,10 @@ converter_main :: proc() {
 			return
 		}
 		if session == nil {
-			if clay.UI(clay.ID("converter-drop"))({
-				layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = ui.dragging ? t.selection : t.viewport,
-			}) {
-				if s.opening != nil {
-					muted(fmt.tprintf("Reading %s…", filepath.base(s.path)))
-				} else {
-					heading("Drop a file to convert it")
-					muted("FBX, BVH, glTF, GLB, or MikuMikuDance PMX, PMD and VMD", SIZE_SMALL)
-					if button("converter-drop-open", "Open file…") {
-						dialog_open_file(.Converter_File)
-					}
-					muted("Ctrl+O", SIZE_SMALL)
-				}
+			if s.opening != nil {
+				view_says(fmt.tprintf("Reading %s…", filepath.base(s.path)))
+			} else {
+				empty_view("converter-drop", "Drop a file to convert", "FBX, BVH, glTF, GLB or MikuMikuDance PMX, PMD and VMD", .Converter_File)
 			}
 			return
 		}
@@ -437,29 +415,27 @@ converter_main :: proc() {
 converter_contents :: proc(session: ^usecases.Conversion) {
 	s := &app.converter
 	source := &session.source
-	section_label("In the file")
 	triangles, morphs := 0, 0
 	for m in source.meshes {
 		triangles += len(m.indices) / 3
 		morphs += len(m.morphs)
 	}
-	rows := make([dynamic][]string, context.temp_allocator)
-	line :: proc(rows: ^[dynamic][]string, name, value: string) {
-		r := make([]string, 2, context.temp_allocator)
-		r[0], r[1] = name, value
-		append(rows, r)
+	// What there is none of is not told.
+	parts := make([dynamic]string, context.temp_allocator)
+	count :: proc(parts: ^[dynamic]string, n: int, one, many: string) {
+		if n > 0 {
+			append(parts, presenters.plural(n, one, many))
+		}
 	}
-	line(&rows, "Kind", session.kind)
-	line(&rows, "Bones", len(source.skeleton.bones) > 0 ? fmt.tprintf("%d", len(source.skeleton.bones)) : "none")
-	line(&rows, "Meshes", len(source.meshes) > 0 ? fmt.tprintf("%d, %d triangles", len(source.meshes), triangles) : "none")
-	line(&rows, "Materials", len(session.materials) > 0 ? fmt.tprintf("%d", len(session.materials)) : "none")
-	if morphs > 0 {
-		line(&rows, "Morphs", fmt.tprintf("%d", morphs))
-	}
-	key_values(rows[:], mono_values = false, label_width = 88)
+	append(&parts, session.kind)
+	count(&parts, len(source.skeleton.bones), "bone", "bones")
+	count(&parts, len(source.meshes), "mesh", "meshes")
+	count(&parts, triangles, "triangle", "triangles")
+	count(&parts, len(session.materials), "material", "materials")
+	count(&parts, morphs, "morph", "morphs")
+	muted(strings.join(parts[:], ", ", context.temp_allocator), SIZE_SMALL)
 	if usecases.convert_needs_model(s.path) {
-		if row() {
-			label("Model", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+		if property_row("Model") {
 			cell := clay.ID("converter-model-cell")
 			if clay.UI(cell)({layout = {sizing = {grow(), fit()}}}) {
 				label(elide(filepath.base(source.companion), .Regular, pxu(SIZE_SMALL), element_width(cell)), ui.theme.text, SIZE_SMALL, wrap = .None)
@@ -491,12 +467,9 @@ converter_clip_list :: proc(session: ^usecases.Conversion) {
 	}
 	for clip, i in session.clips {
 		if row(SPACE_2) {
-			check("converter-clip", "", &s.clips[i], index = u32(i))
-			cell := clay.ID("converter-clip-name", u32(i))
-			if clay.UI(cell)({layout = {sizing = {grow(), fit()}}}) {
-				label(elide(clip.name, .Regular, pxu(SIZE_SMALL), element_width(cell)), t.text, SIZE_SMALL, wrap = .None)
-			}
-			label(fmt.tprintf("%.2f s · %g fps", f32(max(clip.frames - 1, 0)) / clip.fps, clip.fps), t.text_muted, SIZE_SMALL, .Regular, .None)
+			_ = check("converter-clip", clip.name, &s.clips[i], index = u32(i))
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			label(fmt.tprintf("%.2f s", f32(max(clip.frames - 1, 0)) / clip.fps), t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 	}
 }
@@ -504,39 +477,41 @@ converter_clip_list :: proc(session: ^usecases.Conversion) {
 @(private = "file")
 converter_side :: proc() {
 	s := &app.converter
-	t := ui.theme
-	if clay.UI(clay.ID("converter-side"))(mesh_dock()) {
-		section_label("Convert to")
-		names := make([]string, len(domain.Convert_Format), context.temp_allocator)
-		for name, format in domain.CONVERT_NAMES {
-			names[int(format)] = name
-		}
-		format := int(s.format)
-		if segmented("converter-format", names, &format) {
-			s.format = domain.Convert_Format(format)
-			converter_suggest()
-		}
-		check("converter-animation-only", "Animation only", &s.animation_only, enabled = s.format != .BVH)
-		muted(s.format == .BVH ? "A BVH never has a mesh." : "Keeps the skeleton and the clips, without the mesh.", SIZE_SMALL)
-		label("New file", t.text_muted, SIZE_SMALL, wrap = .None)
-		if row() {
-			_ = field("converter-output", &s.output, "file.fbx", path = true)
-			if button("converter-output-choose", "Choose…") {
-				dialog_save_file(.Converter_Output)
+	if side_panel("converter-side") {
+		if side_scroll("converter-settings") {
+			section_label("Convert to")
+			names := make([]string, len(domain.Convert_Format), context.temp_allocator)
+			for name, format in domain.CONVERT_NAMES {
+				names[int(format)] = name
+			}
+			format := int(s.format)
+			if choices("converter-format", names, &format) {
+				s.format = domain.Convert_Format(format)
+				converter_suggest()
+			}
+			if s.format == .GLTF {
+				tip("The buffer and the textures are files beside it. A GLB holds them all.")
+			}
+			if s.format != .BVH {
+				_ = check("converter-animation-only", "Animation only", &s.animation_only, hint = "Keeps the skeleton and the clips, without the mesh.")
+			} else if converter_clip_count() > 1 {
+				muted("A BVH holds one motion: each clip is a file, named after it.", SIZE_SMALL)
+			}
+			if left := s.opened.converter.left[s.animation_only ? 1 : 0][s.format]; len(left) > 0 {
+				if clay.UI()({layout = {sizing = {grow(), fixed(SPACE_1)}}}) {}
+				section_label("Left out")
+				for text in left {
+					muted(text, SIZE_SMALL)
+				}
 			}
 		}
-		if s.format == .BVH && converter_clip_count() > 1 {
-			muted("A BVH holds one motion: each clip is a file, named after it.", SIZE_SMALL)
-		} else if s.format == .GLTF {
-			muted("The buffer and the textures are files beside it. A GLB holds them all.", SIZE_SMALL)
-		}
-		section_label("Left out")
-		left := s.opened.converter.left[s.animation_only ? 1 : 0][s.format]
-		if len(left) == 0 {
-			muted("Nothing: the new file holds all of it.", SIZE_SMALL)
-		}
-		for text in left {
-			label(text, t.text_muted, SIZE_SMALL)
+		if side_foot() {
+			converter_result_banner()
+			_ = save_place("converter-output", &s.output, .Converter_Output)
+			foot_state(busy = s.writing != nil)
+			if main_button("converter-write", "Convert", enabled = converter_blocked() == "" && s.writing == nil) {
+				converter_write_start()
+			}
 		}
 	}
 }
@@ -545,52 +520,20 @@ converter_side :: proc() {
 @(private = "file")
 converter_result_banner :: proc() {
 	s := &app.converter
-	t := ui.theme
 	job := s.written
 	if job == nil {
 		return
 	}
-	if !job.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-				body(job.error)
-				if row() {
-					if strings.has_suffix(job.error, " already exists.") && button("converter-replace", "Replace it") {
-						converter_write_start(overwrite = true)
-					}
-					if button("converter-result-dismiss", "Dismiss") {
-						job_drop(&s.written)
-					}
-				}
-			}
-		}
-		return
+	text, file := job.error, ""
+	notes: []string
+	if job.ok {
+		written := job.converter.written
+		text, file, notes = fmt.tprintf("Saved %s", presenters.convert_result(written)), written.files[0], written.notes
 	}
-	written := job.converter.written
-	if banner(.Success) {
-		glyph(.Success)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Wrote %s", presenters.convert_result(written)))
-			for f, i in written.files {
-				if i == 4 && len(written.files) > 5 {
-					label(fmt.tprintf("and %d more", len(written.files) - 4), t.text_muted, SIZE_SMALL)
-					break
-				}
-				label(elide(f, .Regular, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("converter-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
-			}
-			for n in written.notes {
-				label(n, t.text_muted, SIZE_SMALL)
-			}
-			if row() {
-				if button("converter-result-show", show_in_file_manager_label()) {
-					open_path(filepath.dir(written.files[0]))
-				}
-				if button("converter-result-dismiss", "Dismiss") {
-					job_drop(&s.written)
-				}
-			}
-		}
+	if result_notice("converter-result", job.ok, text, file, notes) {
+		job_drop(&s.written)
+	} else if !job.ok && strings.has_suffix(job.error, " already exists.") && button("converter-replace", "Replace it") {
+		converter_write_start(overwrite = true)
 	}
 }
 

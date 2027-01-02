@@ -45,7 +45,6 @@ Duo_Ui :: struct {
 	playing: bool,
 	options: domain.Duo_Options,
 	closed:  [5]bool,
-	help:    bool,
 	// Where the clips go: a folder of new models, or each target added to.
 	folder:  Field,
 	append:  bool,
@@ -138,24 +137,16 @@ duo_start_ui :: proc() {
 // One / Two characters, in the header.
 duo_mode_switch :: proc() {
 	d := &app.retarget.duo
-	if button("retarget-duo-mode", d.on ? "Single" : "Duo") {
+	if button("retarget-duo-mode", d.on ? "Back to one" : "Two at once") {
 		d.on = !d.on
 		duo_start_ui()
 	}
 }
 
-// The header's right side in two-character mode.
-duo_header :: proc() {
+// What two-character mode is doing.
+duo_state :: proc() {
 	d := &app.retarget.duo
 	problem := duo_problem()
-	if button("retarget-duo-run", "Retarget both", .Primary, enabled = problem == "" && (d.run == nil || job_done(d.run))) {
-		duo_run_start()
-	}
-	detail := ""
-	if d.shown != nil {
-		r := &d.shown.duo_result
-		detail = fmt.tprintf("%d frames  ·  %.2f fps  ·  %d contacts", r.frames, r.fps, len(r.report.contacts))
-	}
 	switch {
 	case d.run != nil && !job_done(d.run):
 		work_status("Retargeting both characters…")
@@ -328,9 +319,11 @@ duo_body :: proc() {
 		d.time += 1.0 / 60
 		windows[.Retarget].again = true
 	}
-	work_tree_toggle()
+	if work_docks() {
+		work_tree_toggle()
+	}
 	if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-		if !ui.hide_tree {
+		if !ui.hide_tree && work_docks() {
 			duo_left()
 		}
 		duo_center()
@@ -340,18 +333,9 @@ duo_body :: proc() {
 
 @(private = "file")
 duo_left :: proc() {
-	t := ui.theme
-	if clay.UI(clay.ID("duo-left"))({
-		layout = {sizing = {fixed(240), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {right = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
+	if clay.UI(clay.ID("duo-left"))(list_panel()) {
 		duo_slot_panel(.A)
-		divider()
 		duo_slot_panel(.B)
-		divider()
-		duo_output_panel()
 	}
 }
 
@@ -367,10 +351,9 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 			swatch(duo_color(side), 10)
 			label(fmt.tprintf("Character %s", name), t.text, SIZE_BODY, .Semibold, .None)
 		}
-		label("Source", t.text_muted, SIZE_SMALL, wrap = .None)
 		if row() {
-			_ = field(fmt.tprintf("duo-source-%s", name), &slot.source, "Animation file", path = true)
-			if button(fmt.tprintf("duo-open-source-%s", name), "Open…", index = index) {
+			_ = suggest_field(fmt.tprintf("duo-source-%s", name), &slot.source, .Animation, "Its animation", needs = false)
+			if button(fmt.tprintf("duo-open-source-%s", name), "…", index = index) {
 				d.asking = &slot.source
 				dialog_open_file(.Retarget_Duo_File)
 			}
@@ -383,9 +366,9 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 			label(job.error, t.error, SIZE_SMALL)
 		case len(d.tracks[side]) > 1:
 			label("Character in the file", t.text_muted, SIZE_SMALL, wrap = .None)
-			choices := d.tracks[side]
-			slot.track = clamp(slot.track, 0, len(choices) - 1)
-			for choice, i in choices {
+			tracks := d.tracks[side]
+			slot.track = clamp(slot.track, 0, len(tracks) - 1)
+			for choice, i in tracks {
 				id := clay.ID(fmt.tprintf("duo-track-%s", name), u32(i))
 				focused := focusable(id)
 				if clicked(id) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN)) {
@@ -404,10 +387,9 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 			_ = check(fmt.tprintf("duo-self-%s", name), "Keep original motion", &slot.self, index = index)
 		}
 		if !slot.self {
-			label("Target", t.text_muted, SIZE_SMALL, wrap = .None)
 			if row() {
-				_ = field(fmt.tprintf("duo-target-%s", name), &slot.target, "Target VMDL", path = true)
-				if button(fmt.tprintf("duo-open-target-%s", name), "Open…", index = index + 2) {
+				_ = suggest_field(fmt.tprintf("duo-target-%s", name), &slot.target, .Model, "Onto whom", needs = false)
+				if button(fmt.tprintf("duo-open-target-%s", name), "…", index = index + 2) {
 					d.asking = &slot.target
 					dialog_open_file(.Retarget_Duo_File)
 				}
@@ -431,51 +413,61 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 @(private = "file")
 duo_output_panel :: proc() {
 	d := &app.retarget.duo
-	t := ui.theme
-	if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-		label("Output", t.text, SIZE_BODY, .Semibold, .None)
-		mode := d.append ? 1 : 0
-		if segmented("duo-output", {"New models", "Add to targets"}, &mode) {
-			d.append = mode == 1
-		}
-		if !d.append {
-			label("Output folder", t.text_muted, SIZE_SMALL, wrap = .None)
-			_ = field("duo-folder", &d.folder, "animations/duo", path = true)
-			if folder := strings.trim_space(field_text(&d.folder)); folder != "" && project_folder(folder) != folder {
-				path_line("duo-output-path", project_folder(folder), t.text_muted)
-			}
-		} else {
-			muted("Each clip is added to its target's VMDL (backed up first), under one name free in both.", SIZE_SMALL)
-		}
-		writing := d.writing != nil && !job_done(d.writing)
-		if button("duo-write", writing ? "Writing…" : "Write both", enabled = !writing && duo_problem() == "") {
-			duo_write_start()
-		}
-		if w := d.writing; w != nil && job_done(w) {
-			if !w.ok {
-				label(break_long_words(w.error, .Regular, pxu(SIZE_SMALL), px(224)), t.error, SIZE_SMALL)
-			} else {
-				for side in domain.Duo_Side {
-					r := w.duo_result.slots[side]
-					for c in r.written.clips {
-						muted(fmt.tprintf("%s: %s in %s", presenters.DUO_SIDE_NAMES[side], c.name, filepath.base(r.model)), SIZE_SMALL)
-					}
+	if w := d.writing; w != nil && job_done(w) {
+		notes := make([dynamic]string, context.temp_allocator)
+		if w.ok {
+			for side in domain.Duo_Side {
+				r := w.duo_result.slots[side]
+				for c in r.written.clips {
+					append(&notes, fmt.tprintf("%s: %s in %s", presenters.DUO_SIDE_NAMES[side], c.name, filepath.base(r.model)))
 				}
 			}
+		}
+		if result_notice("duo-saved", w.ok, w.ok ? "Saved both" : w.error, w.ok ? w.duo_result.slots[.A].model : "", notes[:]) {
+			job_drop(&d.writing)
+		}
+	}
+	if property_row("Save") {
+		mode := d.append ? 1 : 0
+		if choices("duo-output", {"As new models", "Into theirs"}, &mode) {
+			d.append = mode == 1
+		}
+		tip("Into theirs: each clip goes into the model it is for, which is backed up first, under a name free in both.")
+	}
+	if !d.append {
+		if property_row("Folder") {
+			_ = suggest_field("duo-folder", &d.folder, .Folder, "animations/duo", needs = false)
 		}
 	}
 }
 
 @(private = "file")
 duo_right :: proc() {
-	t := ui.theme
-	if clay.UI(clay.ID("duo-right"))({
-		layout = {sizing = {fixed(280), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {left = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		duo_settings()
+	d := &app.retarget.duo
+	if side_panel("duo-right") {
+		if side_scroll("duo-settings") {
+			if ui.hide_tree || !work_docks() {
+				duo_slot_panel(.A)
+				duo_slot_panel(.B)
+			}
+			duo_settings()
+		}
+		if side_foot() {
+			duo_output_panel()
+			running := d.run != nil && !job_done(d.run)
+			writing := d.writing != nil && !job_done(d.writing)
+			foot_state(busy = running || writing)
+			if d.shown != nil {
+				if main_button("duo-write", "Save both", enabled = !writing && !running && duo_problem() == "") {
+					duo_write_start()
+				}
+				if link("retarget-duo-run", "Move them over again", size = SIZE_SMALL) && !running {
+					duo_run_start()
+				}
+			} else if main_button("retarget-duo-run", "Move both over", enabled = duo_problem() == "" && !running) {
+				duo_run_start()
+			}
+		}
 	}
 }
 
@@ -483,19 +475,16 @@ duo_right :: proc() {
 @(private = "file")
 duo_settings :: proc() {
 	d := &app.retarget.duo
-	_ = check("duo-help", "Show help", &d.help)
 	if disclosure("duo-world", "Shared world", &d.closed[0]) {
 		_ = check("duo-own-offsets", "Own offsets", &d.options.world.own_offsets)
 		duo_numbers({.World_Scale})
 	}
 	if disclosure("duo-contacts", "Contacts", &d.closed[1]) {
 		mode := int(d.options.mode)
-		if segmented("duo-mode-choice", {"Auto", "Points", "Mesh"}, &mode) {
+		if choices("duo-mode-choice", {"Auto", "Points", "Mesh"}, &mode) {
 			d.options.mode = domain.Duo_Mode(mode)
 		}
-		if d.help {
-			muted("Auto uses points for a few short contacts and a mesh for long or frequent ones.", SIZE_SMALL)
-		}
+		tip("Auto uses points for a few short contacts and a mesh for long or frequent ones.")
 		duo_numbers({.Contact_Near, .Contact_Speed, .Point_Max_Seconds})
 	}
 	if disclosure("duo-point", "Point goals", &d.closed[2]) {
@@ -521,9 +510,7 @@ duo_numbers :: proc(which: bit_set[Duo_Number]) {
 			step: f32 = n == .Contact_Near ? 0.001 : (n == .Max_Lean ? 1 : 0.01)
 			_ = scrub("duo-number", "", value, step, spec.low, spec.high, u32(n))
 		}
-		if d.help {
-			muted(spec.help, SIZE_SMALL)
-		}
+		tip(spec.help)
 	}
 }
 
@@ -543,7 +530,7 @@ duo_report :: proc() {
 		if d.run != nil {
 			return
 		}
-		muted("Choose both slots and press Retarget both.", SIZE_SMALL)
+		tip("Choose both slots and press Retarget both.")
 		return
 	}
 	r := job.duo_result
@@ -591,7 +578,6 @@ duo_center :: proc() {
 		if clay.UI()({
 			layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 			backgroundColor = t.surface,
-			border = {color = t.divider, width = {bottom = 1}},
 		}) {
 			angle := int(d.camera.angle)
 			if segmented("duo-angle", {"Front", "Side", "Orbit"}, &angle) {
@@ -613,7 +599,7 @@ duo_center :: proc() {
 			if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
 				if d.shown == nil {
 					if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
-						muted(d.run != nil && !job_done(d.run) ? "Retargeting…" : "No duo preview")
+						muted(d.run != nil && !job_done(d.run) ? "Retargeting…" : "Choose what each of them does, and onto whom.")
 					}
 				}
 			}

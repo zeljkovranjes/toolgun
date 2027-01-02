@@ -7,42 +7,22 @@ import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
 
-@(private = "file")
-tool_search: Field
-
 tools_screen :: proc() {
 	t := ui.theme
 	enabled := presenters.tools_enabled(app.gui)
-	if row() {
-		title("Tools")
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		field("find-tool", &tool_search, "Search tools", width = 208)
-	}
-	query := field_text(&tool_search)
-	any_found := false
-
+	title("All tools")
 	list_id := clay.ID("tools-list")
-	if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false)}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3)}, backgroundColor = t.surface}) {
-			column_head("Pin", 28)
-			column_head("Tool", 0)
-		}
+	if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 		for group, category in presenters.TOOL_CATEGORIES {
 			headed := false
 			for info, tool in presenters.TOOLS {
 				if info.category != category || !presenters.tool_listed(tool) {
 					continue
 				}
-				found, part := presenters.tool_found(tool, query)
-				if !found {
-					continue
-				}
-				any_found = true
 				if !headed {
 					headed = true
 					if clay.UI(clay.ID("tool-category", u32(category)))({
 						layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2)},
-						border = {color = t.divider, width = {top = 1}},
 					}) {
 						section_label(group.name)
 					}
@@ -51,10 +31,10 @@ tools_screen :: proc() {
 				on := tool in enabled
 				if clay.UI(clay.ID("tool-row", index))({
 					layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
-					border = {color = t.divider, width = {top = 1}},
+					backgroundColor = hovered(clay.ID("tool-row", index)) ? t.hover : clay.Color{},
 				}) {
 					if clay.UI()({layout = {sizing = {fixed(28), fit()}}}) {
-						if check("tool-on", "", &on, index = index) {
+						if check("tool-on", "", &on, index = index, hint = "On the left") {
 							tools_set(tool, on)
 						}
 					}
@@ -70,14 +50,11 @@ tools_screen :: proc() {
 						}
 					}
 					if button("tool-open", tool_is_open(tool) ? "Show" : "Open", enabled = tool_blocked(tool) == "", index = index) {
-						tool_open_link({tool, part})
+						tool_open_link({tool = tool})
 					}
 				}
 			}
 		}
-	}
-	if !any_found {
-		muted("No matching tools.")
 	}
 }
 
@@ -96,10 +73,8 @@ tools_sidebar_header :: proc(category: presenters.Tool_Category, open, first: bo
 		open = !open
 		ui.again = true
 	}
-	// As much room above as below. The first is under the sidebar's own line.
 	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(0, SPACE_1)},
-		border = {color = t.divider, width = {top = first ? 0 : 1}},
+		layout = {sizing = {grow(), fit()}, padding = {top = first ? 0 : pxu(SPACE_2)}},
 	}) {
 		decl := list_row(id, false)
 		decl.border = action_focus(focused)
@@ -112,7 +87,7 @@ tools_sidebar_header :: proc(category: presenters.Tool_Category, open, first: bo
 	return open
 }
 
-// The tools that are on, by category, under the Tools entry of the sidebar:
+// The tools that are on, by category, in the sidebar:
 // one click opens one.
 tools_sidebar :: proc() {
 	enabled := presenters.tools_enabled(app.gui)
@@ -254,8 +229,6 @@ tool_parts_switch :: proc() {
 	if len(parts) < 2 {
 		return
 	}
-	// The row's first controls stand off the edge, as its path does.
-	if clay.UI()({layout = {sizing = {fixed(SPACE_1), fit()}}}) {}
 	if segmented("tool-part", names[:], &at) {
 		presenters.tool_set_part(&app.gui, parts[at], windows[.Main].ctx.allocator)
 		gui_settings_save()

@@ -145,7 +145,6 @@ gibs_history :: proc(now := false) {
 	history_keep()
 }
 
-@(private = "file")
 history_go :: proc(back: bool) {
 	s := &app.gibs
 	if s.drag != .None || !s.keeping {
@@ -785,10 +784,9 @@ gibs_edit_panel :: proc() {
 		if s.cut < len(result.cut.sliced) && !result.cut.sliced[s.cut].cut && !s.stale && s.building == nil {
 			muted("It cuts nothing here: move it into the model, or make it larger.", SIZE_SMALL)
 		}
-		if row() {
-			label("Cuts", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+		if property_row("Cuts") {
 			at := cut.reach.x > 0 ? 0 : 1
-			if segmented("gibs-cut-reach", {"Inside its ring", "All the way"}, &at) {
+			if choices("gibs-cut-reach", {"Inside its ring", "All the way"}, &at) {
 				list := make([]domain.Fracture_Slice, len(s.settings.cut.slices), context.temp_allocator)
 				copy(list, s.settings.cut.slices)
 				_, along, across := cut_face(cut, s.cut)
@@ -867,14 +865,11 @@ gibs_edit_panel :: proc() {
 @(private = "file")
 gibs_menu_row :: proc(id, caption: string, choices: []string, selected: ^int) -> (changed: bool) {
 	s := &app.gibs
-	if row() {
-		if clay.UI()({layout = {sizing = {fixed(76), fit()}}}) {
-			label(caption, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-		}
+	if property_row(caption) {
 		opener := clay.ID(id).id
 		open := s.choice_open == opener
 		was := open
-		changed = choice_menu(&s.choice_list, id, &open, choices, selected, 164)
+		changed = choice_menu(&s.choice_list, id, &open, choices, selected, work_dock_width() - 2 * SPACE_3 - LABEL_WIDTH - GAP)
 		if open != was {
 			s.choice_open = open ? opener : 0
 		}
@@ -1045,9 +1040,8 @@ gibs_limbs_row :: proc(session: ^usecases.Gibs_Session) {
 			break
 		}
 	}
-	if row() {
-		label("Joints", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-		if segmented("gibs-limbs", {"None", "Few", "More", "All"}, &at) {
+	if property_row("Joints") {
+		if choices("gibs-limbs", {"None", "Few", "More", "All"}, &at) {
 			list := make([dynamic]domain.Fracture_Slice, context.temp_allocator)
 			if at > 0 {
 				append(&list, ..session.limbs[at - 1])
@@ -1062,42 +1056,18 @@ gibs_limbs_row :: proc(session: ^usecases.Gibs_Session) {
 			s.part, s.cut, s.selected = -1, -1, -1
 		}
 	}
-	if row() {
-		label("Made as", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-		kind := int(s.settings.made_for)
-		if segmented("gibs-for", {"Auto", "Prop", "Character"}, &kind) {
-			s.settings.made_for = usecases.Gibs_For(kind)
-			s.stale = true
-		}
-	}
 }
 
-// The modes and the way back, over the view.
+// What a click or a drag on the model does.
 gibs_edit_strip :: proc() {
 	s := &app.gibs
-	result := gibs_result()
-	if clay.UI()(view_strip()) {
-		mode := int(s.mode)
-		modes := [?]string{"Select", "Slice", "Hit point"}
-		if s.mode == .Hit && result.character {
-			s.mode, mode = .Select, 0
-		}
-		if segmented("gibs-mode", result.character ? modes[:2] : modes[:], &mode) {
-			mode_use(Gibs_Mode(mode))
-		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if button("gibs-undo", "Undo", enabled = len(s.undo) > 0) {
-			history_go(true)
-		}
-		if hovered(clay.ID("gibs-undo")) {
-			tooltip("Ctrl+Z", .Regular)
-		}
-		if button("gibs-redo", "Redo", enabled = len(s.redo) > 0) {
-			history_go(false)
-		}
-		if hovered(clay.ID("gibs-redo")) {
-			tooltip("Ctrl+R", .Regular)
-		}
+	mode := int(s.mode)
+	modes := [?]string{"Select", "Slice", "Hit point"}
+	if s.mode == .Hit && gibs_result().character {
+		s.mode, mode = .Select, 0
+	}
+	if segmented("gibs-mode", gibs_result().character ? modes[:2] : modes[:], &mode) {
+		mode_use(Gibs_Mode(mode))
 	}
 }
 

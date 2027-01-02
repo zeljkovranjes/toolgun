@@ -10,9 +10,7 @@ import clay "../vendor/clay"
 
 // What the windows of the Movie Maker tools share: the project, the button in
 // it, the characters of the movie that is open in s&box and what is asked of
-// it, and the panel on the right with the next step at its top.
-
-MOVIE_PANEL_WIDTH :: 312
+// it.
 
 // The project remembered for all of them.
 HOLD_PROJECT_SETTING :: "hold_project"
@@ -214,40 +212,6 @@ movie_first_step :: proc(m: ^Movie_Link) -> string {
 
 // ---- the panel --------------------------------------------------------------------------------
 
-// What to do next. With marks it can be clicked, which is reported.
-movie_step_panel :: proc(text: string, level: Glyph, note: string, marks := 0) -> bool {
-	t := ui.theme
-	id := clay.ID("hold-step")
-	fill := t.header
-	#partial switch level {
-	case .Error:
-		fill = t.error_surface
-	case .Warning:
-		fill = t.warning_surface
-	case .Success:
-		fill = t.success_surface
-	case .Info:
-		fill = t.info_surface
-	}
-	inside := px(MOVIE_PANEL_WIDTH - 2 * SPACE_3 - 2 * SPACE_2)
-	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-		if clay.UI(id)({
-			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(2), layoutDirection = .TopToBottom},
-			backgroundColor = marks > 0 && hovered(id) ? t.hover : fill,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		}) {
-			label(break_long_words(text, .Semibold, pxu(SIZE_BODY), inside), level == .Error ? t.error : t.text, SIZE_BODY, .Semibold)
-			if marks > 0 {
-				label("Click here to go to the next one.", t.text_muted, SIZE_SMALL)
-			}
-		}
-		if note != "" {
-			label(break_long_words(note, .Regular, pxu(SIZE_SMALL), inside), t.text_muted, SIZE_SMALL)
-		}
-	}
-	return marks > 0 && clicked(id)
-}
-
 // Sliders and short lists take the wheel for themselves; over them it scrolls
 // the panel ("hold-panel") too.
 movie_panel_scroll :: proc(m: ^Movie_Link) {
@@ -284,29 +248,35 @@ movie_panel_scroll :: proc(m: ^Movie_Link) {
 }
 
 // The project and its button for Movie Maker. Gives the path that was typed.
-movie_project_panel :: proc(m: ^Movie_Link, browse: Dialog, hint: string) -> (typed: string, changed: bool) {
-	if row() {
-		if field("hold-project", &m.project, "Project folder", path = true) {
-			typed, changed = strings.clone(field_text(&m.project), context.temp_allocator), true
-		}
-		if button("hold-browse", "Browse…") {
-			dialog_open_folder(browse, m.root)
+movie_project_panel :: proc(m: ^Movie_Link, browse: Dialog) -> (typed: string, changed: bool) {
+	// The project that is connected is named in the bar; another is rare.
+	if m.root == "" || m.root != usecases.hold_project(app.services, project_directory(), context.temp_allocator) {
+		if property_row("Project") {
+			if suggest_field("hold-project", &m.project, .Folder, "Its folder", needs = false) {
+				typed, changed = strings.clone(field_text(&m.project), context.temp_allocator), true
+			}
+			if button("hold-browse", "…") {
+				dialog_open_folder(browse, m.root)
+			}
 		}
 	}
 	if m.root == "" {
-		muted(hint, SIZE_SMALL)
 		return
 	}
 	switch m.button {
 	case .Installed:
-		label("Hold item is in this project's Movie Maker.", ui.theme.success, SIZE_SMALL)
-		if button("hold-uninstall", "Remove from Movie Maker") {
-			error := usecases.hold_button_remove(app.services, m.root)
-			m.button = usecases.hold_button(app.services, m.root)
-			hold_put_text(&m.note, error != "" ? error : "Removed. Your holds are kept.", m.window)
+		if row(SPACE_2) {
+			glyph(.Success, SIZE_SMALL)
+			muted("Movie Maker has Hold item", SIZE_SMALL)
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if link("hold-uninstall", "Take out", size = SIZE_SMALL) {
+				error := usecases.hold_button_remove(app.services, m.root)
+				m.button = usecases.hold_button(app.services, m.root)
+				hold_put_text(&m.note, error != "" ? error : "Taken out. Your holds are kept.", m.window)
+			}
 		}
 	case .Missing, .Old:
-		if button("hold-install", m.button == .Old ? "Update in Movie Maker" : "Add to Movie Maker", .Primary) {
+		if button("hold-install", m.button == .Old ? "Update in Movie Maker" : "Add to Movie Maker") {
 			error := usecases.hold_button_install(app.services, m.root)
 			m.button = usecases.hold_button(app.services, m.root)
 			hold_put_text(&m.note, error != "" ? error : "Added. s&box now has a Toolgun menu. Restart s&box if you do not see it.", m.window)
@@ -387,7 +357,7 @@ movie_picker :: proc(m: ^Movie_Link) {
 	}
 	section_label("Movie")
 	before := at
-	if choice_menu(&m.movie_list, "hold-movies", &m.movie_open, names, &at, MOVIE_PANEL_WIDTH - 2 * SPACE_3, scenes, "Choose a movie") && at != before && m.movie == "" && m.asked == "" {
+	if choice_menu(&m.movie_list, "hold-movies", &m.movie_open, names, &at, work_dock_width() - 2 * SPACE_3, scenes, "Choose a movie") && at != before && m.movie == "" && m.asked == "" {
 		movie_switch(m, movies[at].id)
 	}
 	switch {

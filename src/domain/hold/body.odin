@@ -189,13 +189,29 @@ use_place :: proc "contextless" (f: ^Body_Frame, use: Use_Kind, main: Side) -> V
 	case .Mouth:
 		return mouth + f.look * .5
 	case .Ear:
-		side := weapon.safe_normalize(f.eye[main] - f.eye[other(main)], weapon.UNIT_Y)
+		left := weapon.cross(f.up, f.look)
+		side := weapon.safe_normalize(f.eye[main] - f.eye[other(main)], main == .Left ? left : -left)
 		return (f.eye[.Left] + f.eye[.Right]) / 2 - f.look * 3 + side * 3.5
 	case .Chest:
 		return (f.shoulder[.Left] + f.shoulder[.Right]) / 2 + f.forward * (TRUNK_RADIUS * f.wide + 4) - f.up * 7
 	case .None:
 	}
 	return f.palm[main]
+}
+
+// Where things are used on a body in one frame, by the hand that has them.
+use_places :: proc(m: ^Motion, rig: ^weapon.Character_Rig, frame: int, main: Side) -> (at: [Use_Kind]Vec3) {
+	n := len(m.skeleton.bones)
+	one := m^
+	one.frames, one.locals = 1, m.locals[frame * n:(frame + 1) * n]
+	body, error := body_read(&one, rig)
+	if error != "" {
+		return
+	}
+	for use in Use_Kind {
+		at[use] = use_place(&body.frames[0], use, main)
+	}
+	return
 }
 
 // Values smoothed over time by a bell of sigma seconds, no lag; sigma may

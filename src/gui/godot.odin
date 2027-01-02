@@ -270,11 +270,10 @@ godot_frame :: proc() {
 @(private = "file")
 godot_options :: proc() {
 	s := &app.godot
-	if disclosure("godot-options", "Encrypted pack", &s.hide_options) {
-		if import_properties() {
-			heading("Encryption key")
-			_ = field("godot-key", &s.key, "64 hex digits", width = browser_side_width() - 2 * SPACE_3)
-			muted("Only needed for encrypted games. Reload (F5) after changing the key.", SIZE_SMALL)
+	if disclosure("godot-options", "An encrypted game", &s.hide_options) {
+		if property_row("Key") {
+			_ = field("godot-key", &s.key, "64 hex digits")
+			tip("Reload (F5) once it is in.")
 		}
 	}
 }

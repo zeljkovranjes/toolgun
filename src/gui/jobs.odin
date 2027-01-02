@@ -278,6 +278,7 @@ Job :: struct {
 	// The Weapon Importer's inputs and results.
 	weapon:            Weapon_Job,
 	hold:              Hold_Job,
+	suggest:           Suggest_Files,
 	send:              Send_Job,
 	ragdoll:           Ragdoll_Job,
 	sway:              Sway_Job,

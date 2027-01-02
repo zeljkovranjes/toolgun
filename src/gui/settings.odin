@@ -37,16 +37,11 @@ axis_color :: proc(axis: string) -> clay.Color {
 }
 
 @(private = "file")
-preference :: proc(key, name: string, value: bool) {
-	if row() {
-		if clay.UI()({layout = {sizing = {grow(), fixed(ROW_HEIGHT)}, childAlignment = {y = .Center}}}) {
-			body(name)
-		}
-		on := value
-		if check(key, "", &on) {
-			gui_set(key, on ? "on" : "off")
-			follow_theme()
-		}
+preference :: proc(key, name: string, value: bool, hint := "") {
+	on := value
+	if check(key, name, &on, hint = hint) {
+		gui_set(key, on ? "on" : "off")
+		follow_theme()
 	}
 }
 
@@ -54,65 +49,39 @@ settings_screen :: proc() {
 	title("Settings")
 	if clay.UI()({layout = {sizing = {clay.SizingGrow({max = px(640)}), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_2)}}) {
 		settings_header("Appearance")
-		if row(SPACE_1) {
-			body("Theme")
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if property_row("Theme") {
 			mode := gui_setting("theme")
-			if mode == "" {
-				mode = "dark"
-			}
-			for key, i in ([3]string{"dark", "light", "system"}) {
-				labels := [3]string{"Dark", "Light", "System"}
-				if button("theme-mode", labels[i], mode == key ? .Primary : .Normal, index = u32(i)) && key != mode {
-					gui_set("theme", key)
-					follow_theme()
-				}
+			keys := [3]string{"dark", "light", "system"}
+			at := mode == "light" ? 1 : mode == "system" ? 2 : 0
+			if choices("theme-mode", {"Dark", "Light", "System"}, &at) {
+				gui_set("theme", keys[at])
+				follow_theme()
 			}
 		}
-		preference("colorblind", "Colorblind mode", colorblind)
-		if row(SPACE_4) {
-			severity(.Success, "Success", SIZE_SMALL)
-			severity(.Warning, "Warning", SIZE_SMALL)
-			severity(.Error, "Error", SIZE_SMALL)
-		}
-		muted("Colorblind mode uses blue for left limbs and orange for right limbs.", SIZE_SMALL)
+		preference("colorblind", "Colours for the colour-blind", colorblind, "Blue for the left side, orange for the right")
 		preference(REDUCE_MOTION_SETTING, "Reduce motion", gui_setting(REDUCE_MOTION_SETTING) == "on")
 		settings_header("3D view")
 		preference("footfall_pulses", "Pulse at foot contact", show_footfalls)
 		preference("selection_emission", "Highlight selected bones with light", show_emission)
-		preference("viewport_stats", "Show viewport statistics and playback FPS", show_stats)
+		preference("viewport_stats", "Show triangles and frames a second", show_stats)
 		settings_header("Motion capture")
 		seconds := mocap_limit_seconds()
 		if scrub("mocap-limit", "Longest clip (seconds)", &seconds, 5, 10, MOCAP_LONGEST) {
 			gui_set(MOCAP_LIMIT_SETTING, fmt.tprintf("%.0f", seconds))
 		}
-		muted(fmt.tprintf("Up to %s of a video in one capture. %s is the most Toolgun can do at once.", mocap_length(f64(seconds)), mocap_length(f64(MOCAP_LONGEST))), SIZE_SMALL)
+tip(fmt.tprintf("%s of a video in one go. %s is the most Toolgun can do.", mocap_length(f64(seconds)), mocap_length(f64(MOCAP_LONGEST))))
 		preference(MOCAP_LONG_SETTING, "Warn before capturing more than a minute", gui_setting(MOCAP_LONG_SETTING) != "off")
-		settings_header("Workspace")
+		settings_header("Toolgun")
 		preference(CHIME_SETTING, "Play a sound when a model is published", gui_setting(CHIME_SETTING) != "off")
 		if app.self_update.version != "" {
 			preference("toolgun_updates", "Check for Toolgun updates at startup", gui_setting("toolgun_updates") != "off")
-		}
-		if row() {
-			if button("settings-tools", "Choose pinned tools") {
-				go(.Tools)
-			}
-			if button("settings-install", "Install and branches") {
-				go(.Install)
-			}
-			if button("settings-doctor", "Run diagnostics") {
-				go(.Doctor)
-			}
 		}
 	}
 }
 
 @(private = "file")
 settings_header :: proc(text: string) {
-	if clay.UI()({
-		layout = {sizing = {grow(), fixed(28)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
-		backgroundColor = ui.theme.header,
-	}) {
-		label(text, ui.theme.text, SIZE_BODY, .Semibold)
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {top = pxu(SPACE_3)}}}) {
+		section_label(text)
 	}
 }

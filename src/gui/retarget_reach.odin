@@ -13,7 +13,6 @@ reach_split: [2]bool
 
 // Limb reach's settings, live: each change remakes the Target preview.
 reach_options :: proc() {
-	t := ui.theme
 	s := &app.retarget
 	r := &s.options.reach
 	on := .Reach in s.options.passes
@@ -26,7 +25,7 @@ reach_options :: proc() {
 		}
 		options_changed()
 	}
-	option_help("After the baseline, for two humanoids: the hips travel by the ratio of leg spans, each ankle follows the source's path scaled to the target, heel and ball markers stay above the floor, and the wrists can follow the source's.")
+	tip("After the baseline, for two humanoids: the hips travel by the ratio of leg spans, each ankle follows the source's path scaled to the target, heel and ball markers stay above the floor, and the wrists can follow the source's.")
 	if !on {
 		return
 	}
@@ -35,7 +34,7 @@ reach_options :: proc() {
 		option_label("Strength", true)
 		number_field(.Reach_Strength, &r.strength, 0, 1)
 	}
-	option_help("0 keeps the baseline, 1 is the full solve; between, each corrected bone is blended, keeping bone lengths.")
+	tip("0 keeps the baseline, 1 is the full solve; between, each corrected bone is blended, keeping bone lengths.")
 
 	if row() {
 		option_label("Root travel", true)
@@ -45,7 +44,7 @@ reach_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("Travel along the ground scaled by the ratio of leg spans (leg plus hip width), or the source's distance in metres. In place (above) drops it.")
+	tip("Travel along the ground scaled by the ratio of leg spans (leg plus hip width), or the source's distance in metres. In place (above) drops it.")
 	if row() {
 		option_label("Travel multiplier", true)
 		number_field(.Reach_Travel_Multiplier, &r.travel_multiplier, 0, 4)
@@ -54,7 +53,7 @@ reach_options :: proc() {
 		option_label("Hip offset", true)
 		number_field(.Reach_Hip_Offset, &r.hip_offset, -1, 1)
 	}
-	option_help("Metres the hips are raised (negative: lowered) during the solve.")
+	tip("Metres the hips are raised (negative: lowered) during the solve.")
 
 	// Feet, then hands: position and rotation reach, shared or per side.
 	limbs := [2]struct {
@@ -91,7 +90,7 @@ reach_options :: proc() {
 		if !reach_split[k] {
 			limb.weights[1] = limb.weights[0]
 		}
-		option_help(limb.help)
+		tip(limb.help)
 	}
 
 	if row() {
@@ -102,7 +101,7 @@ reach_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("The source's wrist relative to its chest, or its path scaled to the target with the elbow guided by the reference pose.")
+	tip("The source's wrist relative to its chest, or its path scaled to the target with the elbow guided by the reference pose.")
 
 	if row() {
 		option_label("Ankle solver", true)
@@ -112,17 +111,17 @@ reach_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("Staged takes small damped joint steps that keep the FK posture; the two-bone fit places the ankle geometrically.")
+	tip("Staged takes small damped joint steps that keep the FK posture; the two-bone fit places the ankle geometrically.")
 	if row() {
 		option_label("Knee extension", true)
 		number_field(.Reach_Knee_Extension, &r.knee_extension, 0, 1)
 	}
-	option_help("Eases a leg into full extension, keeping some of the FK knee bend.")
+	tip("Eases a leg into full extension, keeping some of the FK knee bend.")
 	if row() {
 		option_label("Knee bend", true)
 		number_field(.Reach_Knee_Bend, &r.knee_bend, 0, 1)
 	}
-	option_help("An airborne leg follows the source's bend, easing into the floor correction.")
+	tip("An airborne leg follows the source's bend, easing into the floor correction.")
 
 	if check("retarget-reach-floor", "Floor contact", &r.floor_contact) {
 		options_changed()
@@ -131,7 +130,7 @@ reach_options :: proc() {
 		option_label("Contact stiffness", r.floor_contact)
 		number_field(.Reach_Foot_Stiffness, &r.foot_stiffness, 0, 1)
 	}
-	option_help("1 corrects the floor by moving the ankle alone; lower values also turn it to lay the sole flat.")
+	tip("1 corrects the floor by moving the ankle alone; lower values also turn it to lay the sole flat.")
 	floors := [2]struct {
 		name:   string,
 		id:     string,
@@ -156,7 +155,7 @@ reach_options :: proc() {
 			number_field(floor.field, floor.offset, -2, 2)
 		}
 	}
-	option_help("Each floor lies under that rig's lowest foot or toe joint at rest, or on its model's origin; offsets in metres raise it.")
+	tip("Each floor lies under that rig's lowest foot or toe joint at rest, or on its model's origin; offsets in metres raise it.")
 
 	markers := [2]struct {
 		name:          string,
@@ -176,5 +175,5 @@ reach_options :: proc() {
 			number_field(m.forward, &m.marker.z, -0.5, 0.5)
 		}
 	}
-	option_help("Metres added to where each foot meets the floor: the heel behind the ankle and the ball under the toe, both at the sole.")
+	tip("Metres added to where each foot meets the floor: the heel behind the ankle and the ball under the toe, both at the sole.")
 }

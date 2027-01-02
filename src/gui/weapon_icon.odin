@@ -125,8 +125,7 @@ weapon_page_icon :: proc() {
 		wp.category_for = app.weapon.read_count
 		field_set(&wp.category, setup.category)
 	}
-	if row(SPACE_2) {
-		label("Path", t.text_muted, SIZE_SMALL, wrap = .None)
+	if property_row("Path") {
 		if field("weapon-category-path", &wp.category, weapon.category_stock(setup.type)) {
 			setup.category = weapon.category_clean(field_text(&wp.category), ui.ctx.allocator)
 			listing_edited(setup)

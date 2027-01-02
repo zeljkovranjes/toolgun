@@ -84,6 +84,8 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, goal
 		}
 		if use > 0 && item.use == .Shoulder && d.head > 0 {
 			look_along(item, body, &body.frames[i], r, &pose, i, use * d.head)
+		} else if use > 0 && WHATS[item.what].watched && d.head > 0 {
+			look_at(item, body, &body.frames[i], r, &pose, i, use * d.head)
 		}
 		for side in Side {
 			goal := &goals[side][i]
@@ -132,10 +134,12 @@ reach_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, goal
 }
 
 @(private)
-hold_weights :: proc(r: ^Result, side: Side, weights: [][]f32) -> []f32 {
+hold_weights :: proc(item: ^Item, r: ^Result, side: Side, weights: [][]f32) -> []f32 {
 	out := make([]f32, r.motion.frames, context.temp_allocator)
 	for b, k in r.blocks {
-		if holds(b.kind, side, r.main) {
+		// Used with the one hand it has a place for.
+		one := b.kind == .Use && side != r.main && item.what != .None && !item.has[.Support]
+		if holds(b.kind, side, r.main) && !one {
 			for &w, i in out {
 				w += weights[k][i]
 			}
@@ -311,6 +315,23 @@ look_along :: proc(item: ^Item, body: ^Body, f: ^Body_Frame, r: ^Result, pose: ^
 	keep := weapon.slerp(weapon.q_normalize(weapon.q_mul(turn, head)), head, .5)
 	weapon.pose_set_world_rotation(pose, body.head, keep)
 	r.changed[body.neck], r.changed[body.head] = true, true
+}
+
+// The head turns to what is looked at.
+@(private = "file")
+look_at :: proc(item: ^Item, body: ^Body, f: ^Body_Frame, r: ^Result, pose: ^weapon.Character_Pose, i: int, weight: f32) {
+	if body.neck < 0 {
+		return
+	}
+	line := weapon.transform_point(r.item[i], item.use_at) - (f.eye[.Left] + f.eye[.Right]) / 2
+	turn := weapon.from_to(f.look, weapon.safe_normalize(line, f.look))
+	if angle := weapon.deg(weapon.q_angle_between(weapon.QUAT_IDENTITY, turn)); angle > HEAD_TURN {
+		turn = weapon.slerp(weapon.QUAT_IDENTITY, turn, HEAD_TURN / angle)
+	}
+	turn = weapon.slerp(weapon.QUAT_IDENTITY, turn, weight)
+	neck := weapon.pose_world_of(pose)[body.neck].rot
+	weapon.pose_set_world_rotation(pose, body.neck, weapon.q_normalize(weapon.q_mul(turn, neck)))
+	r.changed[body.neck] = true
 }
 
 // Where the result is not good, compared with the motion as it came.

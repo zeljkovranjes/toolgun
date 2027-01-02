@@ -275,9 +275,9 @@ stock_picker_panel :: proc() {
 	stock_picker_load()
 	t := ui.theme
 	if row() {
-		section_label("Stock animations")
+		section_label("s&box's own animations")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("stock-close", "Close", size = SIZE_SMALL) {
+		if close_button("stock-close") {
 			p.open = false
 			ui.again = true
 		}
@@ -308,12 +308,12 @@ stock_picker_panel :: proc() {
 		}
 	}
 	if row(SPACE_2) {
-		muted("Loop", SIZE_SMALL)
-		changed |= segmented("stock-loop", STOCK_LOOP_CHOICES[:], &p.loop)
+		option_label("Loop", true)
+		changed |= choices("stock-loop", STOCK_LOOP_CHOICES[:], &p.loop)
 	}
 	if row(SPACE_2) {
-		muted("Kind", SIZE_SMALL)
-		changed |= segmented("stock-kind", STOCK_KIND_CHOICES[:], &p.kind)
+		option_label("Kind", true)
+		changed |= choices("stock-kind", STOCK_KIND_CHOICES[:], &p.kind)
 	}
 	if row(SPACE_2) {
 		changed |= check("stock-hide-duplicates", "Hide duplicates", &p.hide_duplicates)

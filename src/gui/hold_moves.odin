@@ -360,9 +360,7 @@ hold_moves_panel :: proc() {
 	}
 	if action != nil || part != nil {
 		if clay.UI(clay.ID("hold-move-settings"))({
-			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
-			backgroundColor = t.faint,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+			layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 		}) {
 			if action != nil {
 				hold_action_panel(action)
@@ -388,11 +386,8 @@ hold_moves_panel :: proc() {
 			hold_add_part(parts)
 		}
 		why := hold_reload_why()
-		if button("hold-add-reload", "Reload", enabled = why == "") {
+		if why == "" && button("hold-add-reload", "Reload") {
 			hold_add_reload()
-		}
-		if why != "" {
-			hold_tip("hold-add-reload", why)
 		}
 	}
 }
@@ -431,7 +426,7 @@ hold_when :: proc(at, stay, ease: ^f32) {
 @(private = "file")
 hold_action_panel :: proc(a: ^hold.Action) {
 	hand := a.side == .Left ? 0 : 1
-	if segmented("hold-move-side", {"Left hand", "Right hand"}, &hand) {
+	if choices("hold-move-side", {"Left hand", "Right hand"}, &hand) {
 		a.side = hand == 0 ? .Left : .Right
 		hold_changed(apart = true)
 	}
@@ -440,7 +435,7 @@ hold_action_panel :: proc(a: ^hold.Action) {
 		names[int(p)] = name
 	}
 	place := int(a.place)
-	if segmented("hold-move-place", names[:], &place) {
+	if choices("hold-move-place", names[:], &place) {
 		a.place = hold.Place(place)
 		hold_changed(apart = true)
 	}
@@ -468,12 +463,12 @@ hold_part_panel :: proc(p: ^hold.Part_Move) {
 	if side, carried := p.hand.?; carried {
 		by = side == .Left ? 1 : 2
 	}
-	if segmented("hold-move-by", {"By itself", "Left hand", "Right hand"}, &by) {
+	if choices("hold-move-by", {"By itself", "Left hand", "Right hand"}, &by) {
 		p.hand = by == 0 ? nil : by == 1 ? hold.Side.Left : hold.Side.Right
 		hold_changed(apart = true)
 	}
 	if p.hand == nil {
-		_ = segmented("hold-move-how", {"Move", "Turn"}, &s.part_turn)
+		_ = choices("hold-move-how", {"Move", "Turn"}, &s.part_turn)
 		if hold_axes("hold-move-axis", s.part_turn == 0 ? &p.move : &p.turn, s.part_turn == 1, 60) {
 			hold_changed()
 		}

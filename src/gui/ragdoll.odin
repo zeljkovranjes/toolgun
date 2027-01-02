@@ -9,7 +9,6 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 
-import sdl "vendor:sdl3"
 
 import "../domain"
 import "../presenters"
@@ -1337,7 +1336,6 @@ ragdoll_mirror_row :: proc(other: string) {
 @(private = "file")
 ragdoll_hitbox_editor :: proc(h: domain.Ragdoll_Hitbox) {
 	s := &app.ragdoll
-	t := ui.theme
 	edit := ragdoll_hitbox_edit(h.key)
 	if column(SPACE_2) {
 		muted(fmt.tprintf("%s · %s", presenters.ragdoll_shape_name(h.shape), presenters.ragdoll_hitbox_size(h)), SIZE_SMALL)
@@ -1397,7 +1395,6 @@ ragdoll_hitbox_editor :: proc(h: domain.Ragdoll_Hitbox) {
 @(private = "file")
 ragdoll_body_editor :: proc(i: int) {
 	s := &app.ragdoll
-	t := ui.theme
 	b := s.ragdoll.bodies[i]
 	edit := ragdoll_edit_for(b.name)
 	joint := -1

@@ -278,8 +278,9 @@ anim_view_panel :: proc() {
 		if hovered(clay.ID("anim-balance")) {
 			tooltip("Where the weight presses, and what it stands on. Red: what stands cannot bear it.", .Regular)
 		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("anim-reset-view", "Reset view", size = SIZE_SMALL) {
+		if view_menu() {
+		}
+		if view_reset_asked() {
 			s.camera = CAMERA_DEFAULT
 			s.camera.angle = .Free
 		}

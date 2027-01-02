@@ -10,7 +10,6 @@ import sdl "vendor:sdl3"
 
 import "../domain"
 import "../formats/model"
-import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
 

@@ -1,6 +1,5 @@
 package main
 
-import "core:fmt"
 import "core:path/filepath"
 
 import sdl "vendor:sdl3"
@@ -107,8 +106,8 @@ side_panel :: proc(id: string) -> bool {
 }
 
 @(deferred_none = clay._CloseElement)
-side_scroll :: proc(id: string) -> bool {
-	eid := clay.ID(id)
+side_scroll :: proc(id: string, index: u32 = 0) -> bool {
+	eid := clay.ID(id, index)
 	ui.work.side = eid
 	clay._OpenElementWithId(eid)
 	clay.ConfigureOpenElement({
@@ -152,7 +151,7 @@ foot_state :: proc(busy := false) {
 // The strip over a view, or under it.
 view_strip :: proc(bottom := false) -> clay.ElementDeclaration {
 	return {
-		layout = {sizing = {grow(), clay.SizingFit({min = px(STRIP_HEIGHT)})}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		layout = {sizing = {grow(), clay.SizingFit({min = px(VIEW_STRIP_HEIGHT)})}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 		backgroundColor = ui.theme.surface,
 	}
 }
@@ -189,6 +188,12 @@ view_menu_end :: proc(open: bool) {
 	}
 	if ui.kind == .Rigger || ui.kind == .Retarget && !app.retarget.duo.on {
 		_ = check("view-graphite", "Plain shading", &ui.graphite, hint = "One grey material in place of the model's own")
+	}
+	if w.tree {
+		left := !ui.hide_tree
+		if check("view-left", "List on the left", &left) {
+			ui.hide_tree = !left
+		}
 	}
 	if button("view-reset", "Reset view") {
 		w.reset_view, w.view_open = true, false
@@ -372,7 +377,7 @@ status_text :: proc(id: string, s: string, font: Font) {
 
 // A tool without a file: what to drop, what it reads and the button that opens
 // one, in the middle of its view.
-empty_view :: proc(id, title, reads: string, ask: Dialog) {
+empty_view :: proc(id, title, reads: string, ask: Dialog, folder := false) {
 	t := ui.theme
 	if clay.UI(clay.ID(id))({
 		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
@@ -382,9 +387,20 @@ empty_view :: proc(id, title, reads: string, ask: Dialog) {
 		muted(reads)
 		open := clay.ID(id, 1)
 		if button(id, "Open…", .Primary, index = 1) {
-			dialog_open_file(ask)
+			if folder {
+				dialog_open_folder(ask)
+			} else {
+				dialog_open_file(ask)
+			}
 		}
 		act_tip(open, .Open)
+	}
+}
+
+// A line in the middle of a view that has nothing to show yet.
+view_says :: proc(text: string) {
+	if clay.UI()({layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}}, backgroundColor = ui.theme.viewport}) {
+		muted(text)
 	}
 }
 
@@ -424,5 +440,14 @@ save_place :: proc(id: string, f: ^Field, ask: Dialog, mode: ^int = nil, name :=
 			tooltip("Choose a place", .Regular)
 		}
 	}
+	return
+}
+
+// Undo and Redo, at the right of the bar in every tool that has them.
+undo_buttons :: proc(back, on: bool) -> (undo, redo: bool) {
+	undo = button("work-undo", "Undo", enabled = back)
+	act_tip(clay.ID("work-undo"), .Undo)
+	redo = button("work-redo", "Redo", enabled = on)
+	act_tip(clay.ID("work-redo"), .Redo)
 	return
 }

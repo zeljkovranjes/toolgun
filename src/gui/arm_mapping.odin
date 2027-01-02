@@ -395,8 +395,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 			}
 			if disclosure(fmt.tprintf("arm-digit-%d", id), name, &d.closed) {
 				if d.role == .Extra {
-					if row() {
-						label("Slot", t.text_muted, SIZE_SMALL, wrap = .None)
+					if property_row("Slot") {
 						if field(fmt.tprintf("arm-digit-slot-%d", id), &d.slot, "Slot name") {
 							popup.dirty = true
 						}

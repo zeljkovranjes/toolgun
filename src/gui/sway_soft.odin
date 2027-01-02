@@ -82,7 +82,6 @@ soft_use :: proc(next: usecases.Soft_Request) {
 	windows[.Sway].again = true
 }
 
-@(private = "file")
 soft_go :: proc(back: bool) {
 	f := &app.sway.soft
 	from, to := &f.undo, &f.redo
@@ -273,20 +272,6 @@ sway_soft_strip :: proc() {
 	if hovered(clay.ID("sway-soft-add")) {
 		tooltip("Makes a chest, a belly or a butt bounce on a model without bones there.", .Regular)
 	}
-	if len(f.undo) > 0 || len(f.redo) > 0 {
-		if button("sway-soft-undo", "Undo", enabled = len(f.undo) > 0) {
-			soft_go(true)
-		}
-		if hovered(clay.ID("sway-soft-undo")) {
-			tooltip("Ctrl+Z", .Regular)
-		}
-		if button("sway-soft-redo", "Redo", enabled = len(f.redo) > 0) {
-			soft_go(false)
-		}
-		if hovered(clay.ID("sway-soft-redo")) {
-			tooltip("Ctrl+R", .Regular)
-		}
-	}
 }
 
 @(private = "file")
@@ -401,7 +386,7 @@ sway_soft_panel :: proc() {
 				soft_use({spots[:], f.now.out})
 				f.show = spot.name
 			}
-			muted("The coloured skin moves. A bigger size reaches further.", SIZE_SMALL)
+			tip("The coloured skin moves. A bigger size reaches further.")
 		} else {
 			muted("It is part of the model. Remove it to give its skin back.", SIZE_SMALL)
 		}

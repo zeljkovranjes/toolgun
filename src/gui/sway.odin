@@ -804,6 +804,12 @@ sway_header :: proc() {
 	if workbar() {
 		open_button("sway-open", .Sway_Model, .Sway)
 		work_file(s.path)
+		if f := &s.soft; len(f.undo) > 0 || len(f.redo) > 0 {
+			undo, redo := undo_buttons(len(f.undo) > 0, len(f.redo) > 0)
+			if undo || redo {
+				soft_go(undo)
+			}
+		}
 	}
 	switch {
 	case s.error != "":
@@ -1362,7 +1368,6 @@ sway_choice :: proc(caption, id: string, choices: []string, selected: ^int, face
 @(private = "file")
 sway_joint_editor :: proc(c: domain.Sway_Chain) {
 	s := &app.sway
-	t := ui.theme
 	shared := true
 	for p, i in s.picked {
 		if p && s.chains[i].settings.on {

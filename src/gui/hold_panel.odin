@@ -10,11 +10,8 @@ import "../domain/weapon"
 import "../usecases"
 import clay "../vendor/clay"
 
-// The side of Hold item's window: what to do next, then the sections from who
-// is worked on to the details.
-
-@(private = "file")
-PANEL_WIDTH :: MOVIE_PANEL_WIDTH
+// The side of Hold item's window: who holds what, what they do with it, and
+// under that all there is to change by hand.
 
 // What was just chosen on the strip is scrolled to.
 @(private = "file")
@@ -51,42 +48,13 @@ hold_tip :: proc(id, text: string, index: u32 = 0, slider := false) {
 hold_header :: proc() {
 	s := &app.hold
 	session := hold_session()
-	switch {
-	case s.opening != nil:
-		work_status("Reading the motion…")
-	case s.preparing != nil || s.adding != nil:
-		work_status("Finding the hand places…")
-	case s.starting != nil:
-		work_status("Reading the file…")
-	case s.saving != nil:
-		work_status("Saving…")
-	case job_slow(s.fitting, 300):
-		work_status("Working…")
-	}
-	title := session == nil ? "" : session.title
-	if session != nil && session.item_path != "" {
-		title = fmt.tprintf("%s holds %s", session.title, hold_item_name(0))
-		if hold_has_other() {
-			title = fmt.tprintf("%s and %s", title, hold_item_name(1))
-		}
-	}
-	if workbar(title) {
-		if button("hold-animation", "Open animation…") {
-			dialog_open_file(.Hold_Animation)
-		}
-		if button("hold-model", "Item…", enabled = session != nil && usecases.hold_from_file(session)) {
-			hold_pick_item(hold_which())
-		}
-		if hovered(clay.ID("hold-model")) && (session == nil || !usecases.hold_from_file(session)) {
-			tooltip(session == nil ? "Open an animation first, then choose its item." : "The items of this character are chosen in s&box.", .Regular)
-		}
-		if button("hold-save", "Save animation…", enabled = hold_result() != nil) {
-			dialog_open_folder(.Hold_Save, s.root)
-		}
-		if button("hold-undo", "Undo", enabled = len(s.undo) > 0 && s.preparing == nil) {
+	if workbar() {
+		open_button("hold-animation", .Hold_Animation)
+		work_file(s.started_from != nil && session != nil && usecases.hold_from_file(session) ? s.started_from.hold.path : "", session != nil ? session.title : "")
+		undo, redo := undo_buttons(len(s.undo) > 0 && s.preparing == nil, len(s.redo) > 0 && s.preparing == nil)
+		if undo {
 			hold_back(&s.undo, &s.redo)
-		}
-		if button("hold-redo", "Redo", enabled = len(s.redo) > 0 && s.preparing == nil) {
+		} else if redo {
 			hold_back(&s.redo, &s.undo)
 		}
 	}
@@ -94,48 +62,255 @@ hold_header :: proc() {
 
 hold_panel :: proc() {
 	s := &app.hold
-	t := ui.theme
-	if clay.UI()({
-		layout = {sizing = {fixed(PANEL_WIDTH), grow()}, layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.window_border, width = {left = 1}},
-	}) {
-		hold_step_panel()
-		hold_reveal()
-		movie_panel_scroll(&s.link)
-		if clay.UI(clay.ID("hold-panel"))({
-			layout = {sizing = {grow(), grow()}, padding = {pxu(SPACE_3), pxu(SPACE_3), pxu(SPACE_1), pxu(SPACE_3)}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
-			// Open while something is to be done there, so not remembered.
-			if disclosure("hold-project-fold", "Project", &s.closed[.Project], remember = false) {
-				hold_project_panel()
-			}
-			if disclosure("hold-character-fold", "Character", &s.closed[.Character]) {
+	session := hold_session()
+	if session == nil && s.root == "" && s.opening == nil && s.starting == nil {
+		return
+	}
+	if !side_panel("hold-side") {
+		return
+	}
+	hold_reveal()
+	movie_panel_scroll(&s.link)
+	if side_scroll("hold-panel") {
+		// Open while something is to be done there, so not remembered.
+		if s.root != "" && disclosure("hold-project-fold", "Movie Maker", &s.closed[.Project], remember = false) {
+			hold_project_panel()
+		}
+		if s.root != "" || s.started_from != nil && len(s.started_from.hold.clips) > 1 {
+			if disclosure("hold-character-fold", "Who", &s.closed[.Character]) {
 				hold_character_panel()
 			}
-			session := hold_session()
-			if session == nil {
-				return
+		}
+		if session != nil {
+			hold_item_panel()
+			if session.item_path != "" {
+				if session.with == "" {
+					hold_what_panel()
+				}
+				if disclosure("hold-fine-fold", "Fine-tune", &s.closed[.Fine]) {
+					hold_fine_panel()
+				}
 			}
-			if disclosure("hold-item-fold", "Item", &s.closed[.Item]) {
-				hold_item_panel()
+		}
+	}
+	if side_foot() {
+		hold_foot()
+	}
+}
+
+@(private = "file")
+hold_foot :: proc() {
+	s := &app.hold
+	session := hold_session()
+	if s.saved {
+		if result_notice("hold-saved", true, "Saved the animation", s.saved_to, {s.note}) {
+			s.saved = false
+			hold_put_text(&s.note, "")
+		}
+	} else if s.note != "" {
+		muted(s.note, SIZE_SMALL)
+	}
+	text, level, marks := hold_step_text()
+	work_status(text, level == .Info ? .None : level)
+	from_file := session != nil && usecases.hold_from_file(session)
+	chosen := session != nil && session.item_path != ""
+	if from_file && chosen {
+		hold_save_default()
+		if property_row("Save in") {
+			if suggest_field("hold-save-folder", &s.save, .Folder, needs = false) {
+				s.save_own = true
 			}
-			if session.item_path == "" {
-				return
+			if button("hold-save-choose", "…") {
+				dialog_open_folder(.Hold_Save, field_text(&s.save))
 			}
-			if disclosure("hold-block-fold", "This hold", &s.closed[.Hold]) {
-				hold_block_panel()
+		}
+	}
+	foot_state(busy = s.opening != nil || s.starting != nil || s.fitting != nil || s.preparing != nil || s.adding != nil || s.saving != nil || s.asked != "")
+	if marks > 0 && link("hold-next-mark", marks == 1 ? "Show it" : "Show the next one", size = SIZE_SMALL) {
+		hold_next_mark()
+	}
+	switch {
+	case from_file && !chosen:
+		if main_button("hold-choose", "Choose what they hold…", s.adding == nil) {
+			hold_pick_item(0)
+		}
+		act_tip(clay.ID("hold-choose"), .Open_Other, "Any model. You can also drop its file on the window")
+	case from_file:
+		if main_button("hold-save", "Save animation", enabled = hold_result() != nil && s.saving == nil && field_text(&s.save) != "") {
+			hold_save()
+		}
+	}
+}
+
+// What they do with it: one click sets the hand, the grip, the place, the way
+// round and the time.
+@(private = "file")
+hold_what_panel :: proc() {
+	s := &app.hold
+	c := hold_chosen()
+	what := c.item != nil ? c.item.what : hold.What.None
+	section_label("What they do with it")
+	TILES :: [?]struct {
+		what: hold.What,
+		name: string,
+		icon: Rail_Icon,
+	}{{.Drink, "Drink", .Drink}, {.Eat, "Eat", .Eat}, {.Smoke, "Smoke", .Smoke}, {.Call, "Phone call", .Call}, {.Look, "Look at it", .Look}, {.Read, "Read", .Read}, {.Aim, "Aim", .Aim}, {.Carry, "Just carry", .Carry}, {.Carry_Both, "Both hands", .Carry_Both}}
+	t := ui.theme
+	tiles := TILES
+	if column(SPACE_1) {
+		for first := 0; first < len(tiles); first += 3 {
+			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1)}}) {
+				for tile in tiles[first:][:3] {
+					id := clay.ID("hold-tile", u32(tile.what))
+					enabled := s.preparing == nil && !(tile.what == .Carry_Both && hold_has_other())
+					focused := enabled && focusable(id)
+					if enabled && (clicked(id) || focused && hold_enter()) {
+						focus_on(id)
+						hold_take_up(tile.what)
+					}
+					on := what == tile.what
+					if clay.UI(id)({
+						layout = {sizing = {clay.SizingPercent(1. / 3), fixed(52)}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
+						backgroundColor = on ? t.chosen : enabled && hovered(id) ? t.hover : t.widget,
+						cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+						border = action_focus(focused),
+					}) {
+						rail_icon(tile.icon, !enabled ? t.disabled : on ? t.accent_text : t.text)
+						label(tile.name, enabled ? t.text : t.disabled, SIZE_SMALL, on ? .Semibold : .Regular, .None)
+					}
+				}
 			}
-			if disclosure("hold-adjust-fold", "Adjust", &s.closed[.Adjust]) {
-				hold_adjust_panel()
+		}
+	}
+	if c.item == nil || c.result == nil {
+		return
+	}
+	if c.which == 0 && what != .Carry_Both && !c.item.held[hold_session().character].heavy {
+		main := c.document.main == nil ? 0 : c.result.main == .Left ? 1 : 2
+		if property_row("With") {
+			if choices("hold-main", {"Auto", "Left", "Right"}, &main) {
+				if usecases.hold_main_set(hold_session(), main == 0 ? nil : main == 1 ? hold.Side.Left : hold.Side.Right) {
+					hold_changed(apart = true)
+				}
 			}
-			if disclosure("hold-moves-fold", "Moves", &s.closed[.Moves]) {
-				hold_moves_panel()
+			tip("The hand. Auto takes the one that moves that way in the clip.")
+		}
+	}
+	after := hold_after()
+	if property_row("Afterwards") {
+		names := [len(HOLD_AFTERS)]string{}
+		for a, i in HOLD_AFTERS {
+			names[i] = a.name
+		}
+		if choices("hold-after", names[:], &after, 2) {
+			hold_set_after(after)
+		}
+	}
+	if what != .None && what != .Carry && what != .Carry_Both {
+		if link("hold-round", "Turn it the other way round", size = SIZE_SMALL) && s.preparing == nil {
+			hold_take_up(what, !c.item.round)
+		}
+	}
+}
+
+@(private = "file")
+HOLD_AFTERS := [4]struct {
+	name: string,
+	rest: hold.Rest,
+}{{"Keeps it", .Fall}, {"Puts it back", .Back}, {"Drops it", .Fall}, {"On the hip", .Hip}}
+
+// What becomes of it at the end, -1 for what only Fine-tune has.
+@(private = "file")
+hold_after :: proc() -> int {
+	blocks := hold_blocks()
+	if len(blocks) == 0 || blocks[len(blocks) - 1].kind != .Free {
+		return 0
+	}
+	for a, i in HOLD_AFTERS[1:] {
+		if a.rest == blocks[len(blocks) - 1].rest {
+			return i + 1
+		}
+	}
+	return -1
+}
+
+@(private = "file")
+hold_set_after :: proc(after: int) {
+	if !hold_own_blocks() {
+		return
+	}
+	c := hold_chosen()
+	blocks := c.document.blocks
+	last := len(blocks) - 1
+	hand: hold.Block_Kind = c.item.held[hold_session().character].heavy ? .Both : c.result.main == .Left ? .Left : .Right
+	if after == 0 {
+		blocks[last].kind, blocks[last].sure = hand, 1
+		hold_changed(apart = true)
+		return
+	}
+	if blocks[last].kind != .Free {
+		// It takes the last third of the piece before, a second at most.
+		length := blocks[last].to - blocks[last].from
+		if last == 0 || length > .8 {
+			next := make([]hold.Block, len(blocks) + 1, context.temp_allocator)
+			copy(next, blocks)
+			next[last + 1] = blocks[last]
+			next[last].to -= min(length / 3, 1)
+			next[last + 1].from = next[last].to
+			own := make([]hold.Block, len(next), job_allocator(app.hold.shown))
+			copy(own, next)
+			c.document.blocks = own
+			blocks, last = own, last + 1
+		}
+		blocks[last].kind, blocks[last].sure, blocks[last].ease = .Free, 1, hold.EASE_DEFAULT
+	}
+	blocks[last].rest = HOLD_AFTERS[after].rest
+	hold_changed(apart = true)
+}
+
+// All there is to change by hand.
+@(private = "file")
+hold_fine_panel :: proc() {
+	s := &app.hold
+	session := hold_session()
+	c := hold_chosen()
+	if disclosure("hold-adjust-fold", "Move and turn", &s.closed[.Adjust]) {
+		hold_adjust_panel()
+	}
+	if disclosure("hold-block-fold", "This piece", &s.closed[.Hold]) {
+		hold_block_panel()
+	}
+	if disclosure("hold-moves-fold", "Hands and parts that move", &s.closed[.Moves]) {
+		hold_moves_panel()
+	}
+	if disclosure("hold-more-fold", "How it is carried", &s.closed[.More]) {
+		hold_more_panel()
+		if c.item != nil {
+			label("Used at", ui.theme.text, SIZE_SMALL, wrap = .None)
+			held := &c.item.held[session.character]
+			use := int(held.use)
+			names := [hold.Use_Kind]string{.None = "Nowhere", .Shoulder = "Shoulder", .Eyes = "Eyes", .Mouth = "Mouth", .Ear = "Ear", .Chest = "Chest"}
+			list: [len(hold.Use_Kind)]string
+			for name, k in names {
+				list[int(k)] = name
 			}
-			if disclosure("hold-more-fold", "More", &s.closed[.More]) {
-				hold_more_panel()
+			if choices("hold-use", list[:], &use, 3) {
+				hold_prepare(c.which, hold.Use_Kind(use))
 			}
+		}
+	}
+	if link("hold-reset-all", "Back to how it was found", size = SIZE_SMALL) {
+		c.document^ = hold.Document{main = c.document.main, calm = hold.DOCUMENT_DEFAULT.calm, weight = hold.DOCUMENT_DEFAULT.weight, head = hold.DOCUMENT_DEFAULT.head, hands = c.document.hands}
+		s.move = {}
+		hold_changed(apart = true)
+	}
+	if !usecases.hold_from_file(session) && hold_result() != nil {
+		hold_save_default()
+		if link("hold-save-file", "Save it as an animation file too", size = SIZE_SMALL) {
+			hold_save()
+		}
+		if hovered(clay.ID("hold-save-file")) {
+			tooltip(field_text(&s.save), .Mono)
 		}
 	}
 }
@@ -158,7 +333,7 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 	if session == nil {
 		switch {
 		case s.root == "":
-			text = "Choose your project, then add Hold item to Movie Maker. Or open an animation."
+			text = "Open an animation."
 		case s.button == .Missing:
 			text = "Press Add to Movie Maker. Or open an animation."
 		case s.button == .Old:
@@ -176,7 +351,7 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 		return "Finding the hand places…", .None, 0
 	}
 	if session.item_path == "" {
-		return "Choose what they hold.", .Info, 0
+		return "", .Info, 0
 	}
 	if result == nil {
 		return "Working…", .None, 0
@@ -193,18 +368,12 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 		return "1 place is worth a look, marked yellow.", .Warning, marks
 	case marks > 1:
 		return fmt.tprintf("%d places are worth a look, marked yellow.", marks), .Warning, marks
+	case hold_chosen().item != nil && hold_chosen().item.what == .None && len(s.undo) < 2:
+		return "Choose what they do with it.", .Info, 0
 	case usecases.hold_from_file(session):
-		return "Looks good? Save the animation.", .Success, 0
+		return "Drag a hand or the item to change it, then save.", .Info, 0
 	}
-	return "Looks good? Press Apply in Movie Maker.", .Success, 0
-}
-
-@(private = "file")
-hold_step_panel :: proc() {
-	text, level, marks := hold_step_text()
-	if movie_step_panel(text, level, app.hold.note, marks) {
-		hold_next_mark()
-	}
+	return "Looks good? Press Apply in Movie Maker.", .Info, 0
 }
 
 // Goes to the next place worth a look, from the last to the first again.
@@ -243,7 +412,7 @@ hold_next_mark :: proc() {
 hold_project_panel :: proc() {
 	s := &app.hold
 	was := s.button
-	path, changed := movie_project_panel(&s.link, .Hold_Project, "The folder of your s&box project. An animation from a file works without one.")
+	path, changed := movie_project_panel(&s.link, .Hold_Project)
 	if changed {
 		hold_project_set(path)
 	} else if s.button != was {
@@ -254,50 +423,20 @@ hold_project_panel :: proc() {
 @(private = "file")
 hold_character_panel :: proc() {
 	s := &app.hold
-	if job := s.started_from; job != nil && s.folder == job.hold.folder {
-		label(elide(filepath.base(job.hold.path), .Regular, pxu(SIZE_BODY), px(PANEL_WIDTH - 2 * SPACE_3)), ui.theme.text, wrap = .None)
-		if len(job.hold.clips) > 1 {
-			chosen := 0
-			for name, i in job.hold.clips {
-				if name == job.hold.clip {
-					chosen = i
-				}
+	if job := s.started_from; job != nil && s.folder == job.hold.folder && len(job.hold.clips) > 1 {
+		chosen := 0
+		for name, i in job.hold.clips {
+			if name == job.hold.clip {
+				chosen = i
 			}
-			if picked := movie_clip_list(job.hold.clips, chosen); picked >= 0 && s.starting == nil {
-				hold_start(job.hold.path, job.hold.clips[picked])
-			}
+		}
+		if picked := movie_clip_list(job.hold.clips, chosen); picked >= 0 && s.starting == nil {
+			hold_start(job.hold.path, job.hold.clips[picked])
 		}
 	}
 	if s.root != "" {
 		hold_characters_panel()
-	} else if hold_session() == nil {
-		muted("The characters of your movie show here once a project is chosen.", SIZE_SMALL)
-	} else if s.started_from == nil {
-		muted("This character was opened by itself. Choose its project to see the others here.", SIZE_SMALL)
 	}
-}
-
-// One of the two items, as wide as the other. Reports a click.
-@(private = "file")
-hold_slot :: proc(index: u32, text: string, chosen: bool, half: bool) -> bool {
-	t := ui.theme
-	id := clay.ID("hold-slot", index)
-	focused := focusable(id)
-	pressed := clicked(id)
-	if pressed {
-		focus_on(id)
-	}
-	room := element_width(id) - 2 * px(SPACE_2)
-	if clay.UI(id)({
-		layout = {sizing = {half ? clay.SizingPercent(.5) : grow(), fixed(28)}, padding = pad(SPACE_2, 0), childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = action_fill(id, chosen, t.widget),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = widget_edge(focused, hovered(id)),
-		clip = {horizontal = true},
-	}) {
-		label(room > 0 ? elide(text, .Semibold, pxu(SIZE_BODY), room) : "", chosen ? t.on_accent : t.text, SIZE_BODY, chosen ? .Semibold : .Regular, .None)
-	}
-	return pressed || focused && hold_enter()
 }
 
 @(private = "file")
@@ -306,12 +445,7 @@ hold_item_panel :: proc() {
 	session := hold_session()
 	from_file := usecases.hold_from_file(session)
 	if session.item_path == "" {
-		if from_file {
-			if button("hold-choose", "Choose item…", .Primary, s.adding == nil) {
-				hold_pick_item(0)
-			}
-			muted("Any model: a weapon, a tool, a cup, a box. You can also drop its file on this window.", SIZE_SMALL)
-		} else {
+		if !from_file {
 			muted("In Movie Maker, select the item in the scene and press Use selected.", SIZE_SMALL)
 		}
 		return
@@ -319,16 +453,32 @@ hold_item_panel :: proc() {
 	c := hold_chosen()
 	second := hold_has_other()
 	alone := session.with == ""
-	if row(SPACE_1) {
-		if hold_slot(0, hold_item_name(0), c.which == 0, second || from_file && alone) {
-			hold_choose(0)
+	section_label(second ? "The two items" : "The item")
+	for which in 0 ..< (second ? 2 : 1) {
+		id := clay.ID("hold-slot", u32(which))
+		focused := second && focusable(id)
+		if second && (clicked(id) || focused && hold_enter()) {
+			focus_on(id)
+			hold_choose(which)
 		}
-		if second {
-			if hold_slot(1, hold_item_name(1), c.which == 1, true) {
-				hold_choose(1)
+		decl := list_row(id, second && c.which == which)
+		if focused {
+			decl.border = list_frame(true)
+		}
+		if clay.UI(id)(decl) {
+			name := clay.ID("hold-slot-name", u32(which))
+			if clay.UI(name)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+				if room := element_width(name); room > 0 {
+					label(elide_middle(hold_item_name(which), .Regular, pxu(SIZE_BODY), room), ui.theme.text, wrap = .None)
+				}
 			}
-		} else if from_file && alone && hold_slot(1, "+ Second item", false, true) && s.adding == nil {
-			hold_pick_item(1)
+			if from_file && link("hold-change", "Change…", u32(which), size = SIZE_SMALL) && s.adding == nil {
+				hold_pick_item(which)
+			}
+			if which == 1 && close_button("hold-remove-other") {
+				hold_remove_other()
+				return
+			}
 		}
 	}
 	if !alone {
@@ -339,48 +489,8 @@ hold_item_panel :: proc() {
 			}
 		}
 		muted(fmt.tprintf("Carried with %s", name), SIZE_SMALL)
-	} else if !second && !from_file {
-		muted("A second item for the other hand is chosen in s&box, beside Movie Maker.", SIZE_SMALL)
-	}
-	if from_file || second {
-		if row() {
-			if from_file && button("hold-change", "Change…", enabled = s.adding == nil) {
-				hold_pick_item(c.which)
-			}
-			if second && button("hold-remove-other", "Remove second item") {
-				hold_remove_other()
-				return
-			}
-		}
-	}
-	if c.item == nil || c.result == nil {
-		return
-	}
-	if c.which == 0 {
-		main := c.result.main == .Left ? 1 : 2
-		if c.document.main == nil {
-			main = 0
-		}
-		if row(SPACE_2) {
-			section_label("Main hand")
-			if segmented("hold-main", {"Automatic", "Left", "Right"}, &main) {
-				if usecases.hold_main_set(session, main == 0 ? nil : main == 1 ? hold.Side.Left : hold.Side.Right) {
-					hold_changed(apart = true)
-				}
-			}
-		}
-	}
-	section_label("Used at")
-	held := &c.item.held[session.character]
-	use := int(held.use)
-	names := [hold.Use_Kind]string{.None = "Nowhere", .Shoulder = "Shoulder", .Eyes = "Eyes", .Mouth = "Mouth", .Ear = "Ear", .Chest = "Chest"}
-	list: [len(hold.Use_Kind)]string
-	for name, k in names {
-		list[int(k)] = name
-	}
-	choice_grid("hold-use", list[:], &use, 3)
-	if use != int(held.use) {
-		hold_prepare(c.which, hold.Use_Kind(use))
+	} else if !second && from_file && link("hold-second", "Something in the other hand too…", size = SIZE_SMALL) && s.adding == nil {
+		hold_pick_item(1)
 	}
 }
 
@@ -390,7 +500,7 @@ hold_item_panel :: proc() {
 hold_block_panel :: proc() {
 	blocks := hold_blocks()
 	if len(blocks) == 0 {
-		muted(app.hold.error == "" ? "Working…" : "The holds show here once the item fits.", SIZE_SMALL)
+		muted(app.hold.error == "" ? "Working…" : "The pieces show here once the item fits.", SIZE_SMALL)
 		return
 	}
 	i := hold_block_at(app.hold.time)
@@ -403,35 +513,35 @@ hold_block_panel :: proc() {
 		}
 	}
 	was := chosen
-	choice_grid("hold-kind", names[:], &chosen, 3)
+	_ = choices("hold-kind", names[:], &chosen, 3)
 	if chosen != was {
 		hold_set_kind(HOLD_KINDS[chosen])
 		return
 	}
 	if blocks[i].kind == .Free {
-		section_label("The item then")
+		label("The item then", ui.theme.text, SIZE_SMALL, wrap = .None)
 		rest := int(blocks[i].rest)
 		rests: [len(hold.Rest)]string
 		for name, r in HOLD_REST_NAMES {
 			rests[int(r)] = name
 		}
-		choice_grid("hold-rest", rests[:], &rest, 3)
+		_ = choices("hold-rest", rests[:], &rest, 3)
 		if rest != int(blocks[i].rest) {
 			hold_set_rest(hold.Rest(rest))
 			return
 		}
 	}
 	ease := blocks[i].ease
-	if scrub("hold-ease", "Blend time (s)", &ease, .01, 0, 1.5) && hold_own_blocks() {
+	if scrub("hold-ease", "Change takes (s)", &ease, .01, 0, 1.5) && hold_own_blocks() {
 		hold_chosen().document.blocks[i].ease = ease
 		hold_changed()
 	}
-	hold_tip("hold-ease", "How long the change from the hold before into this one takes.", slider = true)
+	hold_tip("hold-ease", "How long it takes to get from the piece before into this one.", slider = true)
 	if row() {
 		if button("hold-split", "Split here", enabled = hold_can_split()) {
 			hold_split()
 		}
-		if button("hold-remove", "Remove this hold", enabled = len(blocks) > 1) {
+		if button("hold-remove", "Remove this piece", enabled = len(blocks) > 1) {
 			hold_remove()
 		}
 		if button("hold-find", "Find again", enabled = hold_can_find()) {
@@ -452,11 +562,9 @@ hold_axes :: proc(id: string, value: ^weapon.Vec3, turn: bool, reach: f32) -> (c
 @(private = "file")
 hold_adjust_panel :: proc() {
 	s := &app.hold
-	if row() {
-		_ = segmented("hold-part", {"Item", "Left hand", "Right hand"}, &s.part)
-		_ = segmented("hold-handle", {"Move", "Turn"}, &s.turn)
-	}
-	_ = segmented("hold-scope", {"Always", "This hold", "This moment"}, &s.scope)
+	_ = choices("hold-part", {"Item", "Left hand", "Right hand"}, &s.part)
+	_ = choices("hold-scope", {"Always", "This piece", "This moment"}, &s.scope)
+	_ = choices("hold-handle", {"Move", "Turn"}, &s.turn)
 	now := hold_adjust()^
 	move, turn := hold_move_turn(&now)
 	changed := s.turn == 0 ? hold_axes("hold-axis", move, false, 20) : hold_axes("hold-axis", turn, true, 20)
@@ -477,9 +585,9 @@ hold_adjust_panel :: proc() {
 	}
 	// With the item it is about the hand at its main grip.
 	if c.item != nil && (Hold_Part(s.part) == .Item || c.result.main == hold_side()) && c.item.held[hold_session().character].has_trigger {
-		section_label("Trigger finger")
+		label("Trigger finger", ui.theme.text, SIZE_SMALL, wrap = .None)
 		trigger := int(now.trigger)
-		if segmented("hold-trigger", {"Automatic", "On the trigger", "Along the side"}, &trigger) {
+		if choices("hold-trigger", {"Automatic", "On the trigger", "Along the side"}, &trigger) {
 			now.trigger = hold.Trigger(trigger)
 			changed, apart = true, true
 		}
@@ -520,25 +628,10 @@ hold_adjust_panel :: proc() {
 // A line in a section that opens what is under it.
 @(private = "file")
 hold_fold :: proc(id, text: string, open: ^bool) -> bool {
-	t := ui.theme
-	eid := clay.ID(id)
-	focused := focusable(eid)
-	if clicked(eid) || focused && hold_enter() {
-		focus_on(eid)
-		open^ = !open^
-	}
-	v := control_motion(eid, hovered(eid), open^)
-	draw := new(Custom_Draw, context.temp_allocator)
-	draw^ = Fold_Draw{v.y, ux_blend(t.text_muted, t.text, v.x)}
-	if clay.UI(eid)({
-		layout = {sizing = {grow(), clay.SizingFit({min = px(18)})}, padding = pad(GAP, 0), childGap = pxu(GAP), childAlignment = {y = .Center}},
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = action_focus(focused),
-	}) {
-		if clay.UI()({layout = {sizing = {fixed(12), fixed(12)}}, custom = {customData = draw}}) {}
-		label(text, ux_blend(t.text_muted, t.text, v.x), SIZE_SMALL, wrap = .None)
-	}
-	return open^
+	closed := !open^
+	shown := disclosure(id, text, &closed, remember = false)
+	open^ = !closed
+	return shown
 }
 
 @(private = "file")

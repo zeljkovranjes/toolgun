@@ -1,7 +1,6 @@
 package main
 
 import "core:fmt"
-import "core:math"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
@@ -148,6 +147,8 @@ Retarget_State :: struct {
 	additive_reference: Field,
 	model_export: Model_Export,
 	files_closed: [3]bool,
+	planned_closed: bool,
+	get_open: bool,
 	// The previewed clip being retargeted onto the target, the last one done
 	// (which the Target view plays), and what the running one was made from.
 	preview:      ^Job,
@@ -978,9 +979,20 @@ retarget_frame :: proc() {
 		} else if stock_picker_shown() {
 			retarget_stock_browser()
 		} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			work_tree_toggle()
+			if retarget_empty() {
+				empty_view("retarget-drop", "Drop an animation", "FBX, glTF, GLB, BVH, VMDL, .skel or Source MDL, or a whole folder of them", .Retarget_Source)
+				return
+			}
+			if work_docks() {
+				work_tree_toggle()
+			}
+			if retarget_tree_docked() {
+				if clay.UI(clay.ID("retarget-outliner"))(list_panel(false)) {
+					side_switch("retarget-tree-side")
+					retarget_tree()
+				}
+			}
 			retarget_center()
-			work_dock_splitter()
 			retarget_right()
 			picker_popups()
 		}
@@ -995,85 +1007,95 @@ retarget_frame :: proc() {
 @(private = "file")
 retarget_header :: proc() {
 	s := &app.retarget
-	path := s.rigs[s.side].path
-	if s.duo.on {
-		path = field_text(&s.duo.slots[.A].source)
-	}
-	if workbar(path) {
-		duo_mode_switch()
+	if workbar() {
 		if s.duo.on {
-			duo_header()
+			duo_mode_switch()
+			work_file("", "Two characters at once")
+			duo_state()
 			return
 		}
-		retarget_file_actions()
-		problem := convert_problem()
-		if button("retarget-convert", "Convert", .Primary, enabled = problem == "") || problem == "" && act(.Main) {
-			convert_start()
+		open_button("retarget-open-source", .Retarget_Source)
+		retarget_get_menu()
+		work_file(s.rigs[.Source].path)
+		duo_mode_switch()
+		if button("retarget-smart-port", "Smart Port…") {
+			smartport_start()
+		}
+		if hovered(clay.ID("retarget-smart-port")) {
+			tooltip("A whole animation setup of s&box onto another character", .Regular)
 		}
 		rig := &s.rigs[s.side]
-		detail := ""
-		if source := rig_source(rig); source != nil {
-			detail = fmt.tprintf("%d bones", len(source.skeleton.bones))
-			if clip, _ := shown_clip(rig); clip != nil && clip.fps > 0 {
-				detail = fmt.tprintf("%s  ·  clip %.2f fps", detail, clip.fps)
-			}
-			if onto := rig_source(&s.rigs[.Target]); onto != nil {
-				detail = fmt.tprintf("%s  ·  %s", detail, filepath.base(onto.path))
-			}
-		}
+		problem := convert_problem()
 		switch {
-		case rig.wait_for_install:
-			work_status("Finding s&box content…")
-		case rig.loading != nil:
-			work_status(fmt_tprint("Reading ", filepath.base(rig.path), "…"))
+		case s.rigs[.Source].wait_for_install || s.rigs[.Target].wait_for_install:
+			work_status("Looking for s&box's files…")
+		case s.rigs[.Source].loading != nil:
+			work_status(fmt_tprint("Reading ", filepath.base(s.rigs[.Source].path), "…"))
+		case s.rigs[.Target].loading != nil:
+			work_status(fmt_tprint("Reading ", filepath.base(s.rigs[.Target].path), "…"))
 		case rig.error != "":
 			work_status(rig.error, .Error)
 		case s.writing != nil && !job_done(s.writing):
-			work_status("Writing animations…")
-		case s.writing != nil && !s.writing.ok:
-			work_status(s.writing.error, .Error)
-		case s.writing != nil:
-			work_status(fmt_tprint("Wrote ", filepath.base(s.writing.written.vmdl)), .Success)
-		case s.tab == .Export && model_export_ready():
-			work_status("Export the source with its own bones. Convert uses the target instead.")
-		case problem != "":
-			work_status(problem)
+			work_status("Saving…")
 		case s.preview != nil && !job_done(s.preview):
-			work_status("Retargeting preview…")
+			work_status("Moving it onto the new body…")
 		case s.preview != nil && !s.preview.ok:
 			work_status(s.preview.error, .Error)
+		case rig_source(&s.rigs[.Source]) != nil && problem != "":
+			work_status(problem)
 		case:
-			if compat, ok := s.compat.?; ok {
+			work_status("")
+			if compat, ok := s.compat.?; ok && compat.verdict != .Compatible {
 				work_status(presenters.verdict_word(compat.verdict), verdict_glyph(compat.verdict))
-			} else {
-				work_status("")
 			}
 		}
 	}
 }
 
+// Where a motion can come from besides a file.
 @(private = "file")
-retarget_file_actions :: proc() {
-	compact := workspace_width() < 900
-	if button("retarget-stock", stock_picker_shown() ? (compact ? "Back" : "Back to rig") : (compact ? "Stock" : "Stock clips")) {
-		if stock_picker_shown() {
-			stock_picker.open = false
-		} else {
-			stock_picker_start()
+retarget_get_menu :: proc() {
+	s := &app.retarget
+	id, panel := clay.ID("retarget-get"), clay.ID("retarget-get-panel")
+	if s.get_open && (key_pressed(sdl.K_ESCAPE) || ui.pressed && !hovered(panel) && !hovered(id)) {
+		s.get_open = false
+	}
+	if dropdown_button(id, "From") {
+		s.get_open = !s.get_open
+	}
+	if !s.get_open {
+		return
+	}
+	if clay.UI(panel)(menu_panel(id)) {
+		if link("retarget-stock", "s&box's own animations") {
+			s.get_open = false
+			if !stock_picker_shown() {
+				stock_picker_start()
+			}
+		}
+		if link("retarget-mocap", "A video, by motion capture") {
+			s.get_open = false
+			mocap_open()
+		}
+		if link("retarget-actionmesh", "A video or words, by ActionMesh") {
+			s.get_open = false
+			actionmesh_open()
 		}
 	}
-	if button("retarget-mocap", "Mocap") {
-		mocap_open()
-	}
-	if button("retarget-actionmesh", compact ? "ActionMesh" : "ActionMeshV2") {
-		actionmesh_open()
-	}
-	if hovered(clay.ID("retarget-actionmesh")) {
-		tooltip("Generate or extract 4D animations with ActionMeshV2", .Regular)
-	}
-	if button("retarget-smart-port", compact ? "Port" : "Smart Port") {
-		smartport_start()
-	}
+}
+
+// Whether the bones have the left to themselves.
+retarget_tree_docked :: proc() -> bool {
+	s := &app.retarget
+	return work_docks() && !ui.hide_tree && rig_source(&s.rigs[s.side]) != nil && !stock_picker_shown()
+}
+
+// Nothing to work on yet.
+@(private = "file")
+retarget_empty :: proc() -> bool {
+	s := &app.retarget
+	rig := &s.rigs[.Source]
+	return rig_source(rig) == nil && rig.loading == nil && !rig.wait_for_install && rig.error == "" && !s.rigger_target
 }
 
 // The passes the Target preview went through, or will once it is made.
@@ -1101,12 +1123,6 @@ verdict_glyph :: proc(verdict: domain.Verdict) -> Glyph {
 		return .Error
 	}
 	return .Info
-}
-
-verdict_chip :: proc(verdict: domain.Verdict) {
-	if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, 0)}}) {
-		severity(verdict_glyph(verdict), presenters.verdict_word(verdict), SIZE_SMALL)
-	}
 }
 
 // Whether the source's motion fits the target, why not all of it does, and
@@ -1167,112 +1183,80 @@ retarget_stock_browser :: proc() {
 @(private = "file")
 retarget_files :: proc() {
 	s := &app.retarget
-	if disclosure("retarget-source-group", "Source", &s.files_closed[0]) {
+	if disclosure("retarget-source-group", "Clips", &s.files_closed[0]) {
 		source_panel()
 		batch_panel()
 	}
-	if disclosure("retarget-target-group", "Target", &s.files_closed[1]) {
+	if disclosure("retarget-target-group", "Onto whom", &s.files_closed[1]) {
 		target_panel()
 	}
-	if disclosure("retarget-output-group", "Output", &s.files_closed[2]) {
-		output_panel()
+	rig := &s.rigs[.Source]
+	if source := rig_source(rig); source != nil && len(source.clips) > 0 {
+		if disclosure("retarget-names-planned", "Names they get", &s.planned_closed) {
+			existing: []usecases.Clip_Info
+			if s.output_mode == .Existing && s.output != nil && job_done(s.output) && s.output.ok {
+				existing = s.output.source.clips
+			}
+			planned_list(source, picked_clips(), existing)
+		}
 	}
 }
 
 source_panel :: proc() {
 	s := &app.retarget
 	rig := &s.rigs[.Source]
-	t := ui.theme
+	source := rig_source(rig)
+	rig_status(rig)
+	if source == nil {
+		if rig.loading == nil && !rig.wait_for_install {
+			muted("Open an animation, or drop it here.", SIZE_SMALL)
+		}
+		return
+	}
 	if clay.UI(clay.ID("retarget-source"))({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-		if button("retarget-open-source", "Open source…") {
-			dialog_open_file(.Retarget_Source)
-		}
-		source := rig_source(rig)
-		if source == nil && rig.loading == nil && !rig.wait_for_install {
-			drop_zone("retarget-drop", "Drop a rig or animation", "FBX, GLB, glTF, BVH, VMDL, .skel or Source MDL")
-		}
-		rig_status(rig)
-		if source == nil {
+		if len(source.clips) == 0 {
+			muted("The file has no clips.", SIZE_SMALL)
 			return
 		}
-		rig_summary(rig, source)
-
-		if len(source.clips) > 0 {
-			picked := 0
-			for p in rig.picked {
-				picked += p ? 1 : 0
-			}
+		picked := 0
+		for p in rig.picked {
+			picked += p ? 1 : 0
+		}
+		if len(source.clips) > PICK_ALL_UP_TO && field("retarget-clip-filter", &rig.clip_filter, fmt.tprintf("Search %d clips", len(source.clips))) {
+			s.clip_pages[.Source] = 0
+		}
+		if len(source.clips) > 1 {
 			if row() {
-				label(fmt.tprintf("Clips  %d / %d", picked, len(source.clips)), t.text, SIZE_SMALL, .Semibold, .None)
+				muted(fmt.tprintf("%d of %d ticked", picked, len(source.clips)), SIZE_SMALL)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if link("retarget-clips-all", "All", size = SIZE_SMALL) {
+				if picked < len(source.clips) && link("retarget-clips-all", "Tick all", size = SIZE_SMALL) {
 					clips_pick(rig, source, true)
 				}
-				if link("retarget-clips-none", "None", size = SIZE_SMALL) {
+				if picked > 0 && link("retarget-clips-none", "None", size = SIZE_SMALL) {
 					clips_pick(rig, source, false)
 				}
 			}
-			if len(source.clips) > PICK_ALL_UP_TO && field("retarget-clip-filter", &rig.clip_filter, "Filter clips") {
-				s.clip_pages[.Source] = 0
-			}
-			clips_list(rig, source)
+		}
+		clips_list(rig, source)
+		if edits := clip_edits(max(rig.clip, 0)); edits != nil {
+			_ = check("retarget-mirror", "Mirrored too", &edits.mirror, hint = fmt.tprintf("Left and right swapped, saved beside %s as %s%s", source.clips[max(rig.clip, 0)].name, source.clips[max(rig.clip, 0)].name, usecases.MIRROR_SUFFIX))
 		}
 	}
 }
 
-// A file's state while it is read or when it could not be.
+// A file's state when it could not be read.
 @(private = "file")
 rig_status :: proc(rig: ^Retarget_Rig) {
-	if rig.loading != nil {
-		muted(fmt_tprint("Reading ", filepath.base(rig.path), "…"))
-		progress_bar(-1)
-	}
 	if rig.error != "" {
-		if banner(.Error) {
-			glyph(.Error)
+		if row(SPACE_2) {
+			glyph(.Error, SIZE_SMALL)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				body(rig.error)
+				label(rig.error, ui.theme.text, SIZE_SMALL)
 			}
 		}
 	}
 }
 
-// The file, what it holds, the kind of body and how it was mapped.
-@(private = "file")
-rig_summary :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
-	t := ui.theme
-	path_line(rig == &app.retarget.rigs[.Source] ? "retarget-from-file" : "retarget-onto-file", source.path, t.text)
-	muted(presenters.retarget_source_text(source^), SIZE_SMALL)
-	core, core_total, fingers, _ := presenters.mapping_counts(rig.mapping)
-	how := rig.preset != "" ? fmt.tprintf("%s preset", preset_label(rig, rig.preset)) : "auto-detected"
-	if rig.edited {
-		how = "edited"
-	}
-	if row(SPACE_2) {
-		if rig.profile.creature != .None {
-			label(domain.CREATURE_NAMES[rig.profile.creature], t.text, SIZE_SMALL, .Semibold, .None)
-			muted(fmt.tprintf("%d chains · %s", len(rig.profile.limbs), how), SIZE_SMALL)
-		} else {
-			label(presenters.rig_kind_word(rig.profile.kind), t.text, SIZE_SMALL, .Semibold, .None)
-			muted(fmt.tprintf("%d/%d roles, %d fingers · %s", core, core_total, fingers, how), SIZE_SMALL)
-		}
-	}
-}
-
-// A box to drop files on, tinted while files are dragged over the window.
-@(private = "file")
-drop_zone :: proc(id: string, text, hint: string) {
-	t := ui.theme
-	if clay.UI(clay.ID(id))({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_4), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
-		backgroundColor = ui.dragging ? t.selection : t.background,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = ui.dragging ? t.focus : t.border_strong, width = clay.BorderOutside(1)},
-	}) {
-		label(text, t.text, wrap = .None)
-		label(hint, t.text_muted, SIZE_SMALL)
-	}
-}
 
 @(private = "file")
 PICK_ALL_UP_TO :: 8
@@ -1436,18 +1420,15 @@ target_panel :: proc() {
 	rig := &s.rigs[.Target]
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-target"))({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-		if button("retarget-open-target", "Custom rig…") {
-			dialog_open_file(.Retarget_Target)
-		}
 		switch {
 		case s.targets == nil:
-			muted("No s&box install found: choose a custom rig.", SIZE_SMALL)
+			muted("No s&box install was found. Choose a model.", SIZE_SMALL)
 		case !job_done(s.targets):
-			muted("Looking for armatures in the install…", SIZE_SMALL)
+			muted("Looking for s&box's own bodies…", SIZE_SMALL)
 		case len(s.targets.armatures) == 0:
-			muted("The install has no armatures toolgun knows.", SIZE_SMALL)
+			muted("The install has no bodies Toolgun knows.", SIZE_SMALL)
 		case:
-			if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, }) {
 				for armature, i in s.targets.armatures {
 					id := clay.ID("retarget-armature", u32(i))
 					if clicked(id) && s.target_index != i {
@@ -1455,9 +1436,9 @@ target_panel :: proc() {
 					}
 					if clay.UI(id)(list_row(id, s.target_index == i)) {
 						radio(s.target_index == i)
-						if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-							label(armature.name, t.text, wrap = .None)
-							label(elide(armature.path, .Mono, pxu(SIZE_SMALL), px(192), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
+						label(armature.name, t.text, wrap = .None)
+						if hovered(id) {
+							tooltip(armature.path)
 						}
 					}
 				}
@@ -1466,19 +1447,16 @@ target_panel :: proc() {
 		if row := model_list_box(.Retarget_Target, s.target_index < 0 ? rig.path : ""); row != nil {
 			retarget_dialog_answer(.Retarget_Target, row.path)
 		}
-		if s.target_index >= 0 {
-			muted("Use New VMDL under Output. Convert copies the stock model and adds your selected clips.", SIZE_SMALL)
-		}
 		if s.target_index < 0 && rig.path != "" {
 			if row() {
 				radio(true)
 				label(elide(filepath.base(rig.path), .Regular, pxu(SIZE_BODY), px(192)), t.text, wrap = .None)
 			}
 		}
-		rig_status(rig)
-		if source := rig_source(rig); source != nil {
-			rig_summary(rig, source)
+		if button("retarget-open-target", "Another model…") {
+			dialog_open_file(.Retarget_Target)
 		}
+		rig_status(rig)
 	}
 }
 
@@ -1572,168 +1550,101 @@ output_copy_target :: proc(path: string) {
 	ui.again = true
 }
 
-// Where the clips go: a new VMDL (Export writes the source as it is, with its
-// mesh, materials, textures, skeleton and the picked clips; Convert writes the
-// target's model with the picked clips retargeted onto it), or the picked
-// clips added to one that exists, never overwriting what is in it.
+// Where the clips go and the button that puts them there: a new VMDL of the
+// target, or added to one that exists, never overwriting what is in it. Without
+// a target the source is saved as a model of its own.
+@(private = "file")
 output_panel :: proc() {
 	s := &app.retarget
-	t := ui.theme
-	if column(SPACE_2) {
+	rig, onto := &s.rigs[.Source], &s.rigs[.Target]
+	source, target := rig_source(rig), rig_source(onto)
+	picked := picked_clips()
+	busy := s.writing != nil && !job_done(s.writing)
+	output_result()
+	if property_row("Save") {
 		mode := int(s.output_mode)
-		if segmented("retarget-output-mode", {"New VMDL", "Append to VMDL"}, &mode) {
+		if choices("retarget-output-mode", {"As a new model", "Into a model"}, &mode) {
 			s.output_mode = Retarget_Output(mode)
 		}
-		rig := &s.rigs[.Source]
-		source := rig_source(rig)
-		picked := picked_clips()
-		busy := s.writing != nil && !job_done(s.writing)
-		switch s.output_mode {
-		case .New_File:
-			onto := &s.rigs[.Target]
-			copy_target := !s.rigger_target && strings.equal_fold(filepath.ext(onto.path), ".vmdl")
-			if copy_target {
-				label("Target to copy", t.text, SIZE_SMALL, .Semibold, .None)
-				path_line("retarget-copy-target", onto.path, t.text)
-				muted("Convert makes a new copy with the selected clips. Choose a folder in your project's Assets and a new model name.", SIZE_SMALL)
-				if project_directory() != "" {
-					muted("Relative folders start in the open project's Assets.", SIZE_SMALL)
-				}
-			}
-			if panel_heading("Folder") {
-				if link("retarget-pick-folder", "Browse…", size = SIZE_SMALL) {
-					dialog_open_folder(.Retarget_Output_Folder)
-				}
-			}
-			if field("retarget-output-folder", &s.output_folder, "animations/retargeted", path = true) {
+		tip(s.output_mode == .New_File ? "A model of its own with these clips. The one they are for stays as it is." : "Its own animations stay as they are, and it is backed up first.")
+	}
+	blocked := ""
+	path := ""
+	// Saved as they are, on their own bones.
+	plain := false
+	switch s.output_mode {
+	case .New_File:
+		if property_row("Folder") {
+			if suggest_field("retarget-output-folder", &s.output_folder, .Folder, "animations/retargeted", needs = false) {
 				s.folder_edited = true
 				output_default_name()
 			}
-			label("Model name", t.text_muted, SIZE_SMALL, wrap = .None)
+			if button("retarget-pick-folder", "…") {
+				dialog_open_folder(.Retarget_Output_Folder)
+			}
+		}
+		if property_row("Name") {
 			if field("retarget-output-name", &s.output_name, "retargeted_animations") {
 				s.name_edited = true
 			}
-			path, problem := output_vmdl_path()
-			if path != "" {
-				path_line("retarget-output-path", path, t.text_muted)
+		}
+		path, blocked = output_vmdl_path()
+		copy_target := !s.rigger_target && strings.equal_fold(filepath.ext(onto.path), ".vmdl")
+		plain = source != nil && (!copy_target || source.kind != .VMDL) && (len(source.meshes) > 0 || len(picked) > 0)
+		if model_export_ready() && s.model_export.preset != "" && len(picked) == 0 {
+			plain = false
+		}
+	case .Existing:
+		if property_row("Model") {
+			if button("retarget-output-pick", s.output_path == "" ? "Choose…" : elide_middle(filepath.base(s.output_path), .Regular, pxu(SIZE_BODY), px(140))) {
+				dialog_open_file(.Retarget_Output)
 			}
-			if problem != "" {
-				label(problem, t.warning, SIZE_SMALL)
+			if s.output_path != "" && hovered(clay.ID("retarget-output-pick")) {
+				tooltip(s.output_path)
 			}
-			show_export := !copy_target || source != nil && source.kind != .VMDL
-			export_text, export_kind := "Export new VMDL", Button.Primary
-			if copy_target {
-				reason := convert_problem()
-				if button("retarget-convert-copy", "Convert to new VMDL", .Primary, enabled = reason == "") {
-					convert_start()
-				}
-				if reason != "" && reason != problem {
-					muted(reason, SIZE_SMALL)
-				}
-				if show_export {
-					divider()
-					label("Source only (no retargeting)", t.text, SIZE_SMALL, .Semibold, .None)
-					export_text, export_kind = "Export source only", .Normal
-				}
+			if row := model_list_menu(.Retarget_Model, "retarget-output-models", "", 36); row != nil {
+				retarget_dialog_answer(.Retarget_Output, row.path)
 			}
-			can := source != nil && path != "" && (len(source.meshes) > 0 || len(picked) > 0) && !busy && rig.loading == nil && !rig.wait_for_install && rig.error == ""
-			if s.rigger_target {
-				target := rig_source(onto)
-				if len(picked) > 0 {
-					can = convert_problem() == ""
-					muted(fmt.tprintf("Writes %s with %s retargeted onto it.", filepath.base(onto.path), presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
-					planned_list(source, picked, nil)
-				} else {
-					can = path != "" && !busy && rigs_ready() && target != nil && target.kind != .VMDL && len(target.meshes) > 0
-					muted("No motion selected. Pick stock clips, or use Smart Port for the entire animation setup.", SIZE_SMALL)
-					if can {
-						muted("Export now writes the character without animations.", SIZE_SMALL)
-					}
-				}
-			} else if show_export && source != nil {
-				if model_export_ready() {
-					export_text, export_kind = "Export source model", .Primary
-					if s.tab == .Files && link("retarget-model-setup", "Graph, sockets, variants and physics…") {
-						s.tab = .Export
-						s.model_export.closed = false
-					}
-					if s.model_export.preset != "" && len(picked) == 0 {
-						label("Pick clips under Files or turn off the graph under Export.", t.warning, SIZE_SMALL)
-						can = false
-					}
-				}
-				if len(source.meshes) > 0 {
-					muted(fmt.tprintf("Writes the model with %s, %s and their textures, %d bones and %s.", presenters.plural(len(source.meshes), "mesh", "meshes"), presenters.plural(len(source.materials), "material", "materials"), len(source.skeleton.bones), presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
-				} else {
-					muted(fmt.tprintf("The file has no mesh: writes its %d bones and %s.", len(source.skeleton.bones), presenters.plural(len(picked), "clip", "clips")), SIZE_SMALL)
-				}
-				planned_list(source, picked, nil)
-			}
-			if show_export && button("retarget-export", export_text, export_kind, enabled = can) {
-				if s.rigger_target && len(picked) > 0 {
-					convert_start()
-				} else {
-					output_start(.Retarget_Export, path)
-				}
-			}
-		case .Existing:
-			if row() {
-				if button("retarget-output-pick", "Choose VMDL…") {
-					dialog_open_file(.Retarget_Output)
-				}
-				if row := model_list_menu(.Retarget_Model, "retarget-output-models", "In this project", 128); row != nil {
-					retarget_dialog_answer(.Retarget_Output, row.path)
-				}
-			}
-			existing: []usecases.Clip_Info
+		}
+		if s.output != nil && job_done(s.output) {
 			switch {
-			case s.output_path == "":
-				muted("Choose a project VMDL to keep its animations and add clips. For a stock target, use New VMDL and Convert instead.", SIZE_SMALL)
-			case s.output == nil || !job_done(s.output):
-				muted("Reading the model…", SIZE_SMALL)
 			case s.output.project_copy:
-				path_line("retarget-output-existing", s.output_path, t.text)
-				if banner(.Warning) {
-					glyph(.Warning)
-					banner_body("retarget-output-protected", "This model path belongs to s&box.")
-				}
-				muted("Convert to a new name or folder in your project’s Assets. The original model stays unchanged.", SIZE_SMALL)
-				if button("retarget-output-copy", "Use as target for New VMDL", .Primary, enabled = !busy) {
+				if button("retarget-output-copy", "Make a copy of it instead", enabled = !busy) {
 					output_copy_target(s.output_path)
 				}
+				tip("This model is s&box's own, so it is not changed.")
 			case !s.output.ok:
-				if banner(.Error) {
-					glyph(.Error)
-					banner_body("retarget-output-error", s.output.error)
-				}
+				work_status(s.output.error, .Error)
 			case:
-				existing = s.output.source.clips
-				path_line("retarget-output-existing", s.output_path, t.text)
-				muted(fmt.tprintf("Has %s; they stay as they are. A backup is written before the model changes.", presenters.plural(len(existing), "animation", "animations")), SIZE_SMALL)
-				if source != nil && len(picked) > 0 {
-					label("Will append", t.text, SIZE_SMALL, .Semibold, .None)
-					planned_list(source, picked, existing)
-				}
-			}
-			if s.output != nil && job_done(s.output) && s.output.ok {
-				can := source != nil && len(picked) > 0 && !busy
+				plain = source != nil && len(picked) > 0
 				if !output_matches_target() {
-					muted("Preview this model to map the clip onto its bones.", SIZE_SMALL)
-					if button("retarget-preview-output", "Use as target", .Primary, enabled = !busy) {
+					if button("retarget-preview-output", "Move them onto this model", enabled = !busy) {
 						retarget_open_target(s.output_path)
 					}
-				} else if button("retarget-append-convert", "Convert and append", .Primary, enabled = can && convert_problem() == "") {
-					convert_start()
-				}
-				if button("retarget-append", "Append without retargeting", enabled = can) {
-					output_start(.Retarget_Append, s.output_path)
 				}
 			}
 		}
-		if source != nil && len(source.clips) > 0 {
-			trim_panel(rig, source)
+	}
+	foot_state(busy || s.preview != nil && !job_done(s.preview) || rig.loading != nil || onto.loading != nil)
+	problem := convert_problem()
+	can_plain := plain && !busy && rigs_ready() && blocked == "" && (s.output_mode == .Existing || path != "")
+	switch {
+	case s.rigger_target && len(picked) == 0 && s.output_mode == .New_File:
+		can := path != "" && !busy && rigs_ready() && target != nil && target.kind != .VMDL && len(target.meshes) > 0
+		if main_button("retarget-export", "Save character", enabled = can) {
+			output_start(.Retarget_Export, path)
 		}
-		output_result()
+	case target == nil && onto.loading == nil && source != nil:
+		if main_button("retarget-export", "Save as a model", enabled = can_plain) {
+			output_start(.Retarget_Export, path)
+		}
+	case:
+		if main_button("retarget-convert", len(picked) > 0 ? fmt.tprintf("Convert %s", presenters.plural(len(picked), "clip", "clips")) : "Convert", enabled = problem == "") {
+			convert_start()
+		}
+		if can_plain && link("retarget-append", "Save on their own bones instead", size = SIZE_SMALL) {
+			output_start(s.output_mode == .Existing ? .Retarget_Append : .Retarget_Export, s.output_mode == .Existing ? s.output_path : path)
+		}
 	}
 }
 
@@ -1765,90 +1676,35 @@ planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing:
 	}
 }
 
-// The previewed clip's edits in a line, the clip editor that makes them, and
-// its mirror.
-@(private = "file")
-trim_panel :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
-	t := ui.theme
-	index := max(rig.clip, 0)
-	edits := clip_edits(index)
-	if edits == nil {
-		return
-	}
-	label(elide(fmt_tprint("Clip ", source.clips[index].name), .Semibold, pxu(SIZE_SMALL), px(256)), t.text, SIZE_SMALL, .Semibold, .None)
-	frames := source.clips[index].frames
-	if loaded := rig_clip(rig); loaded != nil {
-		frames = loaded.frames
-	}
-	if len(edits.done) > 0 {
-		muted(fmt.tprintf("%s of %d frames: %s", source.clips[index].name, frames, presenters.trims_text(edits.done[:])), SIZE_SMALL)
-	} else if frames > 0 {
-		muted(fmt.tprintf("%d frames, written whole.", frames), SIZE_SMALL)
-	}
-	if row(SPACE_2) {
-		if button("retarget-trim-edit", "Edit clip…", enabled = rig_clip(rig) != nil) {
-			clip_editor_start(index)
-		}
-		// The previewed clip's mirror: shown in the preview (on the target
-		// too, as retargeted) and written beside the clip as <clip>_mirror.
-		if button("retarget-mirror", edits.mirror ? "Unmirror" : "Mirror") {
-			edits.mirror = !edits.mirror
-		}
-	}
-	muted(edits.mirror ? fmt.tprintf("Previewing the mirror; %s%s is written too.", source.clips[index].name, usecases.MIRROR_SUFFIX) : "Mirror swaps left and right, root motion and footsteps too.", SIZE_SMALL)
-}
-
 // What the last export or append wrote and read back, or why it failed.
 @(private = "file")
 output_result :: proc() {
 	s := &app.retarget
-	t := ui.theme
-	switch {
-	case s.writing == nil:
-	case !job_done(s.writing):
-		muted("Writing…", SIZE_SMALL)
-		progress_bar(-1)
-	case !s.writing.ok:
-		if banner(.Error) {
-			glyph(.Error)
-			banner_body("retarget-result-error", s.writing.error)
+	if s.writing == nil || !job_done(s.writing) {
+		return
+	}
+	if !s.writing.ok {
+		if result_notice("retarget-result", false, s.writing.error) {
+			job_drop(&s.writing)
 		}
-	case:
-		w := s.writing.written
-		passed := presenters.check_passed(s.writing.check)
-		if banner(passed ? .Success : .Warning) {
-			glyph(passed ? .Success : .Warning)
-			// Each line wraps in the column; a path or other long word is
-			// broken to its width (rule LN9).
-			id := clay.ID("retarget-result")
-			room := element_width(id)
-			line :: proc(text: string, room: f32) {
-				label(break_long_words(text, .Regular, pxu(SIZE_SMALL), room), ui.theme.text_muted, SIZE_SMALL)
-			}
-			if clay.UI(id)({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-				body(break_long_words(fmt.tprintf("Wrote %s (%s).", filepath.base(w.vmdl), presenters.plural(len(w.files), "file", "files")), .Regular, pxu(SIZE_BODY), room))
-				path_line("retarget-result-path", w.vmdl, t.text_muted)
-				if s.writing.kind == .Retarget_Export {
-					line("Open the .vmdl. Keep the folder of the same name beside it for the DMX files.", room)
-				}
-				line(fmt_tprint("Read back: ", presenters.check_text(s.writing.check)), room)
-				if s.writing.kind == .Retarget_Convert {
-					for item in s.writing.batch.items {
-						r := item.result
-						line(fmt.tprintf("%s: %s referenced, %s copied.", filepath.base(item.source), presenters.plural(r.referenced, "clip", "clips"), presenters.plural(r.copied, "animation file", "animation files")), room)
-						for c in r.converted {
-							line(fmt_tprint("Retargeted ", presenters.converted_text(c), "; ", presenters.proportion_trick_text(c.report.baseline.proportion_trick, c.report.baseline.natural)), room)
-							if text := presenters.penetration_text(c.report); text != "" {
-								line(text, room)
-							}
-						}
-					}
-				}
-				for note in w.notes {
-					line(note, room)
+		return
+	}
+	w := s.writing.written
+	notes := make([dynamic]string, context.temp_allocator)
+	append(&notes, fmt_tprint("Read back: ", presenters.check_text(s.writing.check)))
+	if s.writing.kind == .Retarget_Convert {
+		for item in s.writing.batch.items {
+			for c in item.result.converted {
+				append(&notes, fmt_tprint("Moved over ", presenters.converted_text(c), "; ", presenters.proportion_trick_text(c.report.baseline.proportion_trick, c.report.baseline.natural)))
+				if text := presenters.penetration_text(c.report); text != "" {
+					append(&notes, text)
 				}
 			}
 		}
+	}
+	append(&notes, ..w.notes)
+	if result_notice("retarget-result", true, fmt.tprintf("Saved %s", filepath.base(w.vmdl)), w.vmdl, notes[:], {.Anim_Check}) {
+		job_drop(&s.writing)
 	}
 }
 
@@ -2007,41 +1863,30 @@ picked_clips :: proc() -> []int {
 	return out[:]
 }
 
-// The inspector keeps the file controls accessible even with the tree folded.
+// The steps, what is set in each, and where it all goes.
 @(private = "file")
 retarget_right :: proc() {
 	s := &app.retarget
-	t := ui.theme
-	if clay.UI(clay.ID("retarget-right"))({
-		layout = {sizing = {fixed(work_dock_width()), grow()}, layoutDirection = .TopToBottom},
-		backgroundColor = t.background,
-	}) {
-		if !ui.hide_tree {
-			height := rig_source(&s.rigs[s.side]) == nil ? f32(68) : clamp((ui.height / ui.scale - 60) * 0.34, 144, 360)
-			if clay.UI(clay.ID("retarget-outliner"))({
-				layout = {sizing = {grow(), fixed(height)}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
-				backgroundColor = t.faint,
-				clip = {horizontal = true, vertical = true},
-			}) {
-				retarget_tree()
+	if side_panel("retarget-right") {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(SPACE_3), right = pxu(SPACE_3), top = pxu(SPACE_2)}}}) {
+			tabs := [?]Retarget_Tab{.Files, .Mapping, .Options, .Clips, .Export}
+			names := [?]string{"Files", "Bones", "Fit", "Clips", "Extras"}
+			at := 0
+			for tab, i in tabs {
+				if tab == s.tab || tab == .Mapping && s.tab == .Body {
+					at = i
+				}
+			}
+			if choices("retarget-tab", names[:], &at, 5) {
+				s.tab = tabs[at]
 			}
 		}
-		if clay.UI()({layout = {sizing = {grow(), fixed(30)}, padding = pad(SPACE_1, SPACE_1)}, backgroundColor = t.header}) {
-			for tab in Retarget_Tab {
-				tab_button(tab, s.tab == tab)
-			}
-		}
-		if clay.UI(clay.ID("retarget-tab-body", u32(s.tab)))({
-			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
+		if side_scroll("retarget-tab-body", u32(s.tab)) {
 			switch s.tab {
 			case .Files:
 				retarget_files()
-			case .Mapping:
+			case .Mapping, .Body:
 				mapping_tab()
-			case .Body:
-				body_tab()
 			case .Options:
 				options_tab()
 			case .Clips:
@@ -2049,6 +1894,9 @@ retarget_right :: proc() {
 			case .Export:
 				export_tab()
 			}
+		}
+		if side_foot() {
+			output_panel()
 		}
 	}
 }
@@ -2063,25 +1911,6 @@ TAB_NAMES := [Retarget_Tab]string {
 	.Files   = "Files",
 }
 
-@(private = "file")
-tab_button :: proc(tab: Retarget_Tab, current: bool) {
-	t := ui.theme
-	id := clay.ID("retarget-tab", u32(tab))
-	focused := focusable(id)
-	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-		focus_on(id)
-		app.retarget.tab = tab
-	}
-	if clay.UI(id)({
-		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = action_fill(id, current),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = action_focus(focused),
-	}) {
-		label(TAB_NAMES[tab], current ? t.text : t.text_muted, SIZE_SMALL, current ? .Semibold : .Regular, .None)
-	}
-}
-
 // Why Convert cannot run yet ("" when it can): it writes the picked clips,
 // retargeted onto the target, where the Output panel says.
 @(private = "file")
@@ -2091,25 +1920,25 @@ convert_problem :: proc() -> string {
 	source := rig_source(from)
 	switch {
 	case !rigs_ready():
-		return "Finish opening the rigs before converting."
+		return "Still reading."
 	case s.rigger_target && (source == nil || len(source.clips) == 0):
-		return "Pick Stock clips or use Smart Port to animate your character."
+		return "Choose From, then s&box's own animations. Or save the character without any."
 	case source == nil:
-		return "Open a source."
+		return "Open an animation."
 	case rig_source(onto) == nil:
-		return "Choose a target."
+		return "Choose whom it is for."
 	case len(source.clips) == 0:
-		return "The source has no clips."
+		return "The file has no clips."
 	case len(picked_clips()) == 0:
-		return "Pick the clips to convert."
+		return "Tick the clips you want."
 	case s.writing != nil && !job_done(s.writing):
-		return "Writing…"
+		return "Saving…"
 	}
 	if issue := usecases.retarget_deformation_problem(source.skeleton, rig_source(onto).skeleton); issue != "" {
 		return issue
 	}
 	if compat, ok := s.compat.?; ok && compat.verdict == .Incompatible && domain.RETARGET_PASSES[.Patch_Match] == nil {
-		return "The bodies differ: comes in step 6."
+		return "The two bodies are too different."
 	}
 	switch s.output_mode {
 	case .New_File:
@@ -2118,13 +1947,13 @@ convert_problem :: proc() -> string {
 		}
 	case .Existing:
 		if s.output != nil && job_done(s.output) && s.output.project_copy {
-			return "Under Output, choose “Use as target for New VMDL”."
+			return "That model is s&box's own. Make a copy of it instead."
 		}
 		if s.output == nil || !job_done(s.output) || !s.output.ok {
-			return "Choose the VMDL to add to."
+			return "Choose the model to add to."
 		}
 		if !output_matches_target() {
-			return "Under Output, choose “Use as target” to map the clip onto this model."
+			return "The model has other bones. Move them onto it first."
 		}
 	}
 	return ""
@@ -2202,4 +2031,15 @@ convert_start :: proc() {
 // The options changed: the preview is made again.
 options_changed :: proc() {
 	app.retarget.options_version += 1
+}
+
+// Opens the step a setting is on.
+retarget_page_show :: proc(page: string) {
+	s := &app.retarget
+	s.duo.on, stock_picker.open = false, false
+	for name, tab in ([Retarget_Tab]string{.Files = "files", .Mapping = "map", .Body = "body", .Options = "options", .Clips = "clips", .Export = "export"}) {
+		if name == page {
+			s.tab = tab
+		}
+	}
 }

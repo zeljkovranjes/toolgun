@@ -14,15 +14,13 @@ import "../src/domain/weapon"
 import "../src/formats/model"
 import "../src/usecases"
 
-@(private = "file")
 Block3 :: struct {
 	low, high: [3]f32,
 }
 
 // A model of boxes as one mesh with no names, in inches as s&box has them:
 // what Movie Maker hands over for any model.
-@(private = "file")
-boxes_glb :: proc(path: string, boxes: []Block3) -> bool {
+boxes_glb_write :: proc(path: string, boxes: []Block3) -> bool {
 	points := make([dynamic]f32, context.temp_allocator)
 	indices := make([dynamic]u32, context.temp_allocator)
 	low, high: [3]f32 = max(f32), min(f32)
@@ -122,7 +120,7 @@ hold_motion :: proc(t: ^testing.T, folder: string, fps := f32(30)) -> bool {
 @(private = "file")
 prepared :: proc(t: ^testing.T, s: usecases.Services, folder, name: string, boxes: []Block3, use: Maybe(hold.Use_Kind) = nil, type: Maybe(weapon.Weapon_Type) = nil) -> (path: string, item: usecases.Hold_Item) {
 	mesh := fmt.tprintf("%s/%s.glb", folder, name)
-	testing.expect(t, boxes_glb(mesh, boxes))
+	testing.expect(t, boxes_glb_write(mesh, boxes))
 	path = fmt.tprintf("%s/%s.hold_item.json", folder, name)
 	error: string
 	item, error = usecases.hold_item_prepare(s, mesh, path, use, type, context.temp_allocator)
@@ -221,7 +219,7 @@ the_hand_goes_to_the_grip_behind_the_magazine :: proc(t: ^testing.T) {
 		from, to: f32,
 	}{{"rifle", RIFLE, -11, -7}, {"carbine", carbine, -8.4, -6.9}}) {
 		mesh := fmt.tprintf("%s/%s.glb", folder, c.name)
-		if !testing.expect(t, boxes_glb(mesh, c.boxes)) {
+		if !testing.expect(t, boxes_glb_write(mesh, c.boxes)) {
 			return
 		}
 		session, error := usecases.weapon_open(s, {path = mesh, character = .Human, scale = 1}, context.temp_allocator)

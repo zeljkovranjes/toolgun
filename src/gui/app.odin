@@ -175,34 +175,15 @@ app_frame :: proc() {
 	}
 
 	t := ui.theme
-	path := ""
-	if app.screen == .Project {
-		path = app.project.path
-	} else if app.screen == .Projects {
-		path = app.projects.folder
-	} else if engine, ok := app.engine.?; ok && app.screen == .Install {
-		path = engine.path
-	}
-	if workbar(path) {
-		if app.screen != .Home {
-			if button("open-project-top", "Open project…") {
-				dialog_open_file(.Open_Project)
-			}
-			if app.screen != .New_Project && button("new-project-top", "New project", app.screen == .Projects ? .Primary : .Normal, app.engine != nil) {
-				go(.New_Project)
-			}
-		}
+	if workbar() {
+		finder_button()
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 	}
 	if clay.UI(clay.ID("root"))({layout = {sizing = {grow(), grow()}}, backgroundColor = t.background}) {
+		sidebar()
 		if app.screen == .Home {
 			home_screen()
 		} else {
-			if workspace_width() >= 840 {
-				work_tree_toggle()
-				if !ui.hide_tree {
-					sidebar()
-				}
-			}
 			if clay.UI(clay.ID("content"))({
 				layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -252,9 +233,9 @@ go :: proc(screen: Screen) {
 	}
 }
 
-// The back link of Project and New project.
+// The way back of Project and New project.
 back_link :: proc(id: string) -> bool {
-	return link(id, app.back == .Home ? "< Home" : fmt_tprint("< ", screen_name(app.back)))
+	return link(id, fmt_tprint("‹ ", screen_name(app.back)))
 }
 
 screen_name :: proc(screen: Screen) -> string {
@@ -270,7 +251,7 @@ screen_name :: proc(screen: Screen) -> string {
 	case .New_Project:
 		return "New project"
 	case .Tools:
-		return "Tools"
+		return "All tools"
 	case .Settings:
 		return "Settings"
 	}
@@ -283,6 +264,9 @@ screen_name :: proc(screen: Screen) -> string {
 shortcuts :: proc() {
 	if act(.Open) {
 		dialog_open_file(.Open_Project)
+	}
+	if key_pressed(sdl.K_COMMA, CTRL) {
+		go(.Settings)
 	}
 	if key_pressed(sdl.K_N, CTRL) {
 		go(.New_Project)
@@ -302,38 +286,30 @@ shortcuts :: proc() {
 	}
 }
 
-// The sidebar: the install in use on every screen, and the screens (rules LN1,
-// LN2).
+// The way round the main window, always in sight: its pages, the tools by what
+// they are for, then what looks after the program.
 @(private = "file")
 sidebar :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("sidebar"))({
-		layout = {sizing = {fixed(SIDEBAR_WIDTH), grow()}, padding = pad(SPACE_2, SPACE_3), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(SIDEBAR_WIDTH), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
-		border = {color = t.border, width = {right = 1}},
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_2), 0, 0, pxu(SPACE_3)}, layoutDirection = .TopToBottom}}) {
-			section_label("Workspace")
-			if engine, ok := app.engine.?; ok {
-				label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Regular)
-				label(domain.engine_source_name(engine.source), t.text_muted, SIZE_SMALL)
-			} else if job_done(app.install.lookup) || app.install.lookup == nil {
-				label("No s&box install", t.text_muted, SIZE_SMALL)
-			} else {
-				label("Looking for s&box…", t.text_muted, SIZE_SMALL)
-			}
+		if column(0) {
+			nav("Home", .Home, app.screen == .Home)
+			nav("Projects", .Projects, app.screen == .Projects || app.screen == .Project || app.screen == .New_Project)
 		}
-		nav("Projects", .Projects, app.screen == .Projects || app.screen == .Project || app.screen == .New_Project)
-		nav("Doctor", .Doctor, app.screen == .Doctor)
-		nav("Install", .Install, app.screen == .Install)
-		nav("Settings", .Settings, app.screen == .Settings)
-		nav("Tools", .Tools, app.screen == .Tools)
 		if clay.UI(clay.ID("pinned-tools"))({
 			layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-			border = {color = t.border, width = {top = 1}},
 		}) {
 			tools_sidebar()
+		}
+		if column(0) {
+			nav("All tools", .Tools, app.screen == .Tools)
+			nav("Doctor", .Doctor, app.screen == .Doctor)
+			nav("s&box install", .Install, app.screen == .Install)
+			nav("Settings", .Settings, app.screen == .Settings)
 		}
 	}
 }
@@ -897,6 +873,10 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 	case .Projects_Folder:
 		projects_list(path)
 	case .Open_Project:
+		// It is the main window's, whoever asked for it.
+		ui = &windows[.Main]
+		context = ui.ctx
+		ui.again = true
 		project_open(path)
 	case .Install_Folder:
 		install_use_folder(path)

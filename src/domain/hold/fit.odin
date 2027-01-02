@@ -29,7 +29,7 @@ fit :: proc(m: Motion, rig: ^weapon.Character_Rig, item: ^Item, document: Docume
 	if body, error = body_read(&m, rig); error != "" {
 		return
 	}
-	r.main = document.main.? or_else main_hand(item, &body, fallback)
+	r.main = document.main.? or_else (item.what != .None && !item.has[.Support] ? what_hand(item, &body, fallback) : main_hand(item, &body, fallback))
 	if document.hands == {.Left} || document.hands == {.Right} {
 		r.main = document.hands == {.Left} ? .Left : .Right
 	}
@@ -57,6 +57,7 @@ fit :: proc(m: Motion, rig: ^weapon.Character_Rig, item: ^Item, document: Docume
 		r.blocks = slice.clone([]Block{{to = f32(m.frames) / m.fps, kind = .Both, ease = EASE_DEFAULT, sure = 1}}, allocator)
 	case:
 		r.blocks = detect(item, &body, r.main, m.fps, allocator)
+		r.blocks = what_when(item.what, r.blocks, f32(m.frames) / m.fps, allocator)
 	}
 	if !item.has[.Support] {
 		for &b in r.blocks {
@@ -298,6 +299,7 @@ place_item :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weig
 			case .Left, .Right:
 				side: Side = b.kind == .Left ? .Left : .Right
 				path[i] = weapon.compose(f.hand[side], weapon.inverse(h.pose[side].wrist))
+				path[i] = level_at(item, &f, side, path[i], palm_on(body, h, side))
 			case .Both, .Use:
 				switch {
 				case partner != nil:
@@ -737,7 +739,29 @@ in_use :: proc(item: ^Item, body: ^Body, f: ^Body_Frame, h: ^Hands_At, main: Sid
 	case:
 		// The hand carries it there; it only comes the last inches.
 		x = weapon.compose(f.hand[main], weapon.inverse(h.pose[main].wrist))
+		if item.what != .None {
+			// Its right way round, give or take what the hand does.
+			axes := weapon.from_axes(f.look, weapon.cross(f.up, f.look))
+			if WHATS[item.what].watched || item.what == .Aim {
+				ahead := weapon.safe_normalize(f.look - f.up * weapon.dot(f.look, f.up), f.forward)
+				axes = weapon.from_axes(ahead, weapon.cross(f.up, ahead))
+				place = (f.eye[.Left] + f.eye[.Right]) / 2 + ahead * 10
+			}
+			place += weapon.rotate(axes, item.use_off)
+			want := weapon.q_normalize(weapon.q_mul(axes, item.use_turn[main]))
+			if off := weapon.deg(weapon.q_angle_between(want, x.rot)); off > WHAT_FREE {
+				x.rot = weapon.slerp(want, x.rot, smoother(clamp(2 - off / WHAT_FREE, 0, 1)) * WHAT_FREE / off)
+			}
+		}
 		x.pos += place - weapon.transform_point(x, item.use_at)
+		if item.what != .None && item.use == .Eyes {
+			// As far ahead as the arm is long, and not quite straight.
+			line := weapon.transform_point(x, h.pose[main].wrist.pos) - f.shoulder[main]
+			reach := (weapon.distance(f.shoulder[main], f.elbow[main]) + weapon.distance(f.elbow[main], f.hand[main].pos)) * .9
+			if long := weapon.length(line); long > reach {
+				x.pos -= line * ((long - reach) / long)
+			}
+		}
 	}
 	return x
 }

@@ -543,7 +543,6 @@ shader_frame :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("shader-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		shader_header()
-		shader_source()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			shader_main()
 			shader_side()
@@ -551,34 +550,41 @@ shader_frame :: proc() {
 	}
 }
 
-@(private = "file")
-SHADER_INSPECTOR :: 280
 
 @(private = "file")
 shader_room :: proc() -> f32 {
-	return workspace_width() - SHADER_INSPECTOR - 24
+	return workspace_width() - work_dock_width() - 2 * SPACE_3
 }
 
 @(private = "file")
 shader_header :: proc() {
 	s := &app.shader
-	q := shader_result()
-	blocked := shader_blocked()
 	busy := s.writing != nil
-	detail := ""
-	if q != nil {
-		info := sq.FOLLOWS[sq.Follow(s.follow)]
-		detail = fmt.tprintf("%s · %s · %s · %.2f s", sq.SHADER_KIND_NAMES[q.analysis.kind], presenters.plural(len(q.plan.parts), "part", "parts"), info.label, q.seconds)
-	}
-	if workbar(q != nil ? q.path : "") {
-		if button("shader-write", busy ? "Writing…" : "Write tiers", .Primary, enabled = blocked == "" && !busy) {
-			shader_write()
+	if workbar() {
+		open_button("shader-choose", .Shader_File)
+		if strings.trim_space(field_text(&s.path)) != "" {
+			if row := model_list_menu(.Shader, "shader-project-list", "", 36); row != nil {
+				shader_open(row.path)
+			}
+		}
+		q := shader_result()
+		work_file(q != nil ? q.path : strings.trim_space(field_text(&s.path)))
+		if q != nil {
+			if button("shader-reread", "Reload", enabled = s.reading == nil && !busy) {
+				shader_open(field_text(&s.path))
+			}
+			act_tip(clay.ID("shader-reread"), .Again)
 		}
 	}
-	if busy {
-		work_status("Writing shader, tier settings and C#…")
-	} else {
-		work_status(blocked, s.error != "" ? .Error : .None)
+	switch {
+	case s.error != "":
+		work_status(s.error, .Error)
+	case busy:
+		work_status("Saving…")
+	case s.reading != nil:
+		work_status("Reading…")
+	case:
+		work_status(shader_blocked())
 	}
 	work_command(shader_command())
 }
@@ -586,82 +592,36 @@ shader_header :: proc() {
 @(private = "file")
 shader_main :: proc() {
 	s := &app.shader
-	t := ui.theme
-	if clay.UI(clay.ID("shader-main"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(12, 8), childGap = pxu(8), layoutDirection = .TopToBottom},
-		backgroundColor = ui.dragging ? t.selection : t.background,
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		shader_result_banner()
-		if strings.trim_space(field_text(&s.path)) == "" {
-			if row, shown := model_list_main(.Shader, "", true); shown {
-				if row != nil {
-					shader_open(row.path)
-				}
-				return
-			}
-			heading("Drop a shader or Shader Graph here")
-			muted("Compare texture reads and loop counts across four quality tiers.", SIZE_SMALL)
-			return
-		}
-		if s.error != "" {
-			if banner(.Error) {
-				glyph(.Error)
-				banner_body("shader-error", s.error)
-			}
-		}
-		if s.reading != nil {
-			progress_bar(-1)
-			return
-		}
-		q := shader_result()
-		if q == nil {
-			return
-		}
-		shader_overview(q)
-		if disclosure("shader-tier-section", "Quality tiers", &s.parts_closed) {
-			shader_parts(q)
-		}
-		if (q.has_bench || len(q.plan.parts) > 0) && disclosure("shader-measurements", "Benchmark", &s.bench_closed) {
-			shader_measured(q)
-		}
-		if len(q.analysis.others) > 0 && disclosure("shader-others", fmt.tprintf("Unchanged (%d)", len(q.analysis.others)), &s.others_closed) {
-			for o in q.analysis.others {
-				label(break_long_words(o, .Regular, pxu(SIZE_SMALL), px(shader_room())), t.text_muted, SIZE_SMALL, .Regular)
-			}
-		}
-		if len(q.notes) + len(q.analysis.notes) > 0 && disclosure("shader-notes", "Analysis notes", &s.notes_closed) {
-			for n in q.notes {
-				muted(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
-			}
-			for n in q.analysis.notes {
-				muted(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
-			}
-		}
-	}
-}
-
-@(private = "file")
-shader_source :: proc() {
-	s := &app.shader
-	t := ui.theme
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(12, 8), childGap = pxu(8), childAlignment = {y = .Center}},
-		backgroundColor = t.surface,
-		border = {color = t.divider, width = {bottom = 1}},
-	}) {
-		section_label("Source")
-		_ = field("shader-path", &s.path, "Slang or VFX .shader, .slang, .hlsl or Shader Graph", path = true)
-		if button("shader-choose", "Open…") {
-			dialog_open_file(.Shader_File)
-		}
-		if strings.trim_space(field_text(&s.path)) != "" {
-			if row := model_list_menu(.Shader, "shader-project-list", "Shaders of this project", 208); row != nil {
+	if strings.trim_space(field_text(&s.path)) == "" {
+		if row, shown := model_list_main(.Shader, "", true); shown {
+			if row != nil {
 				shader_open(row.path)
 			}
+			return
 		}
-		if button("shader-reread", shader_result() != nil ? "Reload" : "Read", enabled = strings.trim_space(field_text(&s.path)) != "" && s.reading == nil) || ui.focus == clay.ID("shader-path").id && key_pressed(sdl.K_RETURN) {
-			shader_open(field_text(&s.path))
+		empty_view("shader-drop", "Drop a shader", "A .shader, .slang, .hlsl or Shader Graph. It gets four quality levels, for slower computers too.", .Shader_File)
+		return
+	}
+	if clay.UI(clay.ID("shader-main"))({
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		backgroundColor = ui.dragging ? ui.theme.selection : ui.theme.background,
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	}) {
+		q := shader_result()
+		if s.reading != nil || q == nil {
+			return
+		}
+		shader_parts(q)
+		if (q.has_bench || len(q.plan.parts) > 0) && disclosure("shader-measurements", "How fast each is", &s.bench_closed) {
+			shader_measured(q)
+		}
+		if disclosure("shader-others", "About the shader", &s.others_closed) {
+			shader_overview(q)
+			for list in ([3][]string{q.notes[:], q.analysis.notes[:], q.analysis.others[:]}) {
+				for n in list {
+					muted(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
+				}
+			}
 		}
 	}
 }
@@ -670,25 +630,12 @@ shader_source :: proc() {
 @(private = "file")
 shader_result_banner :: proc() {
 	s := &app.shader
-	t := ui.theme
 	if s.writing != nil {
-		progress_bar(-1)
 		return
 	}
 	if s.wrote != nil && !s.wrote.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-				banner_body("shader-write-error", s.wrote.error)
-				if row() {
-					if button("shader-write-copy", "Copy details") {
-						copy_text(s.wrote.error)
-					}
-					if button("shader-write-dismiss", "Dismiss") {
-						job_drop(&s.wrote)
-					}
-				}
-			}
+		if result_notice("shader-write-error", false, s.wrote.error) {
+			job_drop(&s.wrote)
 		}
 		return
 	}
@@ -696,25 +643,8 @@ shader_result_banner :: proc() {
 	if !s.wrote_ok || q == nil || len(q.written) == 0 {
 		return
 	}
-	if banner(.Success) {
-		glyph(.Success)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Wrote %s in %.2f s.", presenters.plural(len(q.written), "file", "files"), q.seconds))
-			for w, i in q.written {
-				path_line(fmt.tprintf("shader-written-%d", i), w, t.text_muted)
-			}
-			for c in q.tuned {
-				label(break_long_words(c, .Regular, pxu(SIZE_SMALL), px(shader_room() - 56)), t.text, SIZE_SMALL)
-			}
-			if row() {
-				if button("shader-show", show_in_file_manager_label()) {
-					open_path(filepath.dir(q.output))
-				}
-				if button("shader-dismiss", "Dismiss") {
-					s.wrote_ok = false
-				}
-			}
-		}
+	if result_notice("shader-wrote", true, fmt.tprintf("Saved %s", presenters.plural(len(q.written), "file", "files")), q.output, q.tuned[:]) {
+		s.wrote_ok = false
 	}
 }
 
@@ -745,8 +675,8 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 	t := ui.theme
 	if len(q.plan.parts) == 0 {
 		if column(SPACE_2) {
-			heading("Nothing changes by tier")
-			muted("No sample loop, raymarch, blur kernel, octaves, parallax or optional feature with texture reads was found in the shader or its own includes.", SIZE_SMALL)
+			heading("Nothing to make cheaper")
+			muted("No loop, blur or optional feature that costs much was found in it.", SIZE_SMALL)
 		}
 		return
 	}
@@ -1007,82 +937,77 @@ FOLLOW_CHOICES := [?]string{"Post processing", "Ambient occlusion", "Texture qua
 @(private = "file")
 shader_side :: proc() {
 	s := &app.shader
-	t := ui.theme
 	q := shader_result()
+	if q == nil && s.error == "" {
+		return
+	}
 	slang := q != nil && (len(q.program.units) > 0 ? sq.specialized(&q.program.units[0]) : q.is_graph)
 	if slang {
 		s.mode = int(sq.Mode.Attribute)
 	}
-	if clay.UI(clay.ID("shader-side"))({
-		layout = {sizing = {fixed(SHADER_INSPECTOR), grow()}, padding = pad(12, 8), childGap = pxu(8), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.divider, width = {left = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		if disclosure("shader-tier-mode", "Tier selection", &s.mode_closed) {
-			if row() {
-				label("Name", t.text_muted, SIZE_SMALL)
-				if field("shader-name", &s.name, "HUD_GLOW", path = true) {
-					s.chosen = true
-				}
-			}
-			if slang {
-				muted("Slang uses a specialized attribute. Each tier keeps only its own branch.", SIZE_SMALL)
-			} else {
-				if segmented("shader-mode", {"Combo", "Attribute"}, &s.mode) {
-					s.chosen = true
-				}
-				muted(s.mode == 0 ? "One variant per tier. Loops can unroll and features can switch off." : "One runtime variant. Loops stay intact and materials control features.", SIZE_SMALL)
-			}
-		}
-		info := sq.FOLLOWS[sq.Follow(s.follow)]
-		if disclosure("shader-video-settings", "Video setting", &s.follow_closed) {
+	if side_panel("shader-side") {
+		if side_scroll("shader-settings") {
+			info := sq.FOLLOWS[sq.Follow(s.follow)]
+			label("Follows the player's setting", ui.theme.text, SIZE_SMALL, wrap = .None)
 			if choices("shader-follow", FOLLOW_CHOICES[:], &s.follow, 2) {
 				s.chosen = true
 				info = sq.FOLLOWS[sq.Follow(s.follow)]
 			}
 			if info.note != "" {
-				muted(info.note, SIZE_SMALL)
+				tip(info.note)
+			}
+			_ = check("shader-materials", "My materials use the new one", &s.materials)
+			if q != nil && len(q.materials) > 0 {
+				tip(fmt.tprintf("%s use %s.", presenters.plural(len(q.materials), "material", "materials"), filepath.base(q.shader)))
+			}
+			if disclosure("shader-tier-mode", "Fine-tune", &s.mode_closed) {
+				if property_row("Name") {
+					if field("shader-name", &s.name, "HUD_GLOW", path = true) {
+						s.chosen = true
+					}
+				}
+				if !slang {
+					if property_row("Made as") {
+						if choices("shader-mode", {"Combo", "Attribute"}, &s.mode) {
+							s.chosen = true
+						}
+						tip(s.mode == 0 ? "One variant for each level. Loops can unroll and features can switch off." : "One variant for all. Loops stay as they are and materials control features.")
+					}
+				}
+				_ = check("shader-bench", "Also save a speed test for the editor", &s.bench)
+				if name := strings.trim_space(field_text(&s.name)); name != "" {
+					n := sq.names_of(strings.to_upper(name, context.temp_allocator), context.temp_allocator)
+					if !slang {
+						muted("Combo", SIZE_SMALL)
+						path_line("shader-combo-name", n.combo, ui.theme.text)
+					}
+					muted("Attribute", SIZE_SMALL)
+					path_line("shader-attribute-name", n.attribute, ui.theme.text)
+					muted("Console: 0 to 3 is a level, -1 follows the setting", SIZE_SMALL)
+					path_line("shader-convar-name", n.convar, ui.theme.text)
+				}
+				if info.convars != "" {
+					muted(break_long_words(info.convars, .Regular, pxu(SIZE_SMALL), px(work_dock_width() - 2 * SPACE_3)), SIZE_SMALL)
+					tip(strings.join(info.tiers[:], ", ", context.temp_allocator))
+				}
 			}
 		}
-		if disclosure("shader-files", "Output", &s.output_closed) {
-			label("Tiered shader", t.text_muted, SIZE_SMALL)
-			if field("shader-output", &s.output, "name_quality.shader", path = true) {
-				s.chosen = true
+		if side_foot() {
+			shader_result_banner()
+			if property_row("Save as") {
+				if suggest_field("shader-output", &s.output, .Save_Path, "name_quality.shader") {
+					s.chosen = true
+				}
 			}
-			label("C# project", t.text_muted, SIZE_SMALL)
-			if row() {
-				_ = field("shader-project", &s.project, "Auto-detect", path = true)
-				if button("shader-project-choose", "Choose…") {
+			if property_row("C# into") {
+				_ = suggest_field("shader-project", &s.project, .Folder, "The shader's project", needs = false)
+				if button("shader-project-choose", "…") {
 					dialog_open_folder(.Shader_Project, strings.trim_space(field_text(&s.project)))
 				}
 			}
-			if row() {
-				_ = check("shader-bench", "Write editor benchmark", &s.bench)
-			}
-			if row() {
-				_ = check("shader-materials", "Repoint project materials", &s.materials)
-			}
-			if q != nil && len(q.materials) > 0 {
-				text := fmt.tprintf("%s use %s.", presenters.plural(len(q.materials), "material", "materials"), filepath.base(q.shader))
-				muted(break_long_words(text, .Regular, pxu(SIZE_SMALL), px(SHADER_INSPECTOR - 24)), SIZE_SMALL)
-			}
-		}
-		if disclosure("shader-symbols", "Shader symbols", &s.symbols_closed) {
-			if name := strings.trim_space(field_text(&s.name)); name != "" {
-				n := sq.names_of(strings.to_upper(name, context.temp_allocator), context.temp_allocator)
-				if !slang {
-					muted("Combo", SIZE_SMALL)
-					path_line("shader-combo-name", n.combo, t.text)
-				}
-				muted("Attribute", SIZE_SMALL)
-				path_line("shader-attribute-name", n.attribute, t.text)
-				muted("Convar · 0–3 forces a tier, -1 follows settings", SIZE_SMALL)
-				path_line("shader-convar-name", n.convar, t.text)
-			}
-			if info.convars != "" {
-				label(break_long_words(info.convars, .Regular, pxu(SIZE_SMALL), px(SHADER_INSPECTOR - 24)), t.text, SIZE_SMALL, .Regular)
-				muted(strings.join(info.tiers[:], ", ", context.temp_allocator), SIZE_SMALL)
+			foot_state(busy = s.writing != nil || s.reading != nil)
+			if main_button("shader-write", "Save shader", enabled = shader_blocked() == "" && s.writing == nil) {
+				shader_write()
 			}
 		}
 	}

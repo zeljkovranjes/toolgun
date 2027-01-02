@@ -90,7 +90,7 @@ publish_done_screen :: proc(job: ^Job) {
 				open_url(result.edit_url)
 			}
 		}
-		muted("The description, screenshots and tags are set there too.", SIZE_SMALL)
+		tip("The description, screenshots and tags are set there too.")
 		if button("publish-another", "Publish another") {
 			publish_another()
 		}

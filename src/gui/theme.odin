@@ -160,7 +160,7 @@ PANEL_MIN :: 280
 SIDEBAR_WIDTH :: 192
 WORKBAR_HEIGHT :: 40
 STATUS_HEIGHT :: 24
-STRIP_HEIGHT :: 32
+VIEW_STRIP_HEIGHT :: 32
 SECTION_HEIGHT :: 32
 // The well of a number beside its name, and of all numbers under it.
 NUMBER_WIDTH :: 96

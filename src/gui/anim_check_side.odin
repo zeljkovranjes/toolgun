@@ -97,7 +97,7 @@ anim_clips_panel :: proc(docked: bool) {
 		}
 		first, last := browser_visible(list, len(shown), px(ROW_HEIGHT))
 		browser_skip_rows(first, px(ROW_HEIGHT))
-		room := (docked ? f32(240) : f32(280)) - 2 * SPACE_2 - 96
+		room := (docked ? f32(LIST_WIDTH) : f32(PANEL_MIN)) - 2 * SPACE_3 - 96
 		for clip in shown[first:last] {
 			id := clay.ID("anim-clip", u32(clip))
 			if clicked(id) {
@@ -155,21 +155,34 @@ anim_clips_panel :: proc(docked: bool) {
 MANY :: 8
 
 @(private = "file")
-SIDE_WIDTH :: 280
+SIDE_WIDTH :: PANEL_MIN
 
 anim_side :: proc(docked: bool) {
 	s := &app.anim_check
-	if clay.UI(clay.ID("anim-side"))(mesh_dock()) {
-		if !docked && disclosure("anim-clips-section", "Clips", &s.closed.clips) {
-			anim_clips_panel(false)
+	if side_panel("anim-side") {
+		if side_scroll("anim-settings") {
+			if !docked && disclosure("anim-clips-section", "Clips", &s.closed.clips) {
+				anim_clips_panel(false)
+			}
+			anim_findings_panel()
+			if disclosure("anim-body", "What its limbs do", &s.closed.body) {
+				anim_body_panel()
+			}
+			if disclosure("anim-limits", "Limits", &s.closed.limits) {
+				anim_limits_panel()
+			}
 		}
-		anim_findings_panel()
-		anim_actions()
-		if disclosure("anim-body", "Body", &s.closed.body) {
-			anim_body_panel()
-		}
-		if disclosure("anim-limits", "Limits", &s.closed.limits) {
-			anim_limits_panel()
+		if side_foot() {
+			if s.acts.open == .None {
+				foot_state(busy = s.checking != nil || s.bodying != nil)
+			}
+			if s.changed {
+				if main_button("anim-again", "Check again") {
+					anim_check_again()
+				}
+			} else {
+				anim_actions()
+			}
 		}
 	}
 }
@@ -186,14 +199,6 @@ anim_findings_panel :: proc() {
 	if row() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 			label(elide(name, .Semibold, pxu(SIZE_BODY), px(SIDE_WIDTH - 2 * SPACE_2 - 40)), t.text, SIZE_BODY, .Semibold, .None)
-		}
-		if len(s.undo) > 0 {
-			if link("anim-undo", "Undo", size = SIZE_SMALL) {
-				anim_undo(&s.undo, &s.redo)
-			}
-			if hovered(clay.ID("anim-undo")) {
-				tooltip("Takes back what you said last · Ctrl+Z", .Regular)
-			}
 		}
 	}
 	checked, known := anim_row(s.clip)
@@ -292,7 +297,7 @@ anim_finding_row :: proc(f: domain.Anim_Finding, index: int, fps, inset: f32) {
 		}
 	}
 	if chosen && s.reveal_finding {
-		s.reveal_finding = !mesh_reveal(clay.ID("anim-side"), id)
+		s.reveal_finding = !mesh_reveal(clay.ID("anim-settings"), id)
 	}
 	d := list_row(id, chosen)
 	d.layout.padding = {pxu(SPACE_1 + inset), pxu(SPACE_1), pxu(2), pxu(2)}
@@ -369,7 +374,7 @@ anim_body_panel :: proc() {
 				continue
 			}
 			at := int(use)
-			if segmented("anim-use", {"Stands", "Holds", "Neither"}, &at, enabled = s.bodying == nil) {
+			if choices("anim-use", {"Stands", "Holds", "Neither"}, &at, enabled = s.bodying == nil) {
 				bones := make([]string, len(limb.chain.bones), context.temp_allocator)
 				for b, k in limb.chain.bones {
 					bones[k] = body.skeleton.bones[b].name
@@ -408,16 +413,16 @@ anim_number :: proc(id, name, unit: string, f: ^Field, usual: f32) -> (taken: bo
 	invalid := text != "" && (!ok || v <= 0)
 	if row() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			label(name, t.text_muted, SIZE_SMALL, wrap = .None)
+			label(name, t.text, SIZE_SMALL, wrap = .None)
 		}
 		enter := ui.focus == eid.id && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER))
-		if field(id, f, usual >= 10 ? fmt.tprintf("%.0f", usual) : fmt.tprintf("%.2g", usual), invalid = invalid, width = 72) {
+		if field(id, f, usual >= 10 ? fmt.tprintf("%.0f", usual) : fmt.tprintf("%.2g", usual), invalid = invalid, width = NUMBER_WIDTH) {
 			s.typed = eid.id
 		} else if s.typed == eid.id && (enter || ui.focus != eid.id) {
 			s.typed = 0
 			taken = !invalid
 		}
-		if clay.UI()({layout = {sizing = {fixed(44), fit()}}}) {
+		if clay.UI()({layout = {sizing = {fixed(32), fit()}}}) {
 			label(unit, t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 	}

@@ -243,7 +243,7 @@ adjustment_panel :: proc() {
 			adjust_pair(i, {})
 		}
 	}
-	muted("Drag a ring or enter degrees. Convert applies these rotations to every selected clip.", SIZE_SMALL)
+	tip("Drag a ring or enter degrees. Convert applies these rotations to every selected clip.")
 	divider()
 }
 

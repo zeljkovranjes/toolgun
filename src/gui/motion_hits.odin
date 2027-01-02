@@ -1105,7 +1105,8 @@ motion_hits_header :: proc() {
 	s := &app.motion
 	h := &s.hits
 	open := h.session != ""
-	if workbar(open ? hits_set_name() : "") {
+	if workbar() {
+		work_file("", open ? hits_set_name() : "")
 		motion_pages()
 		motion_actions()
 		if button("motion-hits-undo", "Undo", enabled = h.undo != "") {
@@ -1176,7 +1177,7 @@ motion_hits_body :: proc() {
 	}
 	if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 		hits_canvas()
-		if clay.UI(clay.ID("motion-side"))(mesh_dock()) {
+		if side_panel("motion-side") {
 			at, chosen := h.chosen.?
 			switch {
 			case s.several != "":

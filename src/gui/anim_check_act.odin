@@ -48,7 +48,10 @@ Anim_Acts :: struct {
 }
 
 @(private = "file")
-ACT_NAMES := [Anim_Act]string{.None = "", .Weight = "Fix weight…", .Film = "Film…", .Sounds = "Sounds…"}
+ACT_NAMES := [Anim_Act]string{.None = "", .Weight = "Fix weight", .Film = "Film", .Sounds = "Sounds"}
+
+@(private = "file")
+ACT_TITLES := [Anim_Act]string{.None = "", .Weight = "Fix the weight", .Film = "Make a film", .Sounds = "Steps and sounds"}
 
 @(private = "file")
 ACT_TIPS := [Anim_Act]string {
@@ -79,17 +82,26 @@ anim_actions :: proc() {
 		return
 	}
 	a := &s.acts
-	if row(SPACE_1) {
-		for name, act in ACT_NAMES {
-			if act == .None {
-				continue
+	if a.open == .None {
+		names := [?]string{ACT_NAMES[.Weight], ACT_NAMES[.Film], ACT_NAMES[.Sounds]}
+		if row(SPACE_2) {
+			for name, k in names {
+				if button("anim-act", name, index = u32(k + 1)) {
+					a.open = Anim_Act(k + 1)
+				}
+				if hovered(clay.ID("anim-act", u32(k + 1))) {
+					tooltip(ACT_TIPS[Anim_Act(k + 1)], .Regular)
+				}
 			}
-			if button("anim-act", name, a.open == act ? .Primary : .Normal, index = u32(act)) {
-				a.open = a.open == act ? .None : act
-			}
-			if hovered(clay.ID("anim-act", u32(act))) {
-				tooltip(ACT_TIPS[act], .Regular)
-			}
+		}
+		return
+	}
+	if row(SPACE_2) {
+		heading(ACT_TITLES[a.open])
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if close_button("anim-act-close") {
+			a.open = .None
+			return
 		}
 	}
 	switch a.open {
@@ -152,7 +164,7 @@ anim_weight_panel :: proc(a: ^Anim_Acts) {
 			carrier = strings.trim_space(field_text(&a.bone))
 			known := domain.find_bone(body.skeleton, carrier) >= 0
 			valid &&= known
-			_ = field("anim-carrier-bone", &a.bone, "bone that carries it", invalid = carrier != "" && !known)
+			_ = suggest_field("anim-carrier-bone", &a.bone, .Own, "The bone that carries it", anim_bone_names())
 		}
 	}
 	if button("anim-mend", a.mending != nil ? "Working…" : "Try it", enabled = idle && valid && anim_take_shown() != nil) {
@@ -191,12 +203,22 @@ anim_weight_panel :: proc(a: ^Anim_Acts) {
 		}
 	}
 	busy := a.keeping != nil && !job_done(a.keeping)
-	if button("anim-keep", busy ? "Writing…" : "Keep", enabled = !busy) {
+	if main_button("anim-keep", busy ? "Saving…" : "Keep", enabled = !busy) {
 		anim_keep_start()
 	}
 	if hovered(clay.ID("anim-keep")) {
 		tooltip(anim_session().source.kind == .VMDL ? "Adds it to the model beside the drawn one, with _balanced behind its name. The model is backed up." : "Writes it to a new file beside the model.", .Regular)
 	}
+}
+
+@(private = "file")
+anim_bone_names :: proc() -> []string {
+	bones := anim_session().body.skeleton.bones
+	names := make([]string, len(bones), context.temp_allocator)
+	for b, i in bones {
+		names[i] = b.name
+	}
+	return names
 }
 
 @(private = "file")
@@ -240,7 +262,7 @@ anim_mended_drop :: proc() {
 anim_film_panel :: proc(a: ^Anim_Acts) {
 	t := ui.theme
 	idle := a.filming == nil
-	_ = segmented("anim-act-clips", {"This clip", "All clips"}, &a.all, enabled = idle)
+	_ = choices("anim-act-clips", {"This clip", "All clips"}, &a.all, enabled = idle)
 	if row(SPACE_2) {
 		for name, view in VIEW_NAMES {
 			on := view in a.views
@@ -274,7 +296,7 @@ anim_film_panel :: proc(a: ^Anim_Acts) {
 		}
 		return
 	}
-	if button("anim-film-make", "Choose folder…", enabled = a.views != {} && a.outputs != {}) {
+	if main_button("anim-film-make", "Film into a folder…", enabled = a.views != {} && a.outputs != {}) {
 		dialog_open_folder(.Anim_Check_Film)
 	}
 	if a.filmed == nil {
@@ -299,7 +321,7 @@ anim_sounds_panel :: proc(a: ^Anim_Acts) {
 	s := &app.anim_check
 	t := ui.theme
 	idle := a.writing == nil
-	_ = segmented("anim-act-clips", {"This clip", "All clips"}, &a.all, enabled = idle)
+	_ = choices("anim-act-clips", {"This clip", "All clips"}, &a.all, enabled = idle)
 	if a.all == 0 && s.shown != nil && s.shown.anim.clip == s.clip {
 		count: [domain.Anim_Event_Kind]int
 		for e in s.shown.anim.events {
@@ -321,13 +343,13 @@ anim_sounds_panel :: proc(a: ^Anim_Acts) {
 				label(EVENT_NAMES[kind], t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 			id := fmt.tprintf("anim-sound-%d", int(kind))
-			_ = field(id, &f, kind == .Step ? "footstep of the ground" : "no sound", invalid = !good)
+			_ = suggest_field(id, &f, .Sound, kind == .Step ? "footstep of the ground" : "no sound", invalid = !good)
 			if hovered(clay.ID(id)) {
 				tooltip(kind == .Step ? "A .sound to play too. The footstep itself is always written." : "A .sound, as sounds/thud.sound. Without one it is not written.", .Regular)
 			}
 		}
 	}
-	if button("anim-sounds-write", idle ? "Write into the model" : "Writing…", enabled = idle && valid) {
+	if main_button("anim-sounds-write", idle ? "Save in the model" : "Saving…", enabled = idle && valid) {
 		anim_sounds_start(a)
 	}
 	if a.written == nil {
