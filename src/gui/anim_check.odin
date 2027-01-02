@@ -817,6 +817,8 @@ anim_take_in :: proc(job: ^Job) {
 	s.clip, s.finding, s.pose_of, s.marked = -1, -1, nil, {}
 	s.made_of = {}
 	clear(&s.order)
+	// They name clips of the model before.
+	clear(&s.finds)
 	if !again {
 		s.chosen, s.playing, s.limb = false, false, -1
 		clear(&s.undo)
