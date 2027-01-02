@@ -388,6 +388,8 @@ check :: proc(w: ^Watch, window: clay.BoundingBox, controls: map[u32]bool, scale
 			along := max(a.seen.y, b.seen.y) - min(bottom(a.seen), bottom(b.seen))
 			// A list ends where its panel does, and its rows lie on each other.
 			whole := a.clip_y || b.clip_y || a.drawn || b.drawn || abs(along) < .6 && abs(a.box.x - b.box.x) < .6 && abs(a.box.width - b.box.width) < .6
+			// Half scrolled out of sight it comes as near as it likes to what is above.
+			whole ||= clipping(w, i) != clipping(w, j) && (at_clip(w, i, four) || at_clip(w, j, four))
 			if !whole && (beside > min(a.seen.height, b.seen.height) * .5 && across < four || under > 1 && along < four) {
 				say(&faults, .Near, "%s is %.1f px from %s", name_of(w, j), max(across, along, 0), name_of(w, i))
 			}
@@ -483,6 +485,17 @@ bar_of :: proc(w: ^Watch, i: int, scale: f32) -> int {
 		}
 	}
 	return -1
+}
+
+// Whether a node is at the upper or lower end of a place that scrolls.
+@(private)
+at_clip :: proc(w: ^Watch, i: int, by: f32) -> bool {
+	at := clipping(w, i)
+	if at < 0 || !w.nodes[at].clip_y {
+		return false
+	}
+	n, p := w.nodes[i].seen, w.nodes[at].seen
+	return n.y - p.y < by || bottom(p) - bottom(n) < by
 }
 
 // The panel a node is in: what fills the room behind it, or clips it.

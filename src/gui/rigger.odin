@@ -1781,7 +1781,8 @@ rigger_inspector :: proc(step: Rigger_Step) {
 			check_page()
 		}
 	}
-	if s.dock.last_focus != ui.focus {
+	// The search field of an open menu lies over the panel, not in it.
+	if s.dock.last_focus != ui.focus && !ui.menu_open {
 		s.dock.last_focus = ui.focus
 		for item in ui.order[start:] {
 			if item == ui.focus {

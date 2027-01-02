@@ -595,6 +595,13 @@ TextStatic :: proc($text: string, config: TextElementConfig) {
 }
 
 TextDynamic :: proc(text: string, config: TextElementConfig) {
+	text := text
+	if watcher != nil {
+		// Words of its own, so that what is drawn says which text it is from.
+		own := make([]u8, len(text), context.temp_allocator)
+		copy(own, text)
+		text = string(own)
+	}
 	_OpenTextElement(MakeString(text), config)
 	if watcher != nil {
 		watcher.text(text, config.textColor)
