@@ -55,6 +55,9 @@ Retarget_Source :: struct {
 	companion:    string,
 	// What could not be read (a prefab, a mesh file, a texture), for review.
 	notes:        []string,
+	// What is said where the body decides which way the file faces, not what the
+	// file states; "" where they agree.
+	turned:       string,
 	// The skeleton posed in its first clip's first frame when its rest does not
 	// stand (bones nil otherwise): what its body profile is read from.
 	standing:     domain.Skeleton,
@@ -153,6 +156,7 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 		scene, error = fbx.read(data, allocator, static_meshes)
 	case ".glb", ".gltf", ".vrm":
 		source.kind = .GLTF
+		source.turned = settle_front(&scene.skeleton, filepath.base(path))
 		folder := Folder_Loader{s, filepath.dir(path)}
 		scene, error = gltf.read(data, {load_relative, &folder}, allocator, static_meshes)
 	case ".bvh":
@@ -245,6 +249,21 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 
 // Files that stay open while clips are read from them, so that one that holds
 // many is read and parsed once. clip_files_close ends it; it may not be copied
+// An FBX states which way its front is, and exporters get that wrong where they
+// turn a model on its way out: a body with a clear front decides (body_front).
+// note says that it did.
+@(private = "file")
+settle_front :: proc(skeleton: ^domain.Skeleton, file: string) -> (note: string) {
+	front, clear := domain.body_front(skeleton^)
+	usual := domain.usual_front(skeleton.up_axis)
+	stated := skeleton.front == 0 ? usual : skeleton.front
+	if !clear || front == stated {
+		return
+	}
+	skeleton.front = front == usual ? 0 : front
+	return fmt.aprintf("%s says its front is %s, but the body in it faces %s: that is taken for its front", file, domain.axis_name(stated, context.temp_allocator), domain.axis_name(front, context.temp_allocator))
+}
+
 // before that.
 Clip_Files :: struct {
 	open:  [CLIP_FILES_OPEN]Clip_File,
@@ -1201,6 +1220,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 				append(notes, fmt.aprintf("%s: %s", render.filename, scene_error))
 				continue
 			}
+				settle_front(&scene.skeleton, filepath.base(file))
 			scenes[file] = scene
 			append(&texture_folders, filepath.dir(file))
 		}

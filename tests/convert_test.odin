@@ -316,3 +316,86 @@ an_animation_converts_without_its_mesh :: proc(t: ^testing.T) {
 	_, error := usecases.convert_write(s, &session, {to = to, animation_only = true})
 	testing.expect(t, strings.contains(error, "has no skeleton") && !os.exists(to), error)
 }
+
+// Has an FBX say that its front is -Z, as one exported to face away does.
+@(private = "file")
+state_back :: proc(t: ^testing.T, path: string) {
+	data := transmute([]byte)read_text(path)
+	for name in ([2]string{"FrontAxisSign", "CoordAxisSign"}) {
+		at := strings.index(string(data), name) + len(name)
+		// Behind the name are its type, its label and its flags, each with its length.
+		for _ in 0 ..< 3 {
+			at += 5 + int(data[at + 1])
+		}
+		testing.expect_value(t, data[at], 'I')
+		for &b in data[at + 1:][:4] {
+			b = 0xff
+		}
+	}
+	put_file(t, path, string(data))
+}
+
+// What a body faces is told by its toes, its sides and its head where they agree,
+// whatever the file states, and a note says so; a body that does not tell faces
+// as its file states.
+@(test)
+an_fbx_faces_as_its_body_does :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	Joint :: struct {
+		name:   string,
+		parent: int,
+		at:     [3]f32,
+	}
+	joints := []Joint {
+		{"pelvis", -1, {0, 95, 0}},
+		{"spine_01", 0, {0, 110, 0}},
+		{"head", 1, {0, 155, 2}},
+		{"upperarm_l", 1, {18, 140, 0}},
+		{"lowerarm_l", 3, {45, 140, 0}},
+		{"upperarm_r", 1, {-18, 140, 0}},
+		{"lowerarm_r", 5, {-45, 140, 0}},
+		{"thigh_l", 0, {10, 90, 0}},
+		{"calf_l", 7, {10, 48, 1}},
+		{"foot_l", 8, {10, 8, -2}},
+		{"toe_l", 9, {10, 2, 12}},
+		{"thigh_r", 0, {-10, 90, 0}},
+		{"calf_r", 11, {-10, 48, 1}},
+		{"foot_r", 12, {-10, 8, -2}},
+		{"toe_r", 13, {-10, 2, 12}},
+	}
+	for named in ([2]bool{true, false}) {
+		bones := make([]model.Bone, len(joints))
+		for j, i in joints {
+			bones[i] = {name = named ? j.name : fmt.aprintf("b%c", 'a' + i), parent = j.parent, rest = {j.at - (j.parent < 0 ? 0 : joints[j.parent].at), 1, 1}}
+		}
+		skeleton := model.Skeleton{bones = bones, up_axis = .Y, unit_meters = .01, unit_stated = true}
+		front, clear := domain.body_front(skeleton)
+		testing.expectf(t, clear == named && (!clear || front == [3]f32{0, 0, 1}), "named %v: %v %v", named, front, clear)
+
+		path := join(folder, named ? "named.fbx" : "plain.fbx")
+		made := usecases.Conversion{source = {skeleton = skeleton, model_scale = 1}}
+		_, error := usecases.convert_write(s, &made, {to = path})
+		testing.expect_value(t, error, "")
+		state_back(t, path)
+		session, open_error := usecases.convert_open(s, path)
+		testing.expect_value(t, open_error, "")
+		out := join(folder, named ? "named.glb" : "plain.glb")
+		written, write_error := usecases.convert_write(s, &session, {to = out})
+		testing.expect_value(t, write_error, "")
+		notes := strings.join(written.notes, "\n")
+		testing.expect(t, strings.contains(notes, "faces +Z") == named, notes)
+
+		back, _ := usecases.retarget_open(s, out, images = false)
+		rest := make([]model.Transform, len(back.skeleton.bones))
+		model.rest_world(back.skeleton, rest)
+		foot, toe := model.find_bone(back.skeleton, bones[9].name), model.find_bone(back.skeleton, bones[10].name)
+		left := rest[foot].translation.x
+		testing.expectf(t, (rest[toe].translation.z > rest[foot].translation.z) == named && (left > 0) == named, "named %v: the foot is at %v, its toe at %v", named, rest[foot].translation, rest[toe].translation)
+	}
+}

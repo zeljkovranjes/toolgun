@@ -48,19 +48,16 @@ Converted :: struct {
 	renamed:   int,
 }
 
+// The front of a file with this axis up that does not state another.
+usual_front :: proc(up: model.Up_Axis) -> [3]f32 {
+	return up == .Z ? {0, -1, 0} : {0, 0, 1}
+}
+
 // The turn that stands a file with Y up and its front on +Z.
 y_up_turn :: proc(skeleton: model.Skeleton) -> quaternion128 {
-	up, front: [3]f32
-	switch skeleton.up_axis {
-	case .X:
-		up, front = {1, 0, 0}, {0, 0, 1}
-	case .Y:
-		up, front = {0, 1, 0}, {0, 0, 1}
-	case .Z:
-		up, front = {0, 0, 1}, {0, -1, 0}
-	}
-	if skeleton.front != 0 {
-		front = skeleton.front
+	up, front := up_vector(skeleton.up_axis), skeleton.front
+	if front == 0 {
+		front = usual_front(skeleton.up_axis)
 	}
 	side := linalg.cross(up, front)
 	return linalg.quaternion_from_matrix3_f32(matrix[3, 3]f32{

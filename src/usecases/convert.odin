@@ -279,6 +279,10 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 		}
 	}
 
+	if source.turned != "" {
+		append(&notes, strings.clone(source.turned))
+	}
+
 	meshes := source.meshes
 	if request.animation_only {
 		meshes = nil
