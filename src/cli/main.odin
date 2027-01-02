@@ -173,10 +173,14 @@ Usage:
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun lod MODEL [--to NEW.vmdl] [--levels 0.5,0.25,0.12] [--thresholds T,...]
                           [--max-error PERCENT] [--pixel-error PX] [--no-lods]
-                          [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
+                          [--collision hulls|follow|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
+                          [--within CM] [--keep WORD,...]
                           [--replace-ragdoll] [--no-backup] [--dry-run] [--json]
                           [--timing] [--engine DIR]
+  toolgun collide check MODEL.vmdl|FOLDER|PROJECT [--within CM] [--json] [--engine DIR]
+  toolgun collide fit MODEL [--to NEW.vmdl] [--within CM] [--max-hulls N] [--keep WORD,...]
+                          [--surface NAME] [--no-backup] [--dry-run] [--json] [--engine DIR]
   toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR] (disabled)
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
                           [--animation-only] [--overwrite] [--dry-run] [--json]
@@ -501,6 +505,23 @@ all). The levels are written as DMX files beside the model and listed in its
 LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
 nothing else in it changed, or with --to into a new VMDL that pulls the model
 in. A mesh file needs --to.
+
+collide check says how far the collision of a model, or of every model in a folder
+or project, is off what it draws: how far a shape reaches into open air (air somebody
+can get to, not inside the mesh or closed off by it), how much of the surface lies
+farther than the limit outside every shape, and where the worst place is. The worst
+come first. --within sets the limit in centimetres; without it each model gets its
+own by its size (2 for an ordinary prop). It exits with 1 when a model is over the
+limit: a shape reaches farther, or over 1% of the surface is bare. Ragdolls are
+listed, not measured. collide fit makes convex hulls that stay within the limit: the
+mesh is taken apart into its loose parts, hollow parts are cut until none is, and
+hulls are joined again where that takes in no open air. Each has at most 18 corners,
+as s&box moves the corners of hulls with many, and thin things get some thickness.
+--max-hulls (128) caps them; with too few the limit cannot be held, which is said.
+New hulls take the surface, tags and bone of the shapes they replace; those with a
+word of --keep in their name stay as they are. The model is backed up first; one with
+a ragdoll, joints or a skin is left alone. The same fit is lod --collision follow,
+with --within, --hulls and --keep.
 
 weapon --attach fits attachments to a gun: red-dot, scope, silencer, muzzle-brake, foregrip,
 laser, flashlight, extended-mag, or model files, each with an optional place after a colon
@@ -841,6 +862,17 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return sway_command(s, args[1:])
 	case "lod":
 		return lod_command(s, args[1:])
+	case "collide":
+		if len(args) < 2 {
+			return usage_error("collide needs a command: check or fit")
+		}
+		switch args[1] {
+		case "check":
+			return collide_check_command(s, args[2:])
+		case "fit":
+			return collide_fit_command(s, args[2:])
+		}
+		return usage_error(fmt.tprintf("unknown collide command '%s'", args[1]))
 	case "motionbricks":
 		return presenters.MOTIONBRICKS ? motionbricks_command(s, args[1:]) : usage_error(presenters.MOTIONBRICKS_DISABLED)
 	case "convert":

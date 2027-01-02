@@ -36,7 +36,7 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 - **Motion editor (disabled):** make characters sit, reach, do recorded moves and take hits with MotionBricks.
 - **Movie Maker:** send any animation to a character, make it hold items and look at things, and clean up its motion.
 - **Weapons:** turn a model into a working s&box weapon with attachments.
-- **Models:** make LODs, collision and materials, and break props and characters apart.
+- **Models:** make LODs, materials and collision that follows the mesh, and break props and characters apart.
 - **Import and publish:** convert files, bring in Unity, Unreal and Godot assets, and publish to sbox.game.
 - **Projects:** create, check and switch s&box projects, with their models listed in every tool.
 
@@ -58,9 +58,11 @@ When a new version is out, the bottom of the launcher shows **Update to v…**. 
 build/toolgun-gui
 build/toolgun project new "My Cool Game" --template game.playercontroller
 build/toolgun project check ./my_cool_game
+build/toolgun collide check ./my_cool_game
+build/toolgun collide fit ./my_cool_game/Assets/models/chair.vmdl
 ```
 
-`project check` exits with code 1 if it finds a project error. Run `toolgun --help` for all commands.
+`project check` exits with code 1 if it finds a project error. `collide check` lists how far each model's collision is off what it draws and exits with code 1 if one is over the limit. `collide fit` makes hulls that stay within it. Run `toolgun --help` for all commands.
 
 </details>
 
