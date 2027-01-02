@@ -835,6 +835,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return shader_command(s, args[1:])
 	case "material":
 		return material_command(s, args[1:])
+	case "anim":
+		return anim_command(s, args[1:])
 	case "ragdoll":
 		return ragdoll_command(s, args[1:])
 	case "sway":

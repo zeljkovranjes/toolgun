@@ -307,7 +307,7 @@ three_rounds :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profile) -> (
 }
 
 // The union of two sets of intervals on frames frames, and whether b adds a frame to a.
-@(private = "file")
+@(private)
 merge_intervals :: proc(a, b: []Contact_Interval, frames: int) -> (merged: []Contact_Interval, grew: bool) {
 	mask := make([]bool, frames, context.temp_allocator)
 	for run in a {

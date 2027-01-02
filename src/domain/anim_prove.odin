@@ -1,0 +1,163 @@
+package domain
+
+import "core:math"
+import "core:math/linalg"
+import "core:slice"
+
+// Spoils a clip on purpose, one fault at a time, and looks whether the check
+// finds it: a check that finds nothing is none.
+
+Anim_Proof :: struct {
+	kind:  Anim_Kind,
+	clip:  string,
+	// Whether the clip had something to spoil (a foot that stands, a loop).
+	tried: bool,
+	found: bool,
+}
+
+anim_prove :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.allocator) -> []Anim_Proof {
+	proofs := make([dynamic]Anim_Proof, allocator)
+	for kind in ([?]Anim_Kind{.Shake, .Jolt, .Slide, .Float, .Floor, .Through, .Seam}) {
+		proof := Anim_Proof{kind = kind}
+		// The first clip the fault can be made in; one that has it already
+		// proves nothing.
+		for take in takes {
+			if take.clip.frames < 12 {
+				continue
+			}
+			before := anim_check(body, take, context.temp_allocator)
+			if anim_has(before, kind) {
+				continue
+			}
+			spoiled, ok := anim_spoil(body, take, kind)
+			if !ok {
+				continue
+			}
+			proof.tried, proof.clip = true, take.clip.name
+			again := anim_take(body, spoiled, take.loops, context.temp_allocator)
+			again.loops = take.loops
+			proof.found = anim_has(anim_check(body, again, context.temp_allocator), kind)
+			if proof.found {
+				break
+			}
+		}
+		append(&proofs, proof)
+	}
+	return proofs[:]
+}
+
+@(private = "file")
+anim_has :: proc(found: []Anim_Finding, kind: Anim_Kind) -> bool {
+	for f in found {
+		if f.kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+anim_spoil :: proc(body: Anim_Body, take: Anim_Take, kind: Anim_Kind) -> (clip: Clip, ok: bool) {
+	clip = clone_clip(take.clip, context.temp_allocator)
+	n, frames := clip.bone_count, clip.frames
+	up := body.profile.up
+	turn :: proc(clip: ^Clip, bone, frame: int, degrees: f32) {
+		q := &clip.rotations[frame * clip.bone_count + bone]
+		q^ = linalg.normalize(q^ * linalg.quaternion_angle_axis_f32(degrees * math.RAD_PER_DEG, [3]f32{1, 0, 0}))
+	}
+	// Everything moved in model space, whatever the roots are turned to.
+	shift :: proc(body: Anim_Body, clip: ^Clip, frame: int, by: [3]f32) {
+		for bone, b in body.skeleton.bones[:min(len(body.skeleton.bones), clip.bone_count)] {
+			if bone.parent < 0 {
+				clip.translations[frame * clip.bone_count + b] += by
+			}
+		}
+	}
+	// The bone that moves the most skin but is not the body itself.
+	limb := -1
+	for foot in ([2][]Anim_Foot{body.feet, body.hands}) {
+		if limb < 0 && len(foot) > 0 {
+			limb = foot[0].chain[0]
+		}
+	}
+	if limb < 0 {
+		limb = body.hips
+	}
+	// What a turn has to be to move the skin by a length.
+	degrees :: proc(body: Anim_Body, bone: int, length: f32) -> f32 {
+		return length * body.size / max(body.reach[bone], 1e-6) * math.DEG_PER_RAD
+	}
+	limits := anim_limits(body.contract.limits)
+	switch kind {
+	case .Shake:
+		angle := degrees(body, limb, limits.shake * .6)
+		for f in frames / 3 ..< min(frames / 3 + 10, frames) {
+			turn(&clip, limb, f, f % 2 == 0 ? angle : -angle)
+		}
+		return clip, true
+	case .Jolt:
+		// Away from a footfall, which may jolt a limb.
+		free := -1
+		for f in 8 ..< frames - 8 {
+			near := false
+			for runs in take.stands {
+				for run in runs {
+					near ||= abs(run.first - f) < 8 || abs(run.last - f) < 8
+				}
+			}
+			if !near {
+				free = f
+				break
+			}
+		}
+		if free < 0 {
+			return
+		}
+		turn(&clip, limb, free, degrees(body, limb, max(limits.jolt * 4, .1)))
+		return clip, true
+	case .Slide, .Float:
+		for run in slice.concatenate(take.stands, context.temp_allocator) {
+			if run.last - run.first < 10 {
+				continue
+			}
+			// Slid a little on every frame, or the one foot's leg lifted.
+			for f in 0 ..< frames {
+				along := kind == .Slide ? body.profile.forward * (limits.slide * 2.5 * body.size * f32(clamp(f - run.first, 0, run.last - run.first)) / f32(run.last - run.first)) : up * (limits.float * 1.6 * body.size)
+				shift(body, &clip, f, along)
+			}
+			return clip, true
+		}
+	case .Floor:
+		for f in 0 ..< frames {
+			shift(body, &clip, f, -up * (limits.floor * 3 * body.size))
+		}
+		return clip, len(body.outline) > 0
+	case .Through:
+		if len(body.volumes.parts) < 3 || limb == body.hips {
+			return
+		}
+		// A limb folded through the middle of the body.
+		hips := take.world[(frames / 2) * n + body.hips].translation
+		local := make([]Transform, n, context.temp_allocator)
+		world := make([]Transform, n, context.temp_allocator)
+		ends := len(body.hands) > 0 ? body.hands : body.feet
+		for f in frames / 2 ..< min(frames / 2 + 6, frames) {
+			anim_frame(clip, f, local)
+			anim_world(body.skeleton, local, world)
+			hips = world[body.hips].translation
+			anim_hold(body.skeleton, local, world, {{chain = ends[0].chain, at = hips, rotation = world[ends[0].bone].rotation, pole = body.profile.forward}})
+			anim_set_frame(&clip, f, local)
+		}
+		return clip, true
+	case .Seam:
+		if !take.loops {
+			return
+		}
+		for f in 0 ..< frames {
+			turn(&clip, limb, f, degrees(body, limb, limits.seam * 8) * f32(f) / f32(frames - 1))
+		}
+		return clip, true
+	case .Twist, .Join, .Balance, .Fall:
+	}
+	return
+}
