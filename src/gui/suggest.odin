@@ -40,6 +40,8 @@ Suggesting :: struct {
 	open:      bool,
 	// The last change was a name taken, not typed.
 	taken:     bool,
+	// The line under it is there since the field was left.
+	told:      bool,
 }
 
 @(private = "file")
@@ -184,6 +186,7 @@ suggest_field :: proc(id: string, f: ^Field, kind: Suggest_Kind, placeholder := 
 			}
 			return
 		}
+		s.told = false
 		if !mine || changed || kind == .Own && s.own_of != suggest_names_key(names) {
 			suggest_begin(eid.id, f, kind, names, opens = mine || before != len(f.text) || ui.pressed)
 		}
@@ -369,6 +372,12 @@ suggest_line :: proc(id: string, f: ^Field, kind: Suggest_Kind, text: string) ->
 		ui.again = true
 		return
 	}
+	if !s.told && ui.down {
+		// The press that left the field is on something below it, which stays
+		// under the pointer until the button is up.
+		return
+	}
+	s.told = true
 	// A new folder is made; only a slip in the name of one is told.
 	near := s.search.closest
 	if near < 0 && s.search.count > 0 && kind != .Save_Path && kind != .Folder {

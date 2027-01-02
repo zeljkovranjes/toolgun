@@ -1538,7 +1538,8 @@ rigger_frame :: proc() {
 			}
 		}
 	}
-	if ui.focus != clay.ID("rigger-centerline").id && (s.typing_centerline || d.invalid_line) {
+	// The line under it goes once the button is up: what is below was pressed there.
+	if ui.focus != clay.ID("rigger-centerline").id && !ui.down && (s.typing_centerline || d.invalid_line) {
 		field_set(&s.centerline_field, centerline_text(s.wizard.anatomy.symmetry_plane_x))
 		s.typing_centerline, d.invalid_line = false, false
 	}
