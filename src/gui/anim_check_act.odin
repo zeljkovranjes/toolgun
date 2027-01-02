@@ -176,7 +176,7 @@ anim_weight_panel :: proc(a: ^Anim_Acts) {
 	if segmented("anim-see", {"Drawn", "Mended"}, &a.see) {
 		ui.again = true
 	}
-	muted(fmt.tprintf("Out of balance: %s, now %d", presenters.plural(m.before.frames_short, "frame", "frames"), m.after.frames_short), SIZE_SMALL)
+	muted(fmt.tprintf("Weight that nothing bears: %.0f %%, now %.0f %%", m.before.lack_p95 * 100, m.after.lack_p95 * 100), SIZE_SMALL)
 	muted(fmt.tprintf("The body moves %.0f mm at most", domain.anim_mm(body, m.moved)), SIZE_SMALL)
 	if a.keeping != nil && job_done(a.keeping) {
 		if a.keeping.ok {

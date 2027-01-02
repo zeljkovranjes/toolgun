@@ -127,9 +127,38 @@ anim_view_clip :: proc() {
 	if take.clip.bone_count != len(view.world) || take.clip.frames == 0 {
 		return
 	}
-	frame_clip(view, view.source.skeleton.bones, take.clip, body.hips, body.seen)
+	if len(body.outline) > 0 {
+		anim_frame(view, body, take)
+	} else {
+		frame_clip(view, view.source.skeleton.bones, take.clip, body.hips)
+	}
 	// The floor is the one the feet were judged against.
 	view.ground = take.ground - linalg.dot(view.center, view.up)
+}
+
+// Sizes the view to the skin over the whole clip, as seen by a camera that goes
+// along: bones without skin may stay behind and would make the model small.
+@(private = "file")
+anim_frame :: proc(view: ^Rig_View, body: domain.Anim_Body, take: ^domain.Anim_Take) {
+	lo := [3]f32{max(f32), max(f32), max(f32)}
+	hi := -lo
+	n, k := len(body.skeleton.bones), len(body.outline)
+	for f in 0 ..< take.clip.frames {
+		went := take.world[f * n + body.hips].translation - view.frame_joints[body.hips]
+		went -= view.up * linalg.dot(went, view.up)
+		for p in take.skin[f * k:][:k] {
+			q := p - went
+			v := [3]f32{linalg.dot(q, view.left), linalg.dot(q, view.up), linalg.dot(q, view.forward)}
+			lo, hi = linalg.min(lo, v), linalg.max(hi, v)
+		}
+	}
+	lo.y = min(lo.y, take.ground)
+	pad := (hi.y - lo.y) * .04
+	lo, hi = lo - pad, hi + pad
+	mid := (lo + hi) / 2
+	view.center = view.left * mid.x + view.up * mid.y + view.forward * mid.z
+	view.height = max(hi.y - lo.y, 1e-3)
+	view.half = {max((hi.x - lo.x) / 2, 1e-3), max((hi.z - lo.z) / 2, 1e-3)}
 }
 
 anim_play :: proc(delta: f32) {
@@ -443,7 +472,7 @@ anim_draw_weight :: proc(b: ^Anim_Balance, ground: f32, frame: int, rows: [3][3]
 anim_draw_other :: proc(seen: ^Job, frame: int, rows: [3][3]f32, origin: [2]f32, scale: f32) {
 	s := &app.anim_check
 	other := seen == s.shown ? s.acts.mended : s.shown
-	if s.acts.open != .Weight || other == nil || !other.ok || other == seen || frame >= other.anim.take.clip.frames {
+	if s.acts.open != .Weight || s.acts.mended == nil || !s.acts.mended.anim.mended.changed || other == nil || frame >= other.anim.take.clip.frames {
 		return
 	}
 	view := &s.view
