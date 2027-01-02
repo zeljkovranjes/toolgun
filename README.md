@@ -85,7 +85,7 @@ build/toolgun collide fit ./my_cool_game/Assets/models/chair.vmdl
 1. Open **Retargeter → Mocap** and choose an MP4 or MOV showing one person.
 2. Click **Download / verify models** for body and finger tracking (8.25 GB). Older installs only need WiLoR (2.6 GB).
 3. Press **I** to mark the start and **O** to mark the end.
-4. Choose an output folder and click **Export FBX**. Keep the `.hmotion` file to edit the clip later.
+4. Choose an output folder and click **Save FBX**. Keep the `.hmotion` file to edit the clip later.
 
 To preview it on a character, click **Send to VMDL**, choose a model in your project's `Assets` folder, then click **Play on model**.
 

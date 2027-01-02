@@ -464,6 +464,12 @@ Skeleton_Track :: struct {
 TRACK_MIN_BONES :: 12
 TRACK_MIN_SHARE :: 0.2
 
+// Under one root nearly every bone is in one of them: two arms with their
+// fingers are big, too, but a body's legs, back and head are beside them. At
+// most this share is outside, or this many bones.
+TRACK_MAX_OUTSIDE :: 0.1
+TRACK_MAX_ABOVE :: 4
+
 // The characters of a skeleton: its roots, or the first bone down from a
 // single root where two or more big subtrees part, each a track. A skeleton
 // of one character is one track of every bone.
@@ -501,7 +507,12 @@ skeleton_tracks :: proc(skeleton: Skeleton, allocator := context.allocator) -> [
 		}
 		tops = next
 	}
-	if len(tops) < 2 {
+	outside := n
+	for top in tops {
+		outside -= size[top]
+	}
+	shared := len(tops) >= 2 && skeleton.bones[tops[0]].parent >= 0 && f32(outside) > max(TRACK_MAX_OUTSIDE * f32(n), TRACK_MAX_ABOVE)
+	if len(tops) < 2 || shared {
 		all := make([]int, n, allocator)
 		for &b, i in all {
 			b = i
