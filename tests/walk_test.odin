@@ -89,6 +89,25 @@ walk_keeps_enough_feet_down :: proc(t: ^testing.T) {
 }
 
 // How long after leg a leg b comes down, as a share of a cycle.
+// A person goes over a nearly straight leg, and does not walk crouched.
+@(test)
+walk_goes_over_a_straight_leg :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	body := made_anim_body(1, 1)
+	for times in ([?]f32{.6, 1}) {
+		made := made_walk(t, body, times)
+		p, frames := made.clip.pace, made.clip.clip.frames - 1
+		for leg, l in made.walk.legs {
+			phase := p.offsets[l] + p.duty * .5 - made.clip.from
+			at := int(math.round((phase - math.floor(phase)) * f32(frames)))
+			world := made_world(body, made.clip.clip, at)
+			hip, foot := world[leg.chain[0]].translation, world[leg.chain[len(leg.chain) - 1]].translation
+			stretched := linalg.distance(hip, foot) / leg.length
+			testing.expectf(t, stretched > .955, "at %v of its speed leg %d is stretched %v in the middle of its stand", times, l, stretched)
+		}
+	}
+}
+
 @(private = "file")
 after :: proc(p: domain.Walk_Pace, a, b: int) -> f32 {
 	d := p.offsets[b] - p.offsets[a]
