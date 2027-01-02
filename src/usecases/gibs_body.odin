@@ -280,7 +280,11 @@ gibs_body_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Setti
 		jsondoc.set(&o, "Name", title)
 		jsondoc.set(&o, "Bone", section.bone != "" ? section.bone : bones[most(weight)])
 		jsondoc.set(&o, "On", jsondoc.Number(fmt.tprintf("%d", section.from)))
-		off := section.from >= 0 && section.name != "head" && section.name != "chest" && with[k] < LIMB_MOST * total
+		head := section.name == "head"
+		for limb in session.named {
+			head ||= limb.kind == .Head && section.bone == bones[limb.chain[0]]
+		}
+		off := section.from >= 0 && !head && section.name != "chest" && with[k] < LIMB_MOST * total
 		jsondoc.set(&o, "ComesOff", string(off ? "Shot" : "Death"))
 		jsondoc.set(&o, "Pieces", pieces)
 		append(&parts, o)
@@ -397,12 +401,13 @@ gibs_body_prefab :: proc(model_path, set_path, name: string) -> string {
 	return importer.write_prefab(&tree, root, model_path)
 }
 
-// The project's folder the component goes into, "" when the model is in none.
+// Where a file of Toolgun's own code goes in the model's project, "" when the
+// model is in none.
 @(private)
-gibs_component_path :: proc(s: Services, layout: Output_Layout) -> string {
+project_code_path :: proc(s: Services, layout: Output_Layout, file: string) -> string {
 	if !strings.equal_fold(filepath.base(layout.root), "Assets") {
 		return ""
 	}
 	project := hold_project(s, filepath.dir(layout.root), context.temp_allocator)
-	return project != "" ? join({project, GIBS_COMPONENT_FILE}) : ""
+	return project != "" ? join({project, file}) : ""
 }

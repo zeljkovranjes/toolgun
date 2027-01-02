@@ -175,6 +175,8 @@ Usage:
                           [--add-hitbox BONE[:KEY=VALUE,...]] [--remove-hitbox NAME]
                           [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
+  toolgun body MODEL [--to NEW.vmdl] [--gibs on|off] [--sway on|off] [--mass KG]
+                          [--limbs-only] [--no-backup] [--dry-run] [--json] [--engine DIR]
   toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]] [--clear]
                           [--soft X,Y,Z,NX,NY,NZ,RADIUS[,alone][,name=soft_1]] [--remove-soft BONE]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
@@ -474,7 +476,8 @@ clips as found. Correct it there: "feet" and "hands" (bones), "weight_kg",
 "inside" (pairs of parts that may touch), "limits" (shake_mm, jolt_mm, slide_mm,
 float_mm, twist_deg, floor_mm, through_mm, seam_mm, join_mm: a limit you set is
 exact) and per clip "loops", "starts" and "ends" (the clip it joins, or free),
-"uneven" (it stands on stairs or a ledge) and "ignore". It is read on every check.
+"uneven" (it stands on stairs or a ledge) and "ignore". "limbs" has each limb by its
+first bone, with the "name" and "role" that body and gibs go by. It is read on every check.
 --prove spoils the clips in memory, one fault at a time, and fails when one is not
 found.
 
@@ -508,6 +511,20 @@ all of it or one end, surface, and tags, what game code reads (tags=head helmet)
 --add-hitbox makes another one on a bone, --remove-hitbox leaves one out, and
 --keep-hitboxes takes the model's own hitboxes in place of fitted ones. It warns of
 bodies the model has with a linear_damping over 0.5, which slows them against the world.
+
+body gives a creature or a person its whole body in one go: the ragdoll, then the
+pieces of gibs with a cut at every limb (--gibs off leaves them out), then sway for
+what dangles (--sway on). It finds the limbs of any creature and names them: head,
+front-left leg, leg-2-right, left claw, wing-right, antenna-left, tail. Hips and
+shoulders get cones, knees and other middle joints bend one way from straight, tails
+hang loose, and how far is measured from the rest pose and the model's own clips.
+--mass is the whole body's, else its size gives it. NAME.limbs.json beside the model
+tells a game each limb's name, role, side, bones, length, mass, gib part and bodies;
+ToolgunLimbs.cs, added to the project, reads it. --limbs-only writes only that list.
+To correct a limb, write "limbs": {"BONE": {"name": "left claw", "role": "arm"}} into
+NAME.anim.json beside the model (roles: head, arm, leg, wing, antenna, tail, other) and
+run it again. The model is backed up once, and nothing is written when a step fails.
+With --to, or for a mesh file, a new model is made and the original stays as it is.
 
 sway makes a rigged model's tail, hair, skirt and other loose parts move on their
 own on a bone-merged child renderer in s&box. It finds loose chains on creatures,
@@ -941,6 +958,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return anim_command(s, args[1:])
 	case "ragdoll":
 		return ragdoll_command(s, args[1:])
+	case "body":
+		return body_command(s, args[1:])
 	case "sway":
 		return sway_command(s, args[1:])
 	case "lod":
