@@ -57,6 +57,8 @@ Texture_Meta :: struct {
 	guid:                  string,
 	// textureType 1: imported as a normal map.
 	normal_map:            bool,
+	// textureType 8.
+	sprite:                bool,
 	// sRGBTexture: colour data; off for masks and other data.
 	srgb:                  bool,
 	// flipGreenChannel (2022.1 on): the file is DirectX-style and Unity flips it.
@@ -77,7 +79,7 @@ read_texture_meta :: proc(text: string) -> Texture_Meta {
 				t.guid = value
 			}
 		case "textureType":
-			t.normal_map = value == "1"
+			t.normal_map, t.sprite = value == "1", value == "8"
 		case "sRGBTexture":
 			t.srgb = value != "0"
 		case "flipGreenChannel":

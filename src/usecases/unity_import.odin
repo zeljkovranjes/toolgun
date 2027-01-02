@@ -680,15 +680,9 @@ build_material :: proc(im: ^Unity_Import, key: string, session: ^Material_Sessio
 		if !known {
 			return
 		}
-		set := mat.Texture_Set {
-			name   = filepath.stem(path),
-			folder = filepath.dir(path),
-		}
-		set.files = make([dynamic]mat.Set_File)
-		append(&set.files, mat.Set_File{path = path, role = .Color})
-		m = mat.from_set(set, path)
-		m.name = filepath.stem(path)
-		return m, true
+		meta_text, _ := im.s.files.read_file(strings.concatenate({path, ".meta"}, context.temp_allocator), context.temp_allocator)
+		t := uf.read_texture_meta(string(meta_text))
+		return mat.from_image(path, path, filepath.stem(path), {normal = t.normal_map, flip = t.flip_green, sprite = t.sprite, data = !t.srgb}), true
 	case strings.has_prefix(key, "layer:"):
 		return terrain_layer_material(im, key)
 	case strings.has_prefix(key, "fbx:"):
