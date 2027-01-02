@@ -123,7 +123,12 @@ rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 			}
 		}
 	}
-	for i := count; i > 0; i -= 1 {
+	// The first ones put in stand last: those of no part of the body.
+	for k in 0 ..< 2 * count {
+		i := count - k % count
+		if rig != nil && (rig.bones[i - 1].role == "") != (k < count) || rig == nil && k < count {
+			continue
+		}
 		n := &nodes[i]
 		name := ""
 		if rig != nil {

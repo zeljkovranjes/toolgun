@@ -74,6 +74,9 @@ Watch :: struct {
 	open:     [dynamic]int,
 	// The names of what may lie over the rest.
 	overlays: []string,
+	// The names of bars higher than a row whose marks lie on each other, as on
+	// a time line.
+	bars:     []string,
 	colours:  map[[3]u8]bool,
 }
 
@@ -359,6 +362,9 @@ check :: proc(w: ^Watch, window: clay.BoundingBox, controls: map[u32]bool, scale
 			if j <= a.last || a.layer != b.layer {
 				continue
 			}
+			if !a.is_text && !b.is_text && bar_of(w, i, scale) >= 0 && bar_of(w, i, scale) == bar_of(w, j, scale) && !a.control && !b.control {
+				continue
+			}
 			if is_line(a, scale) || is_line(b, scale) {
 				line, other := is_line(a, scale) ? a : b, is_line(a, scale) ? b : a
 				both := both_in(line.seen, other.seen)
@@ -481,6 +487,11 @@ family :: proc(name: string) -> string {
 bar_of :: proc(w: ^Watch, i: int, scale: f32) -> int {
 	for at := w.nodes[i].parent; at >= 0; at = w.nodes[at].parent {
 		if w.nodes[at].name != "" {
+			for name in w.bars {
+				if name == w.nodes[at].name {
+					return at
+				}
+			}
 			return w.nodes[at].box.height <= 25 * scale ? at : -1
 		}
 	}

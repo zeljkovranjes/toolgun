@@ -52,6 +52,7 @@ watch: layout.Watch
 layout_watch_start :: proc() {
 	if shot.layout != "" && ui.kind == shot.window {
 		watch.overlays = OVERLAYS[:]
+		watch.bars = {"hold-strip"}
 		context.allocator = windows[.Main].ctx.allocator
 		layout.watch_start(&watch)
 	}

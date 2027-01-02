@@ -84,7 +84,11 @@ anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context
 	case .Floor:
 		return fmt.aprintf("%s is %s under the floor at %.2f s (%s is allowed)", f.part, distance_text(f.value), at, distance_text(f.limit), allocator = allocator)
 	case .Through:
-		return fmt.aprintf("%s by %s at %.2f s (%s is allowed)", f.part, distance_text(f.value), at, distance_text(f.limit), allocator = allocator)
+		into := strings.index(f.part, " in ")
+		if into < 0 {
+			return fmt.aprintf("%s by %s at %.2f s (%s is allowed)", f.part, distance_text(f.value), at, distance_text(f.limit), allocator = allocator)
+		}
+		return fmt.aprintf("%s is %s inside %s at %.2f s (%s is allowed)", f.part[:into], distance_text(f.value), f.part[into + 4:], at, distance_text(f.limit), allocator = allocator)
 	case .Seam:
 		if f.part == "" {
 			if f.other == "loops" {

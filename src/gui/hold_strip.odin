@@ -347,9 +347,14 @@ strip_draw :: proc(id: clay.ElementId, box: clay.BoundingBox, pps, side, length:
 		w := (min(b.to, length) - b.from) * pps
 		color := hold_color(b.kind)
 		color.a = i == here ? 210 : 120
-		bar(x, top, max(w - 1, 1), tall, color, 11)
-		if name := hold_piece_name(blocks, i); w > text_width(name, .Regular, pxu(SIZE_SMALL)) + px(10) {
-			tag(x + px(5), top + (tall - px(SIZE_SMALL) * 1.3) / 2, name, t.text, 12)
+		if clay.UI()({
+			layout = {sizing = {clay.SizingFixed(max(w - 1, 1)), clay.SizingFixed(tall)}, padding = {left = pxu(5)}, childAlignment = {y = .Center}},
+			floating = {attachTo = .Parent, offset = {x, top}, zIndex = 11, clipTo = .AttachedParent, pointerCaptureMode = .Passthrough},
+			backgroundColor = color,
+		}) {
+			if name := hold_piece_name(blocks, i); w > text_width(name, .Regular, pxu(SIZE_SMALL)) + px(10) {
+				label(name, t.text, SIZE_SMALL, wrap = .None)
+			}
 		}
 	}
 	over := hovered(id)
