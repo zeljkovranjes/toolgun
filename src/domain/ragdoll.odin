@@ -364,6 +364,12 @@ Ragdoll_Options :: struct {
 	// on one, and the bodies of another rig leave them and what hangs from
 	// them out.
 	swayed:        []int,
+	// The body's limbs (body_limbs): each gets bodies of its own and joints
+	// that suit it. A humanoid's arms, legs and head stay the reference's.
+	limbs:         []Named_Limb,
+	// Model-space poses out of the model's clips, one after the other, that
+	// the limbs' joints are measured by.
+	poses:         []Transform,
 }
 
 Ragdoll :: struct {
@@ -583,6 +589,22 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	} else {
 		chain_bodies(skeleton, rig, points[:], strongest[:], &body_bone, &body_part, &body_side)
 	}
+	limbs := make([dynamic]Named_Limb, 0, len(options.limbs), context.temp_allocator)
+	for limb in options.limbs {
+		if !humanoid || limb.kind == .Tail || limb.kind == .Wing {
+			append(&limbs, limb)
+		}
+	}
+	// The tree the bodies hang in: the skeleton's, with each limb whole.
+	tree := skeleton
+	if len(limbs) > 0 {
+		parents := limb_parents(skeleton, limbs[:])
+		tree.bones = slice.clone(skeleton.bones, context.temp_allocator)
+		for &b, i in tree.bones {
+			b.parent = parents[i]
+		}
+		limb_bodies(skeleton, world, parents, points[:], strongest[:], limbs[:], options.swayed, &body_bone, &body_part, &body_side)
+	}
 	if len(body_bone) == 0 {
 		return {}, "no bone carries enough of the skin for a body"
 	}
@@ -592,20 +614,16 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	for bone, i in body_bone {
 		is_body[bone] = i
 	}
-	body_parent := body_tree(skeleton, rig, world, &body_bone, &body_part, &body_side, is_body)
+	body_parent := body_tree(tree, rig, world, &body_bone, &body_part, &body_side, is_body)
 
 	// Which body each bone's skin goes to: its own, else its nearest body
 	// ancestor's; a humanoid's neck goes to the head, bones above the
 	// root body to the root body.
 	owner := make([]int, n, context.temp_allocator)
 	for bone in 0 ..< n {
-		switch {
-		case is_body[bone] >= 0:
-			owner[bone] = is_body[bone]
-		case skeleton.bones[bone].parent >= 0:
-			owner[bone] = owner[skeleton.bones[bone].parent]
-		case:
-			owner[bone] = -1
+		owner[bone] = -1
+		for at := bone; at >= 0 && owner[bone] < 0; at = tree.bones[at].parent {
+			owner[bone] = is_body[at]
 		}
 	}
 	if humanoid && mapping.bones[.Head] >= 0 {
@@ -701,14 +719,12 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	child_body := make([]int, count, context.temp_allocator)
 	child_count := make([]int, count, context.temp_allocator)
 	slice.fill(child_body, -1)
-	for b, i in bodies {
+	for b in bodies {
 		if b.parent >= 0 {
 			child_count[b.parent] += 1
-			if child_body[b.parent] < 0 || chain_child_preferred(bodies[:], b.parent, i, child_body[b.parent]) {
-				child_body[b.parent] = i
-			}
 		}
 	}
+	find_children(bodies, child_body)
 	for &body, i in bodies {
 		clear(&local)
 		clear(&local_area)
@@ -760,7 +776,12 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 		fit_shape(&body, local[:], local_area[:], axis, percentile, box_allowed, height)
 	}
 
-	separate(bodies, world, height, &notes)
+	separate(bodies, world, height)
+	if len(limbs) > 0 && !humanoid {
+		clear_bodies(bodies, world, height)
+		find_children(bodies, child_body)
+	}
+	tell_overlaps(bodies, world, height, &notes)
 
 	// Volumes and masses: room two shapes share counts once.
 	density := options.density > 0 ? options.density : RAGDOLL_DENSITY
@@ -771,6 +792,13 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 		b.volume = shared[i] * unit_meters * unit_meters * unit_meters
 		b.mass = b.volume * density
 		total += b.mass
+	}
+	flesh := total
+	if !humanoid && len(limbs) > 0 && total > 0 {
+		cube := unit_meters * unit_meters * unit_meters * density
+		if volume, closed := skin_volume(meshes, total / cube); closed {
+			flesh = volume * cube
+		}
 	}
 	// Jointed bodies within RAGDOLL_MASS_RATIO of each other: the lighter one
 	// gains (a total mass scales them all, which keeps the ratios).
@@ -801,6 +829,11 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 			b.mass *= k
 		}
 		total = options.total_mass
+	} else if !humanoid && len(limbs) > 0 && total > 0 {
+		for &b in bodies {
+			b.mass *= flesh / total
+		}
+		total = flesh
 	} else if humanoid && total > 0 && (options.density <= 0 || options.density == RAGDOLL_DENSITY) {
 		// A humanoid weighs what a person of its height and build does: a
 		// 70 kg, 1.75 m adult scaled by the cube of the height, between
@@ -874,6 +907,9 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 		coverage    = skin > 0 ? inside_any / skin : 0,
 		unit_meters = unit_meters,
 		notes       = notes[:],
+	}
+	if len(limbs) > 0 {
+		limb_joints(&result, skeleton, rig, world, limbs[:], options.poses)
 	}
 	return result, ""
 }
@@ -1007,7 +1043,11 @@ body_tree :: proc(skeleton: Skeleton, rig: Rig, world: []Transform, bones: ^[dyn
 			}
 		}
 	}
-	if orphans == 1 {
+	in_order := true
+	for p, i in parents {
+		in_order &&= p < i
+	}
+	if orphans == 1 && in_order {
 		return parents
 	}
 	rooted := make([]bool, count, context.temp_allocator)
@@ -1474,7 +1514,7 @@ world_capsule :: proc(b: Ragdoll_Body, frame: Transform) -> (a, c: [3]f32, radiu
 // body is pulled back along it (to no less than half its length), then both
 // radii shrink (to no less than three quarters).
 @(private)
-separate :: proc(bodies: []Ragdoll_Body, world: []Transform, height: f32, notes: ^[dynamic]string) {
+separate :: proc(bodies: []Ragdoll_Body, world: []Transform, height: f32) {
 	count := len(bodies)
 	Fitted :: struct {
 		length, radius: f32,
@@ -1541,8 +1581,24 @@ separate :: proc(bodies: []Ragdoll_Body, world: []Transform, height: f32, notes:
 			break
 		}
 	}
-	for i in 0 ..< count {
-		for j in i + 1 ..< count {
+}
+
+// Each body's child that it runs on to, -1 for none.
+@(private)
+find_children :: proc(bodies: []Ragdoll_Body, child_body: []int) {
+	slice.fill(child_body, -1)
+	for b, i in bodies {
+		if b.parent >= 0 && (child_body[b.parent] < 0 || chain_child_preferred(bodies, b.parent, i, child_body[b.parent])) {
+			child_body[b.parent] = i
+		}
+	}
+}
+
+// Says which bodies are still in each other.
+@(private)
+tell_overlaps :: proc(bodies: []Ragdoll_Body, world: []Transform, height: f32, notes: ^[dynamic]string) {
+	for i in 0 ..< len(bodies) {
+		for j in i + 1 ..< len(bodies) {
 			if bodies[i].parent == j || bodies[j].parent == i {
 				continue
 			}
@@ -1561,14 +1617,12 @@ shrink :: proc(b: ^Ragdoll_Body, r: f32) {
 	b.radius = min(b.radius, r)
 }
 
-// The joint between body `child` and its parent body.
+// Where a body runs from its joint: to the body next on it, else to its
+// shape's far end.
 @(private)
-make_joint :: proc(bodies: []Ragdoll_Body, child, next: int, world: []Transform, rig: Rig, reference: Ragdoll_Reference, humanoid: bool, skeleton: Skeleton) -> Ragdoll_Joint {
+ragdoll_way :: proc(bodies: []Ragdoll_Body, child, next: int, world: []Transform) -> [3]f32 {
 	c := bodies[child]
-	p := bodies[c.parent]
-	frame := world[p.bone]
 	origin := world[c.bone].translation
-	// Where the child runs: to its chain child, else to its shape's far end.
 	dir: [3]f32
 	if next >= 0 {
 		dir = world[bodies[next].bone].translation - origin
@@ -1582,7 +1636,17 @@ make_joint :: proc(bodies: []Ragdoll_Body, child, next: int, world: []Transform,
 	if linalg.length(dir) < 1e-6 {
 		dir = model.rotate(world[c.bone].rotation, {1, 0, 0})
 	}
-	dir = linalg.normalize(dir)
+	return linalg.normalize(dir)
+}
+
+// The joint between body `child` and its parent body.
+@(private)
+make_joint :: proc(bodies: []Ragdoll_Body, child, next: int, world: []Transform, rig: Rig, reference: Ragdoll_Reference, humanoid: bool, skeleton: Skeleton) -> Ragdoll_Joint {
+	c := bodies[child]
+	p := bodies[c.parent]
+	frame := world[p.bone]
+	origin := world[c.bone].translation
+	dir := ragdoll_way(bodies, child, next, world)
 	limit := reference.limits[c.part]
 	j := Ragdoll_Joint {
 		parent    = c.parent,

@@ -64,6 +64,7 @@ build/toolgun project check ./my_cool_game
 
 - `toolgun gibs crate.vmdl --pieces-only` writes only the broken pieces and their materials.
 - `toolgun anim check MODEL` finds trembling bones, sliding feet, limbs in each other and loops that do not meet.
+- `toolgun body creature.vmdl` gives any creature a ragdoll, limbs that come off and a list of its limbs for your game.
 - `toolgun check . --only damping` finds ragdoll bodies that stop in the air; `--fix damping` mends them.
 - `toolgun rig creature.fbx --profile existing --to creature.vmdl` keeps the file's bones and how they are turned, so its clips still play.
 

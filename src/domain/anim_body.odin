@@ -25,6 +25,8 @@ Anim_Contract :: struct {
 	inside: [][2]string,
 	limits: Anim_Limits,
 	clips:  []Anim_Rule,
+	// Names and kinds of limbs, over those found.
+	limbs:  []Limb_Said,
 }
 
 // What the user says about one clip.
@@ -137,7 +139,7 @@ anim_body :: proc(skeleton, standing: Skeleton, meshes: []Mesh, profile: Body_Pr
 	if n == 0 {
 		return
 	}
-	anim_limb_jobs(&body)
+	anim_limb_jobs(skeleton, &body.profile, contract)
 
 	children := make([][dynamic]int, n, context.temp_allocator)
 	for &list in children {
@@ -208,23 +210,22 @@ anim_body :: proc(skeleton, standing: Skeleton, meshes: []Mesh, profile: Body_Pr
 
 // Makes the limbs the contract names legs or arms, whatever they were found
 // to be.
-@(private = "file")
-anim_limb_jobs :: proc(body: ^Anim_Body) {
-	if len(body.contract.feet) == 0 && len(body.contract.hands) == 0 {
+anim_limb_jobs :: proc(skeleton: Skeleton, profile: ^Body_Profile, contract: Anim_Contract) {
+	if len(contract.feet) == 0 && len(contract.hands) == 0 {
 		return
 	}
-	limbs := slice.clone(body.profile.limbs)
+	limbs := slice.clone(profile.limbs)
 	for &limb in limbs {
 		for bone in limb.chain.bones {
-			name := body.skeleton.bones[bone].name
-			if anim_named(body.contract.feet, name) {
+			name := skeleton.bones[bone].name
+			if anim_named(contract.feet, name) {
 				limb.role, limb.contact_bone, limb.contact = .Leg, bone, DEFAULT_CONTACT
-			} else if anim_named(body.contract.hands, name) {
+			} else if anim_named(contract.hands, name) {
 				limb.role, limb.contact_bone = .Arm, -1
 			}
 		}
 	}
-	body.profile.limbs = limbs
+	profile.limbs = limbs
 }
 
 @(private = "file")
