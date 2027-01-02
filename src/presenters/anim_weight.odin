@@ -19,6 +19,20 @@ anim_weight_text :: proc(report: domain.Anim_Weigh_Report, allocator := context.
 	return fmt.aprintf("lacks %.0f%% of its weight in the middle, %.0f%% at most in 19 of 20 frames; %d of %d frames in the air", report.lack_median * 100, report.lack_p95 * 100, air, len(report.air), allocator = allocator)
 }
 
+// Why a clip that is out of balance stays as it was drawn.
+balance_kept_text :: proc(kept: domain.Balance_Kept) -> string {
+	switch kept {
+	case .None:
+	case .No_Better:
+		return "no movement near the drawn one carries it much better"
+	case .Worse:
+		return "it would get a fault it has not now"
+	case .Joins:
+		return "it would no longer join the clips it joins"
+	}
+	return ""
+}
+
 anim_weight_json :: proc(body: domain.Anim_Body, report: domain.Anim_Weigh_Report, fps: f32) -> jsondoc.Object {
 	number :: proc(v: f32) -> jsondoc.Value {
 		return jsondoc.Number(fmt.tprintf("%.3f", v))
