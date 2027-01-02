@@ -38,6 +38,8 @@ Suggesting :: struct {
 	recent:    []string,
 	at:        int,
 	open:      bool,
+	// The last change was a name taken, not typed.
+	taken:     bool,
 }
 
 @(private = "file")
@@ -166,6 +168,9 @@ suggest_field :: proc(id: string, f: ^Field, kind: Suggest_Kind, placeholder := 
 	eid := clay.ID(id)
 	s := &state
 	before := len(f.text)
+	s.taken = false
+	// Its own tip is about the field, not about what stands under it.
+	defer ui.explains = eid
 	if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
 		changed = field(id, f, placeholder, invalid = invalid, path = kind != .Own && kind != .Surface)
 		mine := s.field == eid.id && s.window == ui.kind
@@ -180,7 +185,7 @@ suggest_field :: proc(id: string, f: ^Field, kind: Suggest_Kind, placeholder := 
 			return
 		}
 		if !mine || changed || kind == .Own && s.own_of != suggest_names_key(names) {
-			suggest_begin(eid.id, f, kind, names, opens = mine || before != len(f.text) || ui.released)
+			suggest_begin(eid.id, f, kind, names, opens = mine || before != len(f.text) || ui.pressed)
 		}
 		if s.index != nil && !domain.suggest_step(s.index, &s.search, SUGGEST_A_FRAME) {
 			ui.again = true
@@ -248,7 +253,7 @@ suggest_take :: proc(f: ^Field, kind: Suggest_Kind, name: string) {
 	picked = strings.clone(picked, context.temp_allocator)
 	field_set(f, picked)
 	suggest_remember(kind, name)
-	state.open = false
+	state.open, state.taken = false, true
 	state.at = -1
 	ui.again = true
 }
@@ -380,6 +385,12 @@ suggest_line :: proc(id: string, f: ^Field, kind: Suggest_Kind, text: string) ->
 		muted("?", SIZE_SMALL)
 	}
 	return
+}
+
+// Whether the field just drawn was given a whole name from its list, and is not
+// only being typed in.
+suggest_taken :: proc() -> bool {
+	return state.taken
 }
 
 // Whether Tab is for the list: it takes the name picked there.

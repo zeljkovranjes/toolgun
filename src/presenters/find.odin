@@ -107,6 +107,7 @@ SETTINGS := [?]Setting {
 	{"Sound when it breaks", "gibs noise audio", .Gibs, "", "gibs-breaking-section", "gibs-sound"},
 	{"Put together face shapes", "blendshapes visemes morphs lip", .Face_Shapes, "", "", "face-weight"},
 	{"File format", "fbx obj gltf glb vmdl convert", .Converter, "", "", "converter-format"},
+	{"A file for each clip", "split separate clips convert", .Converter, "", "", "converter-split-clips"},
 	{"Animation only", "no mesh skeleton convert", .Converter, "", "", "converter-animation-only"},
 	{"Largest texture", "size resolution 2k 1k material", .Material, "", "", "material-size"},
 	{"Normal map direction", "opengl directx green flip bump", .Material, "", "material-fine", "material-normal"},

@@ -1429,6 +1429,12 @@ the_characters_of_the_open_movie_are_listed :: proc(t: ^testing.T) {
 	testing.expect(t, sent && strings.has_prefix(request, "0af351dfbaf1 "))
 	asked, _ := os.read_entire_file(fmt.tprintf("%s/ask.txt", root), context.temp_allocator)
 	testing.expect_value(t, string(asked), request)
+	{
+		apply, written := usecases.hold_ask_apply(s, live.characters[0].folder, context.temp_allocator)
+		testing.expect(t, written && strings.has_prefix(apply, "0af351dfbaf1 ") && strings.has_suffix(apply, " apply"))
+	}
+	request, sent = usecases.hold_ask(s, live.characters[0].folder, context.temp_allocator)
+	testing.expect(t, sent)
 	usecases.hold_ask_back(s, folder, "of another window")
 	testing.expect(t, os.exists(fmt.tprintf("%s/ask.txt", root)))
 	usecases.hold_ask_back(s, folder, request)

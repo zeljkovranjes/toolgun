@@ -232,9 +232,11 @@ extras_finish_request :: proc(request: ^usecases.Convert_Request) {
 // each with all its clips.
 extras_batch_request :: proc(job: ^Job, first: usecases.Batch_Source, request: usecases.Convert_Request) -> usecases.Batch_Request {
 	e := extras_ready()
-	sources := make([]usecases.Batch_Source, 1 + len(e.batch), job_allocator(job))
+	// The files under Files are not part of what the stock clips add.
+	files := stock_picker_shown() ? nil : e.batch[:]
+	sources := make([]usecases.Batch_Source, 1 + len(files), job_allocator(job))
 	sources[0] = first
-	for path, i in e.batch {
+	for path, i in files {
 		sources[1 + i] = {path = job_text(job, path)}
 	}
 	return {sources = sources, convert = request, graph = e.graph}

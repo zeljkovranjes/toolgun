@@ -10,6 +10,7 @@ import clay "../vendor/clay"
 // A button that opens a list under it.
 dropdown_button :: proc(id: clay.ElementId, text: string, width: f32 = 0, icon: Maybe(Rail_Icon) = nil, enabled := true) -> (activated: bool) {
 	t := ui.theme
+	ui.explains = id
 	focused := enabled && focusable(id)
 	if shot.layout != "" {
 		append(enabled ? &ui.openers : &ui.openers_off, id.id)
@@ -109,7 +110,7 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 		append(&rows, i32(i))
 	}
 	list := clay.ID(id, 1)
-	if ui.released && !s.menu_drag.moved && !clay.PointerOver(list) && !clay.PointerOver(opener) || ui.menu_esc || key_pressed(sdl.K_ESCAPE) {
+	if ui.released && !s.menu_drag.moved && !clay.PointerOver(clay.ID("menu")) && !clay.PointerOver(opener) || ui.menu_esc || key_pressed(sdl.K_ESCAPE) {
 		open^ = false
 		return
 	}
@@ -266,20 +267,6 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 					if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1)}}) {
 						muted("Nothing by that name", SIZE_SMALL)
 					}
-				}
-			}
-			// Where the list is, when it scrolls: a thumb in a track beside it.
-			if data.found && data.contentDimensions.height > data.scrollContainerDimensions.height + 1 {
-				view := data.scrollContainerDimensions.height
-				whole := data.contentDimensions.height
-				thumb := max(px(16), view * view / whole)
-				top := -data.scrollPosition.y / (whole - view) * (view - thumb)
-				if clay.UI()({layout = {sizing = {fixed(7), grow()}, padding = {0, pxu(4), u16(max(top, 0)), 0}}}) {
-					if clay.UI()({
-						layout = {sizing = {grow(), clay.SizingFixed(thumb)}},
-						backgroundColor = t.text_muted,
-						cornerRadius = clay.CornerRadiusAll(px(1.5)),
-					}) {}
 				}
 			}
 		}

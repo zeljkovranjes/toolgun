@@ -31,9 +31,8 @@ weapon_page_sounds :: proc() {
 		return
 	}
 	setup := &session.setup
-	section_label("Sounds")
 	if !weapon.stats_apply(setup.type) {
-		muted("An item has no sounds of its own. Choose another type under File.", SIZE_SMALL)
+		muted("An item has no sounds of its own. Choose another Kind under Weapon.", SIZE_SMALL)
 		return
 	}
 	tip("Baked with the weapon. Several files take turns.")

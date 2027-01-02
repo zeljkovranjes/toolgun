@@ -97,7 +97,7 @@ weapon_page_icon :: proc() {
 	setup := &session.setup
 	if !weapon.stats_apply(setup.type) {
 		section_label("Thumbnail")
-		muted("An item is baked without a weapon to list. Choose another type under File.", SIZE_SMALL)
+		muted("An item is baked without a weapon to list. Choose another Kind under Weapon.", SIZE_SMALL)
 		return
 	}
 	section_label("Category")

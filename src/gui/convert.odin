@@ -38,6 +38,8 @@ Converter_State :: struct {
 	open_error: string,
 	format:     domain.Convert_Format,
 	animation_only: bool,
+	// A file for each clip, in the formats that hold several.
+	split_clips: bool,
 	output:     Field,
 	// The output is the one made up for the file, not the user's.
 	suggested:  string,
@@ -310,6 +312,7 @@ converter_write_start :: proc(overwrite := false) {
 		clips     = converter_clip_names(job_allocator(job)),
 		no_clips  = len(s.clips) > 0 && converter_clip_count() == 0,
 		animation_only = s.animation_only,
+		split_clips = s.split_clips,
 		overwrite = overwrite,
 	}
 	s.writing = job_go_reading(job, s.opened)
@@ -319,7 +322,7 @@ converter_write_start :: proc(overwrite := false) {
 @(private = "file")
 converter_command :: proc() -> string {
 	s := &app.converter
-	return presenters.convert_command(s.path, strings.trim_space(field_text(&s.output)), s.model, converter_clip_names(), s.animation_only)
+	return presenters.convert_command(s.path, strings.trim_space(field_text(&s.output)), s.model, converter_clip_names(), s.animation_only, s.split_clips && s.format != .BVH)
 }
 
 // ---- the window -------------------------------------------------------------------------------
@@ -484,6 +487,9 @@ converter_side :: proc() {
 			}
 			if s.format != .BVH {
 				_ = check("converter-animation-only", "Animation only", &s.animation_only, hint = "Keeps the skeleton and the clips, without the mesh.")
+				if converter_clip_count() > 1 {
+					_ = check("converter-split-clips", "A file for each clip", &s.split_clips, hint = "Named after the clip. Stop keeps those that are done; stopped in one file, nothing is saved.")
+				}
 			} else if converter_clip_count() > 1 {
 				muted("A BVH holds one motion: each clip is a file, named after it.", SIZE_SMALL)
 			}
@@ -498,14 +504,15 @@ converter_side :: proc() {
 		if side_foot() {
 			converter_result_banner()
 			_ = save_place("converter-output", &s.output, .Converter_Output)
-			foot_state(busy = s.writing != nil)
 			clips := converter_clip_count()
 			if s.writing != nil {
-				if foot_work("converter-stop", "Converting", usecases.progress_count(&s.writing.progress), s.format == .BVH ? clips : 0) {
+				each := s.format == .BVH || s.split_clips
+				if foot_work("converter-stop", "Converting", usecases.progress_count(&s.writing.progress), each ? clips : 0) {
 					usecases.progress_cancel(&s.writing.progress)
 				}
 				return
 			}
+			foot_state()
 			if main_button("converter-write", clips > 1 ? fmt.tprintf("Convert %d clips", clips) : "Convert", enabled = converter_blocked() == "" && s.writing == nil) {
 				converter_write_start()
 			}
@@ -526,6 +533,13 @@ converter_result_banner :: proc() {
 	if job.ok {
 		written := job.converter.written
 		text, file, notes = fmt.tprintf("Saved %s", presenters.convert_result(written)), written.files[0], written.notes
+		if usecases.progress_cancelled(&job.progress) {
+			asked := len(job.converter.request.clips)
+			if asked == 0 {
+				asked = len(job.reads[0].converter.session.clips)
+			}
+			text = fmt.tprintf("Stopped: %s of %s saved", presenters.thousands(written.clips), presenters.plural(asked, "clip", "clips"))
+		}
 	}
 	if result_notice("converter-result", job.ok, text, file, notes) {
 		job_drop(&s.written)

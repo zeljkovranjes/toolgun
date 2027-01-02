@@ -181,7 +181,7 @@ gibs_edit_keys :: proc() {
 		history_go(false)
 	case (key_pressed(sdl.K_DELETE) || key_pressed(sdl.K_BACKSPACE)) && s.cut >= 0:
 		cut_delete(s.cut)
-	case s.choice_open == 0 && key_pressed(sdl.K_ESCAPE):
+	case s.choice_open == 0 && (s.drag != .None ? key_pressed(sdl.K_ESCAPE) : act_cancel()):
 		switch {
 		case s.drag != .None:
 			s.drag = .None

@@ -753,7 +753,16 @@ arm_frame :: proc() {
 	delta := f32(now - s.last_tick) / 1000
 	s.last_tick = now
 	overlay := arm_mapping_shown() || arm_preview_shown()
-	ui.inert = overlay
+	if _, go := under(overlay); go {
+		arm_under(overlay)
+	}
+	arm_mapping_popup()
+	arm_preview_popup(delta)
+}
+
+@(private = "file")
+arm_under :: proc(overlay: bool) {
+	s := &app.arm
 	if !overlay && !ui.dragging && len(ui.drops) > 0 {
 		arm_add_files(ui.drops[:])
 		clear(&ui.drops)
@@ -762,7 +771,7 @@ arm_frame :: proc() {
 	switch {
 	case act(.Open):
 		dialog_open_file(.Arm_Sources, many = true)
-	case key_pressed(sdl.K_ESCAPE):
+	case s.converting != nil && act(.Close):
 		arm_convert_cancel()
 	case act(.Main):
 		if arm_blocked() == "" && s.converting == nil {
@@ -777,9 +786,6 @@ arm_frame :: proc() {
 			arm_main()
 			arm_side(api)
 		}
-		ui.inert = false
-		arm_mapping_popup()
-		arm_preview_popup(delta)
 	}
 }
 

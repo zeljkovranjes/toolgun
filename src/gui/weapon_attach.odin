@@ -272,7 +272,7 @@ weapon_page_attach :: proc() {
 	}
 	section_label("Attachments")
 	if !weapon.is_firearm(session.setup.type) {
-		muted("Attachments go on guns. Choose another type under File if this is one.", SIZE_SMALL)
+		muted("Attachments go on guns. Choose another Kind if this is one.", SIZE_SMALL)
 		return
 	}
 	list := weapon_attachments()

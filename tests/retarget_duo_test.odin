@@ -221,6 +221,33 @@ a_file_with_two_skeletons_splits_into_two_characters :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(domain.skeleton_tracks(one)), 1)
 }
 
+// Arms with all their fingers are big, but they are not two characters.
+@(test)
+retarget_duo_fingers_are_one_character :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	bones := make([dynamic]domain.Bone)
+	chain :: proc(bones: ^[dynamic]domain.Bone, parent, count: int) -> int {
+		at := parent
+		for _ in 0 ..< count {
+			append(bones, domain.Bone{name = fmt.tprintf("bone_%d", len(bones)), parent = at, rest = domain.TRANSFORM_IDENTITY})
+			at = len(bones) - 1
+		}
+		return at
+	}
+	hips := chain(&bones, -1, 1)
+	_ = chain(&bones, hips, 4)
+	_ = chain(&bones, hips, 4)
+	chest := chain(&bones, hips, 3)
+	_ = chain(&bones, chest, 3)
+	for _ in 0 ..< 2 {
+		hand := chain(&bones, chest, 4)
+		for _ in 0 ..< 5 {
+			_ = chain(&bones, hand, 4)
+		}
+	}
+	testing.expect_value(t, len(domain.skeleton_tracks({bones = bones[:]})), 1)
+}
+
 // Part B: the contacts found on the source.
 @(private = "file")
 duo_contacts_of :: proc(t: ^testing.T, a, b: string) -> (contacts: []domain.Duo_Contact, frames: int, ok: bool) {

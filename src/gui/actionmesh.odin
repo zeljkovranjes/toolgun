@@ -399,15 +399,15 @@ actionmesh_frame :: proc() {
 				if link("actionmesh-web-demo", "Open web demo", size = SIZE_SMALL) {
 					open_url(ACTIONMESH_DEMO_URL)
 				}
-				if !running && close_button("actionmesh-close") {
-					actionmesh_close()
-				}
 				if link("actionmesh-setup-guide", "Setup guide", size = SIZE_SMALL) {
 					open_url(ACTIONMESH_REPO_URL)
 				}
+				if !running && close_button("actionmesh-close") {
+					actionmesh_close()
+				}
 			}
 			if clay.UI(clay.ID("actionmesh-body"))({
-				layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+				layout = {sizing = {grow(), grow()}, padding = {right = pxu(SPACE_2)}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
 				if banner(.Warning) {
@@ -834,16 +834,12 @@ actionmesh_footer :: proc(running: bool, room: f32) {
 	if problem != "" {
 		muted(break_long_words(problem, .Regular, pxu(SIZE_SMALL), room), SIZE_SMALL)
 	}
-	if row() {
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		primary := p.mode == .Extract ? "Extract" : (p.hosted ? "Generate on Space" : "Generate")
-		enabled := problem == ""
-		if button("actionmesh-run", primary, .Primary, enabled = enabled) || enabled && act(.Main) {
-			if re_run_auto {
-				field_set(&p.output, check_req.output)
-				r.output = check_req.output
-			}
-			actionmesh_start(r)
+	primary := p.mode == .Extract ? "Extract" : (p.hosted ? "Generate on Space" : "Generate")
+	if main_button("actionmesh-run", primary, enabled = problem == "") {
+		if re_run_auto {
+			field_set(&p.output, check_req.output)
+			r.output = check_req.output
 		}
+		actionmesh_start(r)
 	}
 }

@@ -1,7 +1,9 @@
 package main
 
 import "base:runtime"
+import "core:math/linalg"
 import "core:mem/virtual"
+import "core:slice"
 import "core:strings"
 
 import sdl "vendor:sdl3"
@@ -72,6 +74,12 @@ Ui :: struct {
 	// When the tooltip that is asked for was first asked for, and whether
 	// this frame asked for one.
 	tip_since:        u64,
+	// Who pressed something knows what it is, and a tip would only cover what
+	// came of it: none until the pointer went on from there.
+	tip_hushed:       bool,
+	// It was to be closed, and asks about what is not saved.
+	closing:          bool,
+	tip_hushed_at:    [2]f32,
 	// A drop-down is open, was in the frame before, and takes this Esc: nothing
 	// under it gets that key.
 	menu_open, menu_was, menu_esc: bool,
@@ -98,9 +106,17 @@ Ui :: struct {
 	command_open:     u32,
 
 	pointer:     [2]f32,
+	// The pointer is outside the window, which the next frame takes in.
+	left:        bool,
 	down:        bool,
 	right_down:  bool,
 	pressed:     bool,
+	// What was under the pointer when the button went down: a click also began
+	// where it ends.
+	pressed_on:  [dynamic]u32,
+	// The field whose text is being picked with the mouse, and where that began.
+	selecting:   u32,
+	select_from: f32,
 	// Whether the last press was the second of a double-click.
 	double:      bool,
 	released:    bool,
@@ -113,6 +129,8 @@ Ui :: struct {
 	focus:       u32,
 	order:       [dynamic]u32,
 	last_order:  [dynamic]u32,
+	// The rows of lists in this frame and the last, which no tooltip covers.
+	rows, last_rows: [dynamic]u32,
 	// Whether a text field has the focus this frame, and whether SDL's text input
 	// is on.
 	text_field:  bool,
@@ -174,6 +192,22 @@ ui: ^Ui
 // The event a job sends to wake the event loop.
 wake_event: u32
 
+// What is drawn while something lies over it shows, but takes no keys, clicks or
+// focus. This alone sets and ends that, so no way out of a frame can leave it on:
+//
+//   if _, go := under(modal); go { … }
+@(deferred_out = under_end)
+under :: proc(covered: bool) -> (was: bool, go: bool) {
+	was = ui.inert
+	ui.inert ||= covered
+	return was, true
+}
+
+@(private = "file")
+under_end :: proc(was, _: bool) {
+	ui.inert = was
+}
+
 // Takes a key press of this frame, once.
 key_pressed :: proc(key: sdl.Keycode, mod: sdl.Keymod = {}) -> bool {
 	if ui.inert {
@@ -219,9 +253,10 @@ focus_on :: proc(id: clay.ElementId) {
 	}
 }
 
-// Whether a press and release of the pointer landed on an element.
+// Whether a press and release of the pointer landed on an element: both of them,
+// so a drag that ends on a button does not press it.
 clicked :: proc(id: clay.ElementId) -> bool {
-	if !ui.inert && ui.scrubbing == 0 && ui.released && clay.PointerOver(id) {
+	if !ui.inert && ui.scrubbing == 0 && ui.released && slice.contains(ui.pressed_on[:], id.id) && clay.PointerOver(id) {
 		ui.again = true
 		return true
 	}
@@ -243,6 +278,11 @@ focus_frame_begin :: proc() {
 	if !ui.tip_asked {
 		ui.tip_since = 0
 	}
+	if ui.pressed {
+		ui.tip_hushed, ui.tip_hushed_at = true, ui.pointer
+	} else if ui.tip_hushed && linalg.distance(ui.pointer, ui.tip_hushed_at) > px(SPACE_3) {
+		ui.tip_hushed = false
+	}
 	ui.tip_asked = false
 	ui.menu_was, ui.menu_open, ui.menu_esc = ui.menu_open, false, false
 	if ui.menu_was && key_pressed(sdl.K_ESCAPE) {
@@ -253,6 +293,8 @@ focus_frame_begin :: proc() {
 	clear(&ui.motion)
 	ui.last_order, ui.order = ui.order, ui.last_order
 	clear(&ui.order)
+	ui.last_rows, ui.rows = ui.rows, ui.last_rows
+	clear(&ui.rows)
 	step := 0
 	if suggest_takes_tab() {
 		step = 0
@@ -281,6 +323,13 @@ focus_frame_begin :: proc() {
 @(private)
 focus_frame_end :: proc() {
 	if ui.focus == 0 {
+		return
+	}
+	// A press beside a text field leaves it. A menu's own field keeps the keys
+	// while something in the menu is clicked.
+	if ui.pressed && ui.text_field && !clay.PointerOver({id = ui.focus}) && !clay.PointerOver(clay.ID("menu")) {
+		ui.focus = 0
+		ui.again = true
 		return
 	}
 	for id in ui.order {

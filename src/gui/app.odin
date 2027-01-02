@@ -165,7 +165,16 @@ app_poll :: proc() {
 
 app_frame :: proc() {
 	// With the update or setup window open, the screen under it takes no input.
-	ui.inert = app.update.open || app.setup.open || app.self_update.open
+	if _, go := under(app.update.open || app.setup.open || app.self_update.open); go {
+		app_screen()
+	}
+	update_modal()
+	setup_modal()
+	toolgun_update_modal()
+}
+
+@(private = "file")
+app_screen :: proc() {
 	shortcuts()
 	if ui.dropped != "" {
 		// A restart is coming: nothing opens under the download.
@@ -213,10 +222,6 @@ app_frame :: proc() {
 				}
 			}
 		}
-		ui.inert = false
-		update_modal()
-		setup_modal()
-		toolgun_update_modal()
 	}
 }
 

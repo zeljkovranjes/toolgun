@@ -322,7 +322,6 @@ mocap_frame :: proc() {
 						usecases.progress_cancel(&p.job.progress)
 					}
 				} else {
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 					if mocap_can_send() {
 						if button("mocap-preview", "Open in Retargeter") {
 							retarget_open_source(p.job.mocap.output)
@@ -489,7 +488,7 @@ mocap_export :: proc() {
 		}
 		return
 	}
-	if button("mocap-run", "Export FBX", .Primary, enabled = valid && !mocap_busy()) {
+	if main_button("mocap-run", "Save FBX", enabled = valid && !mocap_busy()) {
 		if mocap_long(r.input) && gui_setting(MOCAP_LONG_SETTING) != "off" {
 			p.long_ask, p.long_quiet = true, false
 			ui.again = true
