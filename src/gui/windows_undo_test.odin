@@ -3,12 +3,14 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
 import sdl "vendor:sdl3"
 
 import "../domain"
+import ac "../domain/assetcheck"
 import "../usecases"
 import clay "../vendor/clay"
 
@@ -183,6 +185,8 @@ project_check_fixes_only_what_was_read :: proc(t: ^testing.T) {
 	asset_check_open_window()
 	check_scan(t, folder)
 	s := &app.asset_check
+	slice.fill(s.on[:], true)
+	gui_frames(.Asset_Check)
 	all := clay.ID("check-fix-all")
 	gui_click(t, .Asset_Check, all)
 	gui_frames(.Asset_Check, 2)
@@ -205,6 +209,86 @@ project_check_fixes_only_what_was_read :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(unused), "nothing was fixed")
 }
 
+// A fix is of what is in sight, whichever way it is asked for, and says how many
+// files it changes. Unused files go away only when they are meant.
+@(test)
+project_check_fixes_what_is_in_sight :: proc(t: ^testing.T) {
+	context = gui_up(t)
+	defer gui_down()
+	folder, unused := check_project()
+	gui_file("shop/Assets/materials/floor.vmat", "\"Layer0\"\n{\n\t\"shader\" \"shaders/complex.shader\"\n}\n")
+	ROOMS :: 14
+	WRONG :: `{"GameObjects": [{"__guid": "a", "Components": [{"__type": "Sandbox.ModelRenderer", "MaterialOverride": "Materials/Floor.vmat"}, {"__type": "Sandbox.ModelRenderer", "MaterialOverride": "MATERIALS/floor.vmat"}]}]}`
+	rooms: [ROOMS]string
+	for &room, i in rooms {
+		room = gui_file(fmt.tprintf("shop/Assets/scenes/room_%d.scene", i + 10), WRONG)
+	}
+	// Which rooms are not as they were.
+	changed :: proc(rooms: []string) -> (n: int, last: string) {
+		for room in rooms {
+			if gui_read(room) != WRONG {
+				n += 1
+				last = room
+			}
+		}
+		return
+	}
+	asset_check_open_window()
+	check_scan(t, folder)
+	s := &app.asset_check
+	agree :: proc(t: ^testing.T, keys := false) {
+		gui_frames(.Asset_Check, 2)
+		app.asset_check.confirm_at -= ANSWER_AFTER_MS
+		if keys {
+			gui_key(.Asset_Check, sdl.K_RETURN, CTRL)
+		} else {
+			gui_click(t, .Asset_Check, clay.ID("check-apply"))
+		}
+		gui_settle(t, .Asset_Check, asset_check_busy)
+	}
+	search :: proc(text: string) {
+		ui = &windows[.Asset_Check]
+		field_set(&app.asset_check.list.filter, text)
+		gui_frames(.Asset_Check, 2)
+	}
+	search("room_12")
+	gui_click(t, .Asset_Check, clay.ID("check-fix-all"))
+	testing.expect_value(t, usecases.asset_fix_files(asset_check_report(), s.confirm[:]).all, 1)
+	agree(t)
+	n, last := changed(rooms[:])
+	testing.expectf(t, n == 1 && last == rooms[2], "the button changed %d files", n)
+	search("room_14")
+	gui_key(.Asset_Check, sdl.K_RETURN, CTRL)
+	agree(t, keys = true)
+	n, _ = changed(rooms[:])
+	testing.expectf(t, n == 2 && gui_read(rooms[4]) != WRONG, "the keys changed %d files", n - 1)
+	search("room_16")
+	gui_click(t, .Asset_Check, clay.ID("check-kind-fix", u32(ac.Kind.Case_Mismatch)))
+	agree(t)
+	n, _ = changed(rooms[:])
+	testing.expectf(t, n == 3 && gui_read(rooms[6]) != WRONG, "the group's button changed %d files", n - 2)
+
+	// All of them: each file is counted once, and the unused one stays.
+	search("")
+	gui_click(t, .Asset_Check, clay.ID("check-fix-all"))
+	testing.expect_value(t, usecases.asset_fix_files(asset_check_report(), s.confirm[:]).all, ROOMS - 3)
+	agree(t)
+	n, _ = changed(rooms[:])
+	testing.expect_value(t, n, ROOMS)
+	testing.expect(t, os.exists(unused), "Fix all put an unused file away")
+	_, there := gui_box(.Asset_Check, clay.ID("check-fix-all"))
+	testing.expect(t, !there, "Fix all is there for unused files alone")
+	// Ticked, it goes.
+	for f, i in asset_check_report().findings {
+		s.on[i] = f.absolute == unused
+	}
+	gui_frames(.Asset_Check, 2)
+	gui_click(t, .Asset_Check, clay.ID("check-fix-all"))
+	testing.expect_value(t, usecases.asset_fix_files(asset_check_report(), s.confirm[:]), usecases.Asset_Fix_Files{all = 1, away = 1})
+	agree(t)
+	testing.expect(t, !os.exists(unused), "the ticked file is not put away")
+}
+
 // Ctrl+Z is for what was done in this window; an older fix has its button, and
 // a question that names it.
 @(test)
@@ -214,8 +298,11 @@ project_check_asks_before_it_undoes_an_older_fix :: proc(t: ^testing.T) {
 	folder, unused := check_project()
 	asset_check_open_window()
 	fix :: proc(t: ^testing.T) {
+		slice.fill(app.asset_check.on[:], true)
+		gui_frames(.Asset_Check)
 		ui = &windows[.Asset_Check]
-		asset_check_ask(asset_check_fixable())
+		fixable, _ := asset_check_fixable()
+		asset_check_ask(fixable)
 		asset_check_fix_start()
 		gui_settle(t, .Asset_Check, asset_check_busy)
 	}

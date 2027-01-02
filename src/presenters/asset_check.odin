@@ -79,6 +79,22 @@ asset_check_summary :: proc(findings: []ac.Finding) -> string {
 	return fmt.tprintf("%s, %s, %d info", plural(counts[.Error], "error", "errors"), plural(counts[.Warning], "warning", "warnings"), counts[.Info])
 }
 
+// What fixes do to files, over the list of them: "3 files change, 2 files go to
+// .toolgun/asset-check."
+asset_fix_files_text :: proc(n: usecases.Asset_Fix_Files) -> string {
+	parts := make([dynamic]string, context.temp_allocator)
+	if n.changed > 0 {
+		append(&parts, fmt.tprintf("%s", plural(n.changed, "file changes", "files change")))
+	}
+	if n.compiled > 0 {
+		append(&parts, fmt.tprintf("%s compiled", plural(n.compiled, "file is", "files are")))
+	}
+	if n.away > 0 {
+		append(&parts, fmt.tprintf("%s put away in the project's .toolgun/asset-check", plural(n.away, "file is", "files are")))
+	}
+	return fmt.tprintf("%s.", strings.join(parts[:], ", ", context.temp_allocator))
+}
+
 // Asks before a fix run from before is undone, by its time: the folder of the
 // run is called by that in UTC (20270102-130346).
 asset_fix_question :: proc(run: string, region: ^datetime.TZ_Region, changes: int) -> string {

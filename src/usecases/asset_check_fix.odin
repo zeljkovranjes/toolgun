@@ -768,6 +768,43 @@ asset_fix_plan :: proc(report: ^Asset_Check_Report, findings: []int, allocator :
 	return out[:]
 }
 
+// How many files the fixes of these findings touch, each counted once: those
+// that change, those that are compiled, and those that are put away.
+Asset_Fix_Files :: struct {
+	all, changed, compiled, away: int,
+}
+
+asset_fix_files :: proc(report: ^Asset_Check_Report, findings: []int) -> (n: Asset_Fix_Files) {
+	What :: enum u8 {
+		Compiled,
+		Changed,
+		Away,
+	}
+	files := make(map[string]What, context.temp_allocator)
+	for i in findings {
+		fix := report.findings[i].fix
+		for e in fix.edits {
+			files[e.file] = max(files[e.file], What.Changed)
+		}
+		what := fix.kind == .Quarantine ? What.Away : fix.kind == .Compile ? .Compiled : .Changed
+		for file in fix.files {
+			files[file] = max(files[file], what)
+		}
+	}
+	for _, what in files {
+		switch what {
+		case .Changed:
+			n.changed += 1
+		case .Compiled:
+			n.compiled += 1
+		case .Away:
+			n.away += 1
+		}
+	}
+	n.all = len(files)
+	return
+}
+
 // Applies the fixes of the findings chosen, journaled for undo.
 asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset_Fix_Request, progress: ^Progress = nil) -> (result: Asset_Fix_Result, error: string) {
 	start := time.tick_now()

@@ -58,9 +58,10 @@ Asset_Check_State :: struct {
 	// Severities left out.
 	hidden:         bit_set[ac.Severity],
 	list:           List,
-	// The findings by what is wrong, and whose order it is.
+	// The findings by what is wrong, whose order it is, and the ticked ones.
 	order:          [dynamic]int,
-	ordered:        [^]ac.Finding,
+	ordered:        u64,
+	on:             [dynamic]bool,
 	only_fixable:   bool,
 	finding:        int,
 	notes_closed, changes_closed: bool,
@@ -349,29 +350,45 @@ asset_check_can_fix :: proc() -> bool {
 	return asset_check_current() && s.fixing == nil && s.undoing == nil && s.scanning == nil
 }
 
-// The findings with a fix that the list shows: what Fix all fixes.
-asset_check_fixable :: proc() -> []int {
+// The findings with a fix that are in sight: as the list has them, without what
+// its search and the switches leave out.
+@(private = "file")
+asset_check_in_sight :: proc() -> []int {
+	s := &app.asset_check
 	report := asset_check_report()
-	out := make([dynamic]int, context.temp_allocator)
-	if report == nil || !asset_check_current() || report.contract != "" {
+	if report == nil || !asset_check_current() || report.contract != "" || s.ordered != s.scanned.serial {
 		return nil
 	}
-	s := &app.asset_check
-	// As the list has them, without what its search hides.
-	if s.ordered == raw_data(report.findings) && len(s.order) == len(report.findings) {
-		for k in s.list.found {
-			if i := s.order[k]; report.findings[i].fix.kind != .None && asset_check_shown(report.findings[i]) {
-				append(&out, i)
-			}
-		}
-		return out[:]
-	}
-	for f, i in report.findings {
-		if f.fix.kind != .None && asset_check_shown(f) {
-			append(&out, i)
+	out := make([dynamic]int, context.temp_allocator)
+	for k in s.list.found {
+		if f := report.findings[s.order[k]]; f.fix.kind != .None && asset_check_shown(f) {
+			append(&out, s.order[k])
 		}
 	}
 	return out[:]
+}
+
+// What the blue button fixes: the ticked ones in sight, or without a tick all in
+// sight but the unused files. Those are put away only when asked for.
+asset_check_fixable :: proc() -> (findings: []int, ticked: bool) {
+	s := &app.asset_check
+	all := asset_check_in_sight()
+	out := make([dynamic]int, context.temp_allocator)
+	for i in all {
+		if s.on[i] {
+			append(&out, i)
+		}
+	}
+	if len(out) > 0 {
+		return out[:], true
+	}
+	report := asset_check_report()
+	for i in all {
+		if report.findings[i].kind != .Unused {
+			append(&out, i)
+		}
+	}
+	return out[:], false
 }
 
 // Asks before fixing: the confirmation lists what the fixes change.
@@ -524,12 +541,12 @@ asset_check_frame :: proc() {
 		asset_check_scan()
 	case len(app.asset_check.confirm) > 0 && act_cancel():
 		clear(&s.confirm)
-	case s.older != "" && key_pressed(sdl.K_ESCAPE):
+	case s.older != "" && act_cancel():
 		s.older = ""
 	case act(.Main):
 		if len(s.confirm) > 0 {
 			asset_check_agree()
-		} else if fixable := asset_check_fixable(); len(fixable) > 0 {
+		} else if fixable, _ := asset_check_fixable(); len(fixable) > 0 {
 			asset_check_ask(fixable)
 		} else if project, contract := asset_check_target(); !asset_check_current() && project != "" && (!s.model_mode || contract != "") && s.scanning == nil {
 			asset_check_scan()
@@ -649,24 +666,27 @@ asset_check_main :: proc() {
 					asset_check_older()
 				}
 				foot_state(busy)
-				fixable := report != nil && !s.model_mode ? len(asset_check_fixable()) : 0
+				fixable, ticked := asset_check_fixable()
 				switch {
 				case len(s.confirm) > 0:
 					if button("check-cancel", "Cancel") {
 						clear(&s.confirm)
 					}
 					act_tip(clay.ID("check-cancel"), .Close)
-					if main_button("check-apply", fmt.tprintf("Fix %s", presenters.plural(len(s.confirm), "problem", "problems")), enabled = asset_check_can_fix()) {
+					if main_button("check-apply", fmt.tprintf("Fix %s", presenters.plural(usecases.asset_fix_files(report, s.confirm[:]).all, "file", "files")), enabled = asset_check_can_fix()) {
 						asset_check_agree()
 					}
 				case report == nil:
 					if main_button("check-go", s.model_mode ? "Check model" : "Check project", enabled = (!s.model_mode || contract != "") && !busy) {
 						asset_check_scan()
 					}
-				case fixable > 0:
-					if main_button("check-fix-all", fmt.tprintf("Fix all %d…", fixable), enabled = !busy) {
-						asset_check_ask(asset_check_fixable())
+				case len(fixable) > 0:
+					files := presenters.plural(usecases.asset_fix_files(report, fixable).all, "file", "files")
+					if main_button("check-fix-all", fmt.tprintf(ticked ? "Fix ticked: %s…" : "Fix all: %s…", files), enabled = !busy) {
+						asset_check_ask(fixable)
 					}
+				case len(asset_check_in_sight()) > 0:
+					muted("Tick the unused files that are to be put away.", SIZE_SMALL)
 				}
 			}
 		}
@@ -683,10 +703,12 @@ asset_check_list :: proc(report: ^usecases.Asset_Check_Report) {
 	if len(report.findings) == 0 {
 		severity(.Success, "No problems found")
 	}
-	if s.ordered != raw_data(report.findings) || len(s.order) != len(report.findings) {
+	if s.ordered != s.scanned.serial {
 		// By what is wrong, the worst first.
-		s.ordered = raw_data(report.findings)
+		s.ordered = s.scanned.serial
 		clear(&s.order)
+		clear(&s.on)
+		resize(&s.on, len(report.findings))
 		for kind in presenters.kind_order(report.findings) {
 			for f, i in report.findings {
 				if f.kind == kind {
@@ -702,13 +724,16 @@ asset_check_list :: proc(report: ^usecases.Asset_Check_Report) {
 		}
 	}
 	of := List_Of {
-		count = len(s.order), version = u64(uintptr(s.ordered)) * 64 + u64(transmute(u8)s.hidden) * 2 + (s.only_fixable ? 1 : 0),
+		count = len(s.order), version = s.ordered * 64 + u64(transmute(u8)s.hidden) * 2 + (s.only_fixable ? 1 : 0),
 		name = proc(_: rawptr, i: int) -> string {return asset_check_report().findings[app.asset_check.order[i]].file},
 		words = proc(_: rawptr, i: int) -> string {return asset_check_report().findings[app.asset_check.order[i]].reason},
 		group = proc(_: rawptr, i: int) -> string {return ac.KINDS[asset_check_report().findings[app.asset_check.order[i]].kind].title},
 		skip = proc(_: rawptr, i: int) -> bool {return !asset_check_shown(asset_check_report().findings[app.asset_check.order[i]])},
 		head = asset_check_head,
 		one = "finding", many = "findings", height = 40,
+	}
+	if !s.model_mode {
+		of.tick = proc(_: rawptr, i: int) -> ^bool {return &app.asset_check.on[app.asset_check.order[i]]}
 	}
 	if v, open := list_open("check-row", &s.list, of, &at); open {
 		for i in v.rows {
@@ -783,7 +808,7 @@ asset_check_head :: proc(_: rawptr, first: int) {
 	report := asset_check_report()
 	kind := report.findings[s.order[first]].kind
 	chosen := make([dynamic]int, context.temp_allocator)
-	for i in asset_check_fixable() {
+	for i in asset_check_in_sight() {
 		if report.findings[i].kind == kind {
 			append(&chosen, i)
 		}
@@ -817,7 +842,7 @@ asset_check_row :: proc(v: ^List_View, report: ^usecases.Asset_Check_Report, ent
 	over := int(entry) == v.selected || hovered(clay.ID("check-row", u32(entry) + 1))
 	if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 		place := f.line > 0 ? fmt.tprintf("%s:%d", f.file, f.line) : f.file
-		room := px(asset_check_list_width() - ASSET_CHECK_THUMB - (over ? 180 : wide && f.fix.kind != .None ? 130 : 80))
+		room := px(asset_check_list_width() - ASSET_CHECK_THUMB - (v.tick != nil ? 24 : 0) - (over ? 180 : wide && f.fix.kind != .None ? 130 : 80))
 		label(elide(place, .Regular, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Regular, .None)
 		label(elide(f.reason, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
 	}
@@ -880,6 +905,9 @@ asset_check_confirmation :: proc() {
 				}
 			}
 		}
+	}
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, 0)}}) {
+		muted(presenters.asset_fix_files_text(usecases.asset_fix_files(asset_check_report(), s.confirm[:])))
 	}
 	if clay.UI(clay.ID("check-plan", u32(s.review_start)))({
 		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
