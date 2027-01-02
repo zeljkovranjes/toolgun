@@ -62,6 +62,7 @@ build/toolgun project check ./my_cool_game
 
 `project check` exits with code 1 if it finds a project error. Run `toolgun --help` for all commands, or `toolgun COMMAND --help` for one.
 
+- `toolgun walk creature.vmdl --speed 1.5 --as both` adds a walk to any model with legs, as an animation and as a component that steps on real ground.
 - `toolgun gibs crate.vmdl --pieces-only` writes only the broken pieces and their materials.
 - `toolgun check . --only damping` finds ragdoll bodies that stop in the air; `--fix damping` mends them.
 - `toolgun rig creature.fbx --profile existing --to creature.vmdl` keeps the file's bones and how they are turned, so its clips still play.

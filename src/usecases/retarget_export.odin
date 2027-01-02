@@ -498,6 +498,9 @@ Append_Request :: struct {
 	// Makes each clip on the model's skeleton (a retarget); without one, a
 	// clip is carried there by bone name.
 	maker:     Clip_Maker,
+	// The clips are the maker's own (a walk), under as_name: file is the model
+	// and need not hold any.
+	made:      bool,
 	// The rig the maker mapped, for the standing pose, mirrors and events.
 	target_rig: ^Retarget_Rig,
 	// The model was made by this run (a convert's copy): no backup of it.
@@ -535,6 +538,8 @@ Finished_Clip :: struct {
 	looping: bool,
 	extract: vmdl.Extract_Motion,
 	keys:    [][]i32,
+	// When its feet come down, where the maker knows; nil finds it.
+	steps:   []domain.Footstep_Event,
 }
 
 // Adds clips to vmdl_path, which must exist: a DMX each on the model's
@@ -582,7 +587,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	if source_error != "" {
 		return {}, source_error
 	}
-	if len(source.clips) == 0 {
+	if len(source.clips) == 0 && !request.made {
 		return {}, fmt.aprintf("%s holds no animation", filepath.base(source.path))
 	}
 	shared := 0
@@ -603,6 +608,10 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	}
 	indices := make([]int, len(request.clips), context.temp_allocator)
 	for want, k in request.clips {
+		if request.made {
+			indices[k] = k
+			continue
+		}
 		indices[k], error = requested_clip(source, want.clip)
 		if error != "" {
 			return {}, error
@@ -719,7 +728,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	anim_ids := make([]string, len(request.clips), context.temp_allocator)
 	used_files := make([dynamic]string, context.temp_allocator)
 	for want, k in request.clips {
-		info := source.clips[indices[k]]
+		info := request.made ? Clip_Info{name = want.as_name} : source.clips[indices[k]]
 		name, renamed := replaced_name, false
 		if replacing != .Own {
 			wanted := want.as_name != "" ? want.as_name : domain.clip_name_for(info.name, filepath.stem(source.path), len(source.clips))
@@ -898,7 +907,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		}
 		clips[k].frames, clips[k].fps = carried.frames, carried.fps
 		clips[k].looping, entries[k].looping = finished.looping, finished.looping
-		entries[k].footsteps, entries[k].foot_phases = clip_events(&markup, carried, contact_options)
+		entries[k].footsteps, entries[k].foot_phases = clip_events(&markup, carried, contact_options, known = finished.steps)
 		clips[k].footsteps = len(entries[k].footsteps)
 		entries[k].extract_motion = finished.extract
 		clips[k].extracted = finished.extract.bone

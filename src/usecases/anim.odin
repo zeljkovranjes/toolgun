@@ -21,6 +21,8 @@ Anim_Session :: struct {
 	// Where the contract is, or would be; found says it is there.
 	contract: string,
 	found:    bool,
+	// As the file has it, in millimetres.
+	said:     domain.Anim_Contract,
 	notes:    []string,
 }
 
@@ -63,6 +65,7 @@ anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path
 	if fit_error != "" {
 		append(&notes, fmt.aprintf("no weights: %s", fit_error))
 	}
+	session.said = contract
 	anim_read_body(&session, contract)
 	session.notes = notes[:]
 	return
@@ -85,6 +88,32 @@ anim_read_body :: proc(session: ^Anim_Session, contract: domain.Anim_Contract, a
 			v^ /= size
 		}
 	}
+}
+
+// The session with the feet that are apart from their legs hung on them, for a
+// tool that puts feet somewhere; apart is false when none are. What is made on
+// it goes back with domain.anim_unjoin.
+anim_joined :: proc(session: Anim_Session, allocator := context.allocator) -> (on: Anim_Session, join: domain.Anim_Join, apart: bool) {
+	context.allocator = allocator
+	on = session
+	join, apart = domain.anim_join_feet(session.body)
+	if !apart {
+		return
+	}
+	on.source.skeleton = join.skeleton
+	on.source.meshes = domain.anim_join_meshes(join, session.source.meshes)
+	if len(session.source.standing.bones) > 0 {
+		on.source.standing = domain.anim_join_pose(join, session.source.standing)
+	}
+	for &bone in on.mapping.bones {
+		bone = bone < 0 ? bone : join.to[bone]
+	}
+	on.ragdoll.bodies = slice.clone(session.ragdoll.bodies)
+	for &b in on.ragdoll.bodies {
+		b.bone = join.to[b.bone]
+	}
+	anim_read_body(&on, session.said)
+	return
 }
 
 @(private = "file")

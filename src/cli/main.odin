@@ -168,6 +168,10 @@ Usage:
                           [--add-hitbox BONE[:KEY=VALUE,...]] [--remove-hitbox NAME]
                           [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
+  toolgun walk MODEL [--speed M_S] [--as clip|live|both] [--to FILE] [--name walk]
+                          [--gait auto|walk|trot|run|pace|gallop|wave|ripple|tripod]
+                          [--step-height F] [--stride F] [--bob F] [--lean F] [--turn DEG_S]
+                          [--root-motion in-place|extract|keep] [--dry-run] [--json] [--engine DIR]
   toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]] [--clear]
                           [--soft X,Y,Z,NX,NY,NZ,RADIUS[,alone][,name=soft_1]] [--remove-soft BONE]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
@@ -469,6 +473,20 @@ all of it or one end, surface, and tags, what game code reads (tags=head helmet)
 --add-hitbox makes another one on a bone, --remove-hitbox leaves one out, and
 --keep-hitboxes takes the model's own hitboxes in place of fitted ones. It warns of
 bodies the model has with a linear_damping over 0.5, which slows them against the world.
+
+walk makes a walk for any model with legs: two, four, six, eight, an odd number, or
+with one missing. --speed is in metres a second; without it the speed suits the legs.
+Each foot stays where it is put until it lifts, and the body goes over the feet that
+stand. --gait auto takes the gait for the speed; too fast for the legs, it says how fast
+they go. --step-height, --stride, --bob and --lean are times what it does by itself
+(1), --turn walks a curve to the left (or right, below 0). --as clip (the default) adds
+a looping animation with footsteps to a .vmdl, which is backed up first, or writes --to
+a new .vmdl, or a clip alone as .fbx, .glb, .gltf, .bvh or .dmx. It walks in place;
+--root-motion extract moves it and has ModelDoc take the motion out, as a curve always
+does, and keep leaves it in. --as live writes NAME.walk beside the .vmdl and adds the
+Walk component (ToolgunWalk) to its project: put it on the object, and its feet step as
+the object moves, on slopes, stairs and moving platforms. Legs not found, or taken for
+arms, are named under feet in NAME.anim.json (toolgun anim check --save-contract).
 
 sway makes a rigged model's tail, hair, skirt and other loose parts move on their
 own on a bone-merged child renderer in s&box. It finds loose chains on creatures,
@@ -880,6 +898,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return anim_command(s, args[1:])
 	case "ragdoll":
 		return ragdoll_command(s, args[1:])
+	case "walk":
+		return walk_command(s, args[1:])
 	case "sway":
 		return sway_command(s, args[1:])
 	case "lod":

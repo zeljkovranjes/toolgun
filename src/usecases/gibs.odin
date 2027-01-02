@@ -755,7 +755,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 				written.prefab = join({folder, f.name})
 			}
 		}
-		component = gibs_component_path(s, layout)
+		component = component_path(s, layout, GIBS_COMPONENT_FILE)
 		if component == "" {
 			append(&notes, "the model is in no s&box project, so the Gibs component is not added to one: export into a project's Assets folder")
 		} else if now, ok := s.files.read_file(component, context.temp_allocator); !ok || string(now) != string(GIBS_COMPONENT) {

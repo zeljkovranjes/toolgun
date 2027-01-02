@@ -65,6 +65,9 @@ Anim_Foot :: struct {
 	chain: []int,
 	// The bone held: the heel's where the limb ends in a toe, else its last.
 	bone:  int,
+	// The foot itself where it is a bone apart from the leg (anim_join.odin);
+	// -1 where it is not.
+	loose: int,
 	// The skin it stands on, in Anim_Body.outline.
 	soles: []int,
 }
@@ -178,6 +181,7 @@ anim_body :: proc(skeleton, standing: Skeleton, meshes: []Mesh, profile: Body_Pr
 			body.ground = min(body.ground, linalg.dot(t.translation, up))
 		}
 	}
+	anim_loose_feet(&body, rest)
 	body.feet = anim_limb_ends(body, rest, .Leg)
 	body.hands = anim_limb_ends(body, rest, .Arm)
 	for foot in body.feet {
@@ -316,11 +320,15 @@ anim_limb_ends :: proc(body: Anim_Body, rest: []Transform, role: Limb_Role) -> [
 			slot  = limb.slot,
 			chain = bones[:last + 1],
 			bone  = bones[last],
+			loose = -1,
+		}
+		if at := limb.contact_bone; role == .Leg && at >= 0 && !slice.contains(bones, at) {
+			end.loose = at
 		}
 		soles := make([dynamic]int)
 		low := max(f32)
 		for p, k in body.outline {
-			if anim_below(body.skeleton, p.bone, end.bone) {
+			if anim_below(body.skeleton, p.bone, end.bone) || (end.loose >= 0 && anim_below(body.skeleton, p.bone, end.loose)) {
 				low = min(low, linalg.dot(p.rest, up))
 				append(&soles, k)
 			}
@@ -508,6 +516,10 @@ anim_find_stands :: proc(body: Anim_Body, take: ^Anim_Take) {
 	options := DEFAULT_FOOT_CONTACTS
 	options.uneven = take.rule.uneven
 	options.uneven_held = .2
+	// Seconds that suit a person are a whole step of something small.
+	quick := min(math.sqrt(body.size * body.meters / 9.81) / .3, 1)
+	options.fill_gap *= quick
+	options.min_contact *= quick
 	found := detect_foot_contacts(body.skeleton, take.clip, body.profile, options, body.standing, context.temp_allocator)
 	for foot, i in body.feet {
 		for leg in found.legs {

@@ -397,12 +397,12 @@ gibs_body_prefab :: proc(model_path, set_path, name: string) -> string {
 	return importer.write_prefab(&tree, root, model_path)
 }
 
-// The project's folder the component goes into, "" when the model is in none.
+// Where in its project a component goes, "" when the model is in none.
 @(private)
-gibs_component_path :: proc(s: Services, layout: Output_Layout) -> string {
+component_path :: proc(s: Services, layout: Output_Layout, file: string) -> string {
 	if !strings.equal_fold(filepath.base(layout.root), "Assets") {
 		return ""
 	}
 	project := hold_project(s, filepath.dir(layout.root), context.temp_allocator)
-	return project != "" ? join({project, GIBS_COMPONENT_FILE}) : ""
+	return project != "" ? join({project, file}) : ""
 }
