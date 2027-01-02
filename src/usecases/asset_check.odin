@@ -1157,7 +1157,7 @@ Fact_Cache :: struct {
 	size, modified:  i64,
 }
 
-CACHE_VERSION :: 12
+CACHE_VERSION :: 13
 
 @(private = "file")
 asset_check_cache_path :: proc(s: Services, project_dir: string) -> string {

@@ -60,7 +60,11 @@ build/toolgun project new "My Cool Game" --template game.playercontroller
 build/toolgun project check ./my_cool_game
 ```
 
-`project check` exits with code 1 if it finds a project error. Run `toolgun --help` for all commands.
+`project check` exits with code 1 if it finds a project error. Run `toolgun --help` for all commands, or `toolgun COMMAND --help` for one.
+
+- `toolgun gibs crate.vmdl --pieces-only` writes only the broken pieces and their materials.
+- `toolgun check . --only damping` finds ragdoll bodies that stop in the air; `--fix damping` mends them.
+- `toolgun rig creature.fbx --profile existing --to creature.vmdl` keeps the file's bones and how they are turned, so its clips still play.
 
 </details>
 

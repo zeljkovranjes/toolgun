@@ -20,6 +20,7 @@ rig_load_creature :: proc(w: ^domain.Rig_Wizard, character: ^domain.Rig_Characte
 
 // Unlike per-import quick repairs, a template belongs to an anatomy, not a
 // file. Positions are relative to the normalized mesh, not its file origin.
+// Rotations are x, y, z, w; a template of an older Toolgun has none.
 @(private)
 Creature_Template :: struct {
 	version: int,
@@ -28,6 +29,7 @@ Creature_Template :: struct {
 		name: string,
 		parent: int,
 		position: [3]f32,
+		rotation: [4]f32,
 	},
 }
 
@@ -69,7 +71,8 @@ rig_save_creature_template :: proc(s: Services, w: ^domain.Rig_Wizard, path: str
 	data := Creature_Template{version = 1, profile = domain.CREATURE_IDS[w.creature]}
 	data.bones = make(type_of(data.bones), len(w.creature_bones))
 	for b, i in w.creature_bones {
-		data.bones[i] = {b.name, b.parent, (w.anatomy.points[i].position-origin)/size}
+		q := b.rotation
+		data.bones[i] = {b.name, b.parent, (w.anatomy.points[i].position-origin)/size, {q.x, q.y, q.z, q.w}}
 	}
 	encoded, err := json.marshal(data, {pretty = true})
 	folder := filepath.dir(path)
@@ -105,7 +108,9 @@ rig_apply_creature_template :: proc(s: Services, w: ^domain.Rig_Wizard, path: st
 	bones := make([]domain.Rig_Bone, len(data.bones))
 	for b, i in data.bones {
 		name := strings.clone(b.name)
-		bones[i] = {role = name, name = name, parent = b.parent, position = origin + size*b.position, rotation = 1, deform = true}
+		r := b.rotation
+		rotation: quaternion128 = quaternion(x = r.x, y = r.y, z = r.z, w = r.w)
+		bones[i] = {role = name, name = name, parent = b.parent, position = origin + size*b.position, rotation = domain.rig_q_normalize(rotation), deform = true}
 	}
 	return domain.rig_creature_replace(w, kind, bones, true)
 }

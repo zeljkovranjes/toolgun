@@ -128,6 +128,9 @@ Source_Bone :: struct {
 	name:     string,
 	parent:   int,
 	position: [3]f32,
+	// How the joint is turned at rest, in the character's space: clips made for
+	// the file are keyed against it.
+	rotation: quaternion128,
 }
 
 // Authored glTF specular/glossiness inputs (SpecularGlossinessMaterial).

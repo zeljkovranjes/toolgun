@@ -177,6 +177,47 @@ Body_Markup :: struct {
 	drag: f32,
 }
 
+// The most drag a body takes that is not meant to hang in the air. s&box's
+// Human and Citizen have none: no body of theirs has a markup, which leaves
+// ModelDoc's 0. Drag is against the world, not against what a body lies on: at
+// this much it loses 40% of its speed in a second and falls no faster than 20
+// metres a second. Above it a thrown body visibly stops in the air.
+BODY_DRAG_LIMIT :: 0.5
+
+// A body over that limit, and where its text says so.
+Dragged_Body :: struct {
+	body:  string,
+	drag:  f32,
+	// The number in the text: [start, end).
+	start: int,
+	end:   int,
+}
+
+// The bodies over the limit that a parsed model's own text has. Sway's are left
+// out: theirs brings a chain to rest.
+dragged_bodies :: proc(root: kv3.Value, text: string, allocator := context.allocator) -> []Dragged_Body {
+	out := make([dynamic]Dragged_Body, allocator)
+	walk :: proc(node: kv3.Value, text: string, out: ^[dynamic]Dragged_Body) {
+		if is_disabled(node) || sway_is_folder(node) {
+			return
+		}
+		if kv3.get_string(node, "_class") == "PhysicsBodyMarkup" {
+			value, member, _ := member_of(node, "linear_damping")
+			drag, _ := kv3.value_number(value)
+			if drag > BODY_DRAG_LIMIT {
+				if start, end, found := kv3.member_span(text, member); found {
+					append(out, Dragged_Body{kv3.get_string(node, "target_body"), f32(drag), start, end})
+				}
+			}
+		}
+		for child in kv3.get_array(node, "children") {
+			walk(child, text, out)
+		}
+	}
+	walk(kv3.get(root, "rootNode"), text, &out)
+	return out[:]
+}
+
 Physics :: struct {
 	shapes:   []Physics_Shape,
 	// Only read, never written.

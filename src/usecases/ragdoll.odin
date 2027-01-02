@@ -116,6 +116,9 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 			}
 		}
 	}
+	if note := ragdoll_drag_note(session); note != "" {
+		append(&notes, note)
+	}
 	surfaces := make([dynamic]Ragdoll_Surface)
 	for shape in source.physics.shapes {
 		if shape.bone != "" && shape.surface != "" {
@@ -130,6 +133,35 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	}
 	session.notes = notes[:]
 	return session, ""
+}
+
+// What to know of bodies the model already has, its prefabs' among them, that a
+// linear_damping holds back; "" without any. Sway's need theirs.
+@(private = "file")
+ragdoll_drag_note :: proc(session: Ragdoll_Session) -> string {
+	names := make([dynamic]string, context.temp_allocator)
+	count := 0
+	next: for m in session.source.physics.markups {
+		if m.drag <= vmdl.BODY_DRAG_LIMIT {
+			continue
+		}
+		for b in session.swayed {
+			if vmdl.bone_name(session.source.skeleton.bones[b].name, context.temp_allocator) == m.body {
+				continue next
+			}
+		}
+		count += 1
+		if count <= 3 {
+			append(&names, fmt.tprintf("%s %g", m.body != "" ? m.body : "the whole model", m.drag))
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	if count > len(names) {
+		append(&names, fmt.tprintf("%d more", count - len(names)))
+	}
+	return fmt.aprintf("the model's bodies have a high linear_damping (%s), which slows them against the world: thrown they stop in the air, and lying on a moving platform they stay behind. s&box's own ragdolls have none. Masses written here bring none, and toolgun check --fix damping takes it out of the model", strings.join(names[:], ", ", context.temp_allocator))
 }
 
 // Reads again which bones Sway has bodies on: another window may have written or

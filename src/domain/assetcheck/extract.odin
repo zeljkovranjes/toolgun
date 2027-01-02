@@ -41,7 +41,7 @@ read_text_facts :: proc(text: string, format: Text_Format, ext: string, extensio
 	case .Kv3:
 		root := read_kv3(text, extensions, facts, allocator)
 		if ext == "vmdl" || ext == "vmdl_prefab" {
-			facts.source = read_model_source(root, allocator)
+			facts.source = read_model_source(root, text, allocator)
 		}
 	case .Kv1:
 		read_kv1(text, extensions, facts, allocator)

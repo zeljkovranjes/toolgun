@@ -195,6 +195,7 @@ Usage:
                           [--fade SECONDS] [--local-below INCHES]
                           [--second N] [--second-share PERCENT] [--second-health N]
                           [--prefab on|off] [--static on|off]
+                          [--pieces-only [--keep-settings]]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun face shapes FILE [--engine DIR]
   toolgun face transfer SOURCE TARGET --to NEW.vmdl [--markers FILE] [--save-markers FILE]
@@ -233,16 +234,20 @@ Usage:
                           [--add-collision] [--add-ragdoll] [--json] [--engine DIR]
   toolgun hook [on|off] [--restart-steam]
   toolgun run -- COMMAND...
+  toolgun help [COMMAND [SUB]]   The same as COMMAND SUB --help; without a command, all of this
 
 PATH is a .sbproj file or a folder in a project; the working directory when left out.
 The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
 For Source models, extract models/ and materials/ together and open the .mdl
 beside its .vvd and .dx90.vtx in rig or retarget.
-For rig, CREATURE is auto, quadruped, winged-humanoid, bird (includes bats),
-dragon, spider, insect, snake (includes worms), generic or existing. Creature
-detection starts from mesh geometry without using the old skeleton. Existing
-instead edits the source hierarchy and joint locations. Both solve new weights.
+
+rig fits bones and a skin to a mesh. CREATURE is auto, quadruped, winged-humanoid,
+bird (includes bats), dragon, spider, insect, snake (includes worms), generic or
+existing. Creature detection starts from mesh geometry without using the old
+skeleton. Existing instead edits the source hierarchy and joint locations, and
+keeps how each joint is turned, so the source's clips still play. Both solve new
+weights.
 A humanoid is stood up and turned to the front. If that goes wrong, --up keep
 leaves it as other programs show it, with +Y up, and --up AXIS stands it on
 another of those axes. --facing says which axis it then faces (+z leaves it).
@@ -250,12 +255,16 @@ another of those axes. --facing says which axis it then faces (+z leaves it).
 horn=X,Y,Z in centimetres after orientation. Templates save the editable tree
 relative to mesh bounds for reuse on similar bodies.
 
-FILE is a rig or clip: FBX, glTF/GLB (and VRM), BVH, an s&box VMDL (with its .skel
+retarget reads FILE, a rig or clip: FBX, glTF/GLB (and VRM), BVH, an s&box VMDL (with its .skel
 and .anim AnimGraph2 sources), Valve DMX, Source MDL, MMD (PMX, PMD, VMD, VPD),
-RenderWare (DFF, ANM, AN5) or EA ANT (CBA). retarget map shows
-which bone plays each humanoid role, the preset used and the body profile, and with
---target whether the motion fits that model. retarget check lists each mesh part's
-material and textures, found or not, and whether skinning deforms it at rest.
+RenderWare (DFF, ANM, AN5) or EA ANT (CBA).
+
+retarget map shows which bone plays each humanoid role, the preset used and the body
+profile, and with --target whether the motion fits that model.
+
+retarget check lists each mesh part's material and textures, found or not, and
+whether skinning deforms it at rest.
+
 retarget export makes a new s&box model of a file's mesh, materials, textures,
 skeleton and clips (all, or those --clips names); --trim keeps frames A to B of a
 clip, --cut removes them. --preset builds an AnimGraph2 graph on the original
@@ -266,14 +275,17 @@ selects between named meshes (first is the default, - hides the group).
 --material-group winter=Coat:Snow changes a material by name. Repeat any of
 these five options. --sway adds loose-bone physics and --fit-collision fits
 a single convex hull for picking. --dry-run validates without writing.
+
 retarget append adds one clip to a model that exists:
 a taken name gets a numbered suffix, the model is backed up first and nothing in it
 changes unless --replace names the clip to swap. Both read the model back after.
-Append and convert mark each clip as s&box's stock clips are marked: an AE_FOOTSTEP
+
+retarget marks each clip append and convert write as s&box's stock clips are: an AE_FOOTSTEP
 event where each foot comes down (found on the clip as written; --no-footsteps
 leaves them out), the AnimGraph2 clip's foot-down markers, looping when the first
 and last poses match, and motion extracted from the hips along the ground when the
 clip travels (--no-motion-extraction leaves the motion in the clip).
+
 retarget convert retargets FILE's clips (all, or those named) onto an s&box
 armature and writes them as a new VMDL of that armature (--to) or adds them to one
 (--append), the same way as append, then times each clip and reads the model back.
@@ -310,7 +322,7 @@ is retargeted and written instead, and a note says so.
 frame, the model's rest pose, or frame FRAME of sequence CLIP, as stock _delta clips
 are (an AnimSubtract; for AnimGraph2, an additive .anim). --mirror also writes
 <clip>_mirror: left and right swapped through the mapping and body profile (any
-rig), root motion and footsteps mirrored. retarget mirror writes one clip's mirror.
+rig), root motion and footsteps mirrored.
 When the source's limbs do not match the target's (a humanoid onto a dog), or with
 --mode patch, convert rebuilds the motion from clips on the target by patch matching:
 --examples names them (the target's own clips by default), --pair adds bone pairs to
@@ -332,10 +344,16 @@ following the source's bend in the air; heel and ball markers stay above each fl
 --foot-stiffness below 1 laying the sole flat; each wrist follows the source's
 (--hand-reach, 0 by default) relative to the chest or along the scaled path
 (--hand-mode calibrated); --reach-strength blends the result with the baseline.
+
+retarget mirror writes one clip's mirror, as --mirror of convert does.
+
 retarget mapping-export writes the mappings of two rigs (as convert maps them, or by
 --preset and --target-preset) as a Toyxyz Blender Retargeter bone mapping file, for
-its Import; mapping-import reads such a file onto two rigs and saves each side as a
+its Import.
+
+retarget mapping-import reads such a file onto two rigs and saves each side as a
 user preset, "NAME source" and "NAME target" (retarget presets lists their names).
+
 retarget smart-port brings a model's animation setup to another character as a new
 model, DIR/NAME.vmdl in the target's project, with its data in DIR/NAME_smart_port;
 neither model is changed and nothing is overwritten. Setup also accepts a skinned
@@ -360,6 +378,7 @@ misses; --root adds folders assets are looked up in. Clips are ported on as many
 threads as the free memory allows; --timing prints the time of each stage.
 --proportion-trick on (off by default) references the source's clips with a
 proportions layer over them instead of copying them when the skeletons match.
+
 retarget duo retargets two interacting characters together: each slot is a source
 and its character (TRACK: an index or the bone at its top, for a file holding two
 skeletons; two files play in sync) onto its own target (the source itself keeps its
@@ -448,7 +467,8 @@ gives it, else flesh. --hitbox changes one hitbox by its name (HB_head): radius 
 length as factors, move, start and end in centimetres FORWARD/LEFT/UP (2/0/-1.5) for
 all of it or one end, surface, and tags, what game code reads (tags=head helmet).
 --add-hitbox makes another one on a bone, --remove-hitbox leaves one out, and
---keep-hitboxes takes the model's own hitboxes in place of fitted ones.
+--keep-hitboxes takes the model's own hitboxes in place of fitted ones. It warns of
+bodies the model has with a linear_damping over 0.5, which slows them against the world.
 
 sway makes a rigged model's tail, hair, skirt and other loose parts move on their
 own on a bone-merged child renderer in s&box. It finds loose chains on creatures,
@@ -564,7 +584,11 @@ after it change them. The pieces go into a gibs folder beside the model, its hea
 their list into the VMDL (backed up first, nothing else in it changed) or, with --to,
 a new one, and a prefab with the prop beside it. The settings are kept in
 NAME.breakable.json: run again, it starts from them (--reset does not) and replaces
-the pieces of the last time. A mesh file needs --to.
+the pieces of the last time. A mesh file needs --to. --pieces-only writes the pieces
+alone, a prop's or a character's: each a model with its mesh, collision and mass in the
+gibs folder, and the materials they need. The model stays as it is, --to only names them
+(NEW.vmdl is not written), and there is no component, prefab or settings file, unless
+--keep-settings asks for the last. Run again, it replaces its own pieces.
 
 face copies facial expressions, visemes and blend shapes from a head that has
 them (SOURCE: FBX, glTF/GLB, VRM, DMX, an s&box model, or citizen for the
@@ -714,7 +738,10 @@ sources (stale) or not made yet (not-compiled), and with --compile what the
 engine's compiler refuses (compile-failed); textures larger than the model or
 UI they are drawn on needs (oversized), kept uncompressed (uncompressed) or
 without mips (no-mips), normal maps in a colour slot (normal-as-color); models
-without levels of detail (no-lods) or collision (no-collision); scenes too
+without levels of detail (no-lods) or collision (no-collision); bodies slowed
+against the world by a linear_damping over 0.5, so that they stop in the air when
+thrown and stay behind on a moving platform (damping; s&box's own ragdolls have
+none, and the bodies sway makes are left out); scenes too
 large to load fast (huge-scene); files with the same bytes (duplicate); and
 assets no scene, prefab, resource, code or the project's Resources reach
 (unused). References are followed through the project, its libraries, its
@@ -724,7 +751,7 @@ the project open, else the install's content worker); --compile-all compiles
 everything. --fix applies the fixes of the kinds named (or all) after listing
 them: references repointed to the file found by name or by the CRC its
 compiled file recorded, unused and duplicate files moved to the quarantine
-(.toolgun/asset-check/TIME/quarantine), textures downscaled, compiles run
+(.toolgun/asset-check/TIME/quarantine), textures downscaled, the damping set to 0, compiles run
 again, levels of detail and collision made by the LOD tool. A duplicate code
 names or the project ships as a file (Resources) stays; the other copies'
 references are repointed to it in the same change. Addons with no parent game
@@ -736,6 +763,7 @@ folder by size and time, so a check again reads only what changed (--no-cache
 reads all). Exit codes: 0 nothing at --fail-on (error by
 default) or worse, 1 something is, 2 a usage error, 3 the project could not be
 read.
+
 publish logs in to sbox.game through the running Steam client, with the Steam
 library of the s&box install, as the editor does; the login stays in memory.
 publish status shows the Steam name and the teams. publish model compiles what is
@@ -766,9 +794,22 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		fmt.eprint(USAGE)
 		return EXIT_USAGE
 	}
+	asked = args
+	if help_asked(args[1:]) && presenters.usage_known(USAGE, args[0]) {
+		fmt.print(presenters.usage_of(USAGE, args[0], args[1]))
+		return EXIT_OK
+	}
 	switch args[0] {
 	case "help", "-h", "--help":
-		fmt.print(USAGE)
+		if len(args) == 1 {
+			fmt.print(USAGE)
+			return EXIT_OK
+		}
+		asked = args[1:]
+		if !presenters.usage_known(USAGE, args[1]) {
+			return usage_error(fmt.tprintf("unknown command '%s'", args[1]))
+		}
+		fmt.print(presenters.usage_of(USAGE, args[1], len(args) > 2 ? args[2] : ""))
 		return EXIT_OK
 	case "--version":
 		v := usecases.toolgun_version(s)
@@ -886,9 +927,34 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 	return usage_error(fmt.tprintf("unknown command '%s'", args[0]))
 }
 
+// The command line being run, for usage_error to say how its command is used.
+@(private = "file")
+asked: []string
+
+// --help or -h anywhere among a command's arguments; what follows -- is
+// another program's.
+@(private = "file")
+help_asked :: proc(args: []string) -> bool {
+	for arg in args {
+		switch arg {
+		case "--":
+			return false
+		case "--help", "-h":
+			return true
+		}
+	}
+	return false
+}
+
 usage_error :: proc(message: string) -> int {
 	fmt.eprintfln("toolgun: %s\n", message)
-	fmt.eprint(USAGE)
+	if !presenters.usage_known(USAGE, asked[0]) {
+		fmt.eprintln("toolgun help lists every command.")
+		return EXIT_USAGE
+	}
+	sub := len(asked) > 1 ? asked[1] : ""
+	fmt.eprint(presenters.usage_lines(USAGE, asked[0], sub))
+	fmt.eprintfln("\n%s says more.", presenters.usage_help_command(USAGE, asked[0], sub))
 	return EXIT_USAGE
 }
 

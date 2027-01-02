@@ -28,10 +28,13 @@ Attachment :: struct {
 }
 
 @(private)
-model_mesh :: proc(w: ^Writer, file, name: string, filtered: bool) {
+model_mesh :: proc(w: ^Writer, file, name: string, filtered: bool, note := "") {
 	open_object(w, "")
 	str_member(w, "_class", "RenderMeshFile")
 	str_member(w, "name", name)
+	if note != "" {
+		str_member(w, "note", note)
+	}
 	str_member(w, "filename", file)
 	raw_member(w, "import_translation", "[ 0.0, 0.0, 0.0 ]")
 	raw_member(w, "import_rotation", "[ 0.0, 0.0, 0.0 ]")

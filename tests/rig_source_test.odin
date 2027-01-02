@@ -25,7 +25,7 @@ long_eared_character :: proc(mixamo := false) -> ^domain.Rig_Character {
 	bones := make([dynamic]domain.Rig_Source_Bone)
 	add :: proc(bones: ^[dynamic]domain.Rig_Source_Bone, mixamo: bool, valve, other: string, parent: int, position: [3]f32) -> int {
 		name := mixamo ? fmt.aprintf("mixamorig:%s", other) : fmt.aprintf("ValveBiped.Bip01_%s", valve)
-		append(bones, domain.Rig_Source_Bone{name, parent, position})
+		append(bones, domain.Rig_Source_Bone{name, parent, position, 1})
 		return len(bones) - 1
 	}
 	add(&bones, mixamo, "Pelvis", "Hips", -1, {0, 71, 0})
@@ -42,7 +42,7 @@ long_eared_character :: proc(mixamo := false) -> ^domain.Rig_Character {
 		append(&parts, box_mesh({sign * 9, 38, 0}, {5, 36, 5}), box_mesh({sign * 9, 5, 5}, {5, 5, 10}))
 		append(&parts, box_mesh({sign * 19, 107, 1}, {9, 5, 5}), box_mesh({sign * 36, 106, 1}, {9, 4, 4}))
 		append(&parts, box_mesh({sign * 50, 105, 2}, {7, 3, 6}))
-		append(&bones, domain.Rig_Source_Bone{fmt.aprintf("ear_%v", side), 5, {sign * 7, 148, 0}})
+		append(&bones, domain.Rig_Source_Bone{fmt.aprintf("ear_%v", side), 5, {sign * 7, 148, 0}, 1})
 		chain :: proc(bones: ^[dynamic]domain.Rig_Source_Bone, mixamo: bool, left, right: string, parent: int, valve, other: [4]string, positions: [4][3]f32) -> int {
 			b := parent
 			for p, i in positions {
@@ -431,7 +431,7 @@ rig_sfm_clothing_and_body_follow_one_skeleton :: proc(t: ^testing.T) {
 	clothing_joints := [7]int{0, 1, 2, 3, 11, 12, 13}
 	for name, i in ([7]string{"Waist", "Spine 1", "Spine 2", "Spine 4", "Collar L", "Arm L", "Elbow L"}) {
 		source := c.existing_bones[clothing_joints[i]]
-		append(&bones, domain.Rig_Source_Bone{name, i - 1, source.position})
+		append(&bones, domain.Rig_Source_Bone{name, i - 1, source.position, source.rotation})
 	}
 	clothing := len(bones)
 	for name, i in ([6]string{"Waist", "Spine 1", "Spine 2", "Spine 4", "Neck 1", "Head"}) {
@@ -451,7 +451,7 @@ rig_sfm_clothing_and_body_follow_one_skeleton :: proc(t: ^testing.T) {
 			append(&bones, b)
 		}
 	}
-	append(&bones, domain.Rig_Source_Bone{"Hair", clothing + 5, {7, 148, 0}}, domain.Rig_Source_Bone{"Belt", clothing, {0, 74, 3}})
+	append(&bones, domain.Rig_Source_Bone{"Hair", clothing + 5, {7, 148, 0}, 1}, domain.Rig_Source_Bone{"Belt", clothing, {0, 74, 3}, 1})
 	c.existing_bones = bones[:]
 	c.existing_skin = make([][]model.Source_Influence, len(c.meshes))
 	owners := [?]int{2, clothing + 5, len(bones) - 2, clothing + 6, clothing + 8, 5, 6, clothing + 13, len(bones) - 1, clothing + 14, clothing + 16, clothing + 19, clothing + 20, clothing + 21}
@@ -760,7 +760,7 @@ rig_clicks_on_head_and_front_turn_any_character_right :: proc(t: ^testing.T) {
 		// Two bones no skeleton has say where the face is and looks.
 		bones := make([dynamic]domain.Rig_Source_Bone)
 		append(&bones, ..c.existing_bones)
-		append(&bones, domain.Rig_Source_Bone{"face", 5, m * [3]f32{0, 122, 9}}, domain.Rig_Source_Bone{"looks", 5, m * [3]f32{0, 122, 19}})
+		append(&bones, domain.Rig_Source_Bone{"face", 5, m * [3]f32{0, 122, 9}, 1}, domain.Rig_Source_Bone{"looks", 5, m * [3]f32{0, 122, 19}, 1})
 		c.existing_bones = bones[:]
 		domain.rig_humanoid_normalize(c, nil, false, up, front)
 		return c

@@ -475,6 +475,81 @@ ragdoll_shapes_alone_leave_sway_its_bodies :: proc(t: ^testing.T) {
 	}
 }
 
+// Drag holds a body back against the world: told of by both tools, taken out by
+// the fix and put back by its undo. Sway's bodies need theirs, and a little
+// drag or a node that is switched off is nobody's business.
+@(test)
+dragged_bodies_are_told_of_and_mended :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	s := adapters.os_services()
+	put_file(t, join(root, "prop.sbproj"), `{"Title":"Prop","Type":"game","Org":"local","Ident":"prop"}`)
+	path := join(root, "Assets", "models", "prop", "prop.vmdl")
+	put_file(t, join(root, "Assets", "models", "prop", "prop.dmx"), two_bone_dmx(false))
+	nodes :: proc(own, sway: string) -> string {
+		return fmt.aprintf(`
+			{{ _class = "PhysicsShapeList" children = [ {{ _class = "PhysicsShapeSphere" parent_bone = "root" radius = 1.0 }}, {{ _class = "Folder" name = "Loose_bones" children = [ {{ _class = "Folder" name = "lid" children = [ {{ _class = "PhysicsShapeSphere" parent_bone = "lid" radius = 1.0 }} ] }} ] }} ] }},
+			{{ _class = "PhysicsBodyMarkupList" children = [
+				{{ _class = "PhysicsBodyMarkup" target_body = "root" mass_override = 4.0 linear_damping = %s angular_damping = 9.0 }},
+				{{ _class = "PhysicsBodyMarkup" target_body = "root" linear_damping = 8.0 disabled = true }},
+				{{ _class = "Folder" name = "Loose_bones" children = [ {{ _class = "Folder" name = "lid" children = [ {{ _class = "PhysicsBodyMarkup" target_body = "lid" linear_damping = %s }} ] }} ] }},
+			] }},`, own, sway)
+	}
+	tell :: proc(t: ^testing.T, s: usecases.Services, root, path: string) -> (report: usecases.Asset_Check_Report, found: int, noted: bool) {
+		error: string
+		report, error = usecases.asset_check(s, {path = root, no_cache = true, options = {only = {.High_Damping}}})
+		testing.expect_value(t, error, "")
+		session, open_error := usecases.ragdoll_open(s, path, "")
+		testing.expect_value(t, open_error, "")
+		for n in session.notes {
+			noted ||= strings.contains(n, "linear_damping") && strings.contains(n, "root 8")
+		}
+		return report, len(report.findings), noted
+	}
+	put_file(t, path, body_model("models/prop/prop.dmx", nodes("0.3", "2.5")))
+	report, found, noted := tell(t, s, root, path)
+	usecases.asset_check_free(&report)
+	testing.expect_value(t, found, 0)
+	testing.expect(t, !noted)
+
+	text := body_model("models/prop/prop.dmx", nodes("8.0", "2.5"))
+	put_file(t, path, text)
+	report, found, noted = tell(t, s, root, path)
+	defer usecases.asset_check_free(&report)
+	testing.expect(t, noted, "ragdoll says nothing of it")
+	if !testing.expect_value(t, found, 1) {
+		return
+	}
+	testing.expect_value(t, report.findings[0].severity, ac.Severity.Warning)
+	testing.expect_value(t, report.findings[0].line, 1 + strings.count(text[:strings.index(text, "8.0")], "\n"))
+	fixed, fix_error := usecases.asset_check_fix(s, &report, {findings = {0}})
+	testing.expect_value(t, fix_error, "")
+	for e in fixed.errors {
+		testing.expect_value(t, e, "no s&box install: nothing to compile with")
+	}
+	testing.expect_value(t, read_text(path), body_model("models/prop/prop.dmx", nodes("0.0", "2.5")))
+	undone, undo_error := usecases.asset_check_undo(s, root)
+	testing.expect(t, undo_error == "" && len(undone.errors) == 0)
+	testing.expect_value(t, read_text(path), text)
+
+	// What Toolgun writes itself has none, whatever stood there.
+	session, _ := usecases.ragdoll_open(s, path, "")
+	session.swayed = nil
+	ragdoll: domain.Ragdoll
+	ragdoll.bodies = make([]domain.Ragdoll_Body, 1)
+	ragdoll.bodies[0] = {name = "root", shape = .Sphere, radius = 1, mass = 4}
+	_, write_error := usecases.ragdoll_write(s, session, ragdoll, {no_backup = true}, "")
+	testing.expect_value(t, write_error, "")
+	doc, _ := vmdl.read(read_text(path), {})
+	for m in doc.physics.markups {
+		testing.expectf(t, m.body == "lid" || m.drag == 0, "%s is written with a drag of %g", m.body, m.drag)
+	}
+}
+
 // As xdotool's click and a tap on a touchpad came through on X11 with a
 // window manager: from the device and from the pointer, one after the other.
 @(test)

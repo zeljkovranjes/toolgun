@@ -374,7 +374,17 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			parent = bone_index[p] or_else -1
 		}
 		world := has_skin && s.bone_of[m] >= 0 ? s.bone_world[s.bone_of[m]] : rest_world(&s, m)
-		bones[b] = {name = s.objects[m].name, parent = parent, position = direction(axes, world[3].xyz) * unit_cm}
+		turned := linalg.MATRIX4F32_IDENTITY
+		for k in 0 ..< 3 {
+			axis := direction(axes, world[k].xyz)
+			turned[0, k], turned[1, k], turned[2, k] = axis.x, axis.y, axis.z
+		}
+		bones[b] = {
+			name     = s.objects[m].name,
+			parent   = parent,
+			position = direction(axes, world[3].xyz) * unit_cm,
+			rotation = model.transform_from_matrix(turned).rotation,
+		}
 	}
 	c.existing_bones = bones
 	c.has_existing_skin = has_skin
