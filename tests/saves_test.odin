@@ -256,6 +256,24 @@ convert_keeps_what_it_replaces :: proc(t: ^testing.T) {
 	}
 }
 
+// The file another program has open, as far as the next test goes: what may be
+// written differs from system to system.
+@(private = "file")
+locked_file: string
+
+// The files of a computer where locked_file cannot be written.
+@(private = "file")
+services_with_a_lock :: proc() -> usecases.Services {
+	s := adapters.os_services()
+	s.files.write_file = proc(path: string, data: []byte) -> bool {
+		return !domain.same_path(path, locked_file) && adapters.os_services().files.write_file(path, data)
+	}
+	s.files.copy_file = proc(from, to: string) -> bool {
+		return !domain.same_path(to, locked_file) && adapters.os_services().files.copy_file(from, to)
+	}
+	return s
+}
+
 // One file that cannot be written: none is put back and nothing is lost, and it
 // works once the file is free.
 @(test)
@@ -266,7 +284,7 @@ a_save_goes_back_whole_or_not_at_all :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(&arena)
 	root := temp_folder(t)
 	defer os.remove_all(root)
-	s := adapters.os_services()
+	s := services_with_a_lock()
 	put_file(t, join(root, "game.sbproj"), "{}")
 	source := join(root, "Assets", "sources", "bowl.obj")
 	put_file(t, source, bowl_obj())
@@ -280,9 +298,6 @@ a_save_goes_back_whole_or_not_at_all :: proc(t: ^testing.T) {
 		_, error = usecases.lod_write(usecases.save_note(s, &saved), session, usecases.lod_build(session, options), {to = to}, "")
 		usecases.save_noted(&saved)
 		return
-	}
-	locked :: proc(t: ^testing.T, path: string, yes: bool) {
-		testing.expect(t, os.chmod(path, yes ? os.Permissions{.Read_User} : {.Read_User, .Write_User}) == nil)
 	}
 	_, error := write(t, s, source, path, 1, 1)
 	testing.expect_value(t, error, "")
@@ -300,11 +315,11 @@ a_save_goes_back_whole_or_not_at_all :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, over != "", "no mesh was written over: the test tests nothing")
 	for stuck in ([]string{path, over}) {
-		locked(t, stuck, true)
+		locked_file = stuck
 		testing.expect(t, !usecases.save_put_back(s, &saved), "it says it was put back")
 		testing.expect(t, strings.contains(saved.problem, filepath.base(stuck)) && strings.contains(saved.problem, "Nothing was put back"), saved.problem)
 		same_texts(t, second, folder_texts(root))
-		locked(t, stuck, false)
+		locked_file = ""
 	}
 	// Somebody put one back by hand meanwhile.
 	put_file(t, over, first[over])
@@ -313,9 +328,9 @@ a_save_goes_back_whole_or_not_at_all :: proc(t: ^testing.T) {
 	}
 
 	// A save that stops halfway has its way back as well.
-	locked(t, path, true)
+	locked_file = path
 	saved, error = write(t, s, path, "", 4, 3)
-	locked(t, path, false)
+	locked_file = ""
 	testing.expect(t, error != "" && usecases.saved_over(&saved), "it did not stop: the test tests nothing")
 	testing.expect(t, usecases.save_put_back(s, &saved), saved.problem)
 	same_texts(t, first, folder_texts(root))
