@@ -452,7 +452,7 @@ lod_build :: proc(session: Lod_Session, options: Lod_Options, allocator := conte
 		stays := make([dynamic]domain.Collision_Solid, context.temp_allocator)
 		for shape in session.collision.shapes {
 			append(&own, shape.solid)
-			kept := follow && !shape.stays && vmdl.shape_kept(shape.name, options.keep)
+			kept := follow && collision_kept(session, shape, options.keep)
 			result.kept += kept ? 1 : 0
 			if shape.stays || kept {
 				append(&stays, shape.solid)
@@ -701,7 +701,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 	for f in lods.files {
 		append(&lod0, f.name)
 	}
-	spliced, splice_error := splice_levels(string(text), lods, {}, nil, add[:], lod0[:], result, session)
+	spliced, splice_error := splice_levels(s, string(text), lods, {}, nil, add[:], lod0[:], result, session)
 	if splice_error != "" {
 		return written, splice_error
 	}
@@ -716,7 +716,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 // model's own levels dropped, the new files added, the groups and the shape
 // list replaced.
 @(private = "file")
-splice_levels :: proc(text: string, lods: vmdl.Lod_Model, names: map[int]string, remove: []int, add: []vmdl.Lod_New_File, lod0: []string, result: Lod_Result, session: Lod_Session, physics_lists := vmdl.Physics_Lists{.Shapes}) -> (out: string, error: string) {
+splice_levels :: proc(s: Services, text: string, lods: vmdl.Lod_Model, names: map[int]string, remove: []int, add: []vmdl.Lod_New_File, lod0: []string, result: Lod_Result, session: Lod_Session, physics_lists := vmdl.Physics_Lists{.Shapes}) -> (out: string, error: string) {
 	out = text
 	if len(result.levels) > 0 {
 		groups := make([dynamic]vmdl.Lod_Group, context.temp_allocator)
@@ -737,7 +737,8 @@ splice_levels :: proc(text: string, lods: vmdl.Lod_Model, names: map[int]string,
 	if writes_collision(result) {
 		stem := strings.to_lower(filepath.stem(session.source.path), context.temp_allocator)
 		physics := collision_nodes(session, result.shapes, stem)
-		out, error = vmdl.splice_shapes(out, physics, result.keep)
+		content := Content{s, session.source.roots}
+		out, error = vmdl.splice_shapes(out, physics, result.keep, {load_prefab, &content})
 		if error == "" && physics_lists - {.Shapes} != {} {
 			out, error = vmdl.splice_physics(out, physics, physics_lists - {.Shapes})
 		}
@@ -799,7 +800,8 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 		left := now.bodies
 		own_left := 0
 		if into && now.bodies.shapes + now.bodies.joints > 0 {
-			rest, rest_error := vmdl.splice_shapes(text, {}, result.keep, context.temp_allocator)
+			content := Content{s, source.roots}
+			rest, rest_error := vmdl.splice_shapes(text, {}, result.keep, {load_prefab, &content}, context.temp_allocator)
 			if rest_error == "" && physics_lists - {.Shapes} != {} {
 				rest, rest_error = vmdl.splice_physics(rest, {}, physics_lists - {.Shapes}, context.temp_allocator)
 			}
@@ -809,7 +811,7 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 			if left, read_error = model_bodies(s, source.roots, rest, context.temp_allocator); read_error != "" {
 				return {}, read_error
 			}
-			own, own_error := vmdl.own_shapes(rest, {}, context.temp_allocator)
+			own, own_error := vmdl.own_shapes(rest, {load_prefab, &content}, context.temp_allocator)
 			if own_error != "" {
 				return {}, own_error
 			}
@@ -988,7 +990,7 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	written.notes = notes[:]
 	variant := ""
 	if into {
-		spliced, splice_error := splice_levels(text, lods, names, remove[:], add[:], lod0[:], result, session, physics_lists)
+		spliced, splice_error := splice_levels(s, text, lods, names, remove[:], add[:], lod0[:], result, session, physics_lists)
 		if splice_error != "" {
 			return written, splice_error
 		}

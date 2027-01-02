@@ -438,6 +438,44 @@ collide_checks_a_folder_and_fits_a_model :: proc(t: ^testing.T) {
 	testing.expectf(t, again.over == 0, "still %.2f in off", again.rows[0].off)
 }
 
+// A shape to keep that a prefab inside the list brings keeps the whole prefab;
+// another prefab there goes with what it holds.
+@(test)
+collide_keeps_a_prefab_whole :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	root := temp_folder(t)
+	defer os.remove_all(root)
+	s := adapters.os_services()
+	models := join(root, "Assets", "models")
+	block: Made
+	made_box(&block, {-24, -14, 0}, {24, 14, 30})
+	put_file(t, join(models, "block.obj"), made_obj(block))
+	shape :: proc(name: string, z: f32) -> string {
+		return fmt.aprintf(`{{ _class = "PhysicsShapeBox" name = "%s" parent_bone = "" surface_prop = "metal" origin = [ 0.0, 0.0, %f ] dimensions = [ 4.0, 4.0, 4.0 ] }},`, name, z)
+	}
+	put_file(t, join(models, "held.vmdl"), collide_model("", strings.concatenate({shape("pre_handle", 10), shape("other", 20)})))
+	put_file(t, join(models, "gone.vmdl"), collide_model("", shape("knob", 10)))
+	HELD :: `{ _class = "Prefab" target_file = "models/held.vmdl" },`
+	GONE :: `{ _class = "Prefab" target_file = "models/gone.vmdl" },`
+	path := join(models, "block.vmdl")
+	put_file(t, path, collide_model("models/block.obj", strings.concatenate({HELD, "\n", GONE, "\n", shape("own", 15)})))
+	session, open_error := usecases.lod_open(s, path, "")
+	testing.expect_value(t, open_error, "")
+	testing.expect_value(t, usecases.lod_read_collision(s, &session), "")
+	keep := []string{"handle"}
+	testing.expect_value(t, usecases.lod_keep_problem(session, keep), "")
+	result := usecases.lod_build(session, {no_lods = true, keep = keep, collision = domain.collision_defaults(.Follow)})
+	testing.expect_value(t, result.kept, 2)
+	written, write_error := usecases.lod_write(s, session, result, {}, "")
+	testing.expect_value(t, write_error, "")
+	testing.expect_value(t, written.replaced_shapes, 2)
+	after := read_text(path)
+	testing.expect(t, strings.contains(after, HELD) && !strings.contains(after, GONE) && !strings.contains(after, `"own"`), after)
+}
+
 // A prop whose shapes hang on its root bone, turned and moved: they are measured
 // where that bone has them, and the new hulls are on it too, in its frame.
 @(test)

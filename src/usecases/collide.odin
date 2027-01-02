@@ -27,6 +27,9 @@ Collision_Own :: struct {
 	bone:    string,
 	// A prefab or the base model brings it: new collision does not take its place.
 	stays:   bool,
+	// Which prefab inside the model's own shape list it is in, 0 for none: that
+	// stays or goes whole.
+	prefab:  int,
 }
 
 Model_Collision :: struct {
@@ -162,6 +165,7 @@ place_shapes :: proc(r: ^Shape_Reading, physics: vmdl.Physics, scale: f32, stays
 			tags    = shape.tags,
 			bone    = shape.bone,
 			stays   = stays,
+			prefab  = shape.prefab,
 		}
 		if len(own.solid.planes) == 0 {
 			append(&r.unread, fmt.aprintf("%s has no volume", shape.name != "" ? shape.name : "a shape"))
@@ -238,6 +242,7 @@ place_mesh :: proc(r: ^Shape_Reading, mesh: vmdl.Physics_Mesh, scale: f32, stays
 		tags    = mesh.tags,
 		bone    = mesh.bone,
 		stays   = stays,
+		prefab  = mesh.prefab,
 	}
 	before := len(r.shapes)
 	if mesh.class == .Mesh_File || mesh.class == .Mesh_From_Render {
@@ -456,6 +461,35 @@ lod_within :: proc(session: Lod_Session, meters: f64) -> f64 {
 	return (meters > 0 ? meters : domain.collision_within(f64(session.size) * unit)) / unit
 }
 
+// Whether one of the model's own shapes stays as it is: by its name, or with
+// another of its prefab.
+@(private)
+collision_kept :: proc(session: Lod_Session, own: Collision_Own, keep: []string) -> bool {
+	if own.stays || len(keep) == 0 {
+		return false
+	}
+	if own.prefab == 0 {
+		return vmdl.shape_kept(own.name, keep)
+	}
+	for other in session.collision.shapes {
+		if other.prefab == own.prefab && vmdl.shape_kept(other.name, keep) {
+			return true
+		}
+	}
+	return false
+}
+
+// What the model collides with now against what it draws, within the limit
+// (metres, 0 for what suits its size); known is false when it has no collision,
+// or some that cannot be read. Needs lod_read_collision.
+lod_collision_now :: proc(session: Lod_Session, within: f64) -> (measures: domain.Collision_Measures, over, known: bool) {
+	if len(session.collision.shapes) == 0 || len(session.collision.unread) > 0 {
+		return
+	}
+	measures = lod_build(session, {no_lods = true, within = within, measure = true, collision = {mode = .None}}).measures
+	return measures, domain.collision_over(measures.before, measures.within), measures.has_before
+}
+
 // What a user wants kept that no shape of the model's own is called; "" when
 // every word names one.
 lod_keep_problem :: proc(session: Lod_Session, keep: []string) -> string {
@@ -484,7 +518,7 @@ lod_keep_problem :: proc(session: Lod_Session, keep: []string) -> string {
 inherit_collision :: proc(session: Lod_Session, shapes: []domain.Collision_Shape, keep: []string, surface_chosen: bool) {
 	old := make([dynamic]Collision_Own, context.temp_allocator)
 	for own in session.collision.shapes {
-		if !own.stays && !vmdl.shape_kept(own.name, keep) {
+		if !own.stays && !collision_kept(session, own, keep) {
 			append(&old, own)
 		}
 	}
