@@ -177,8 +177,8 @@ anim_add_clips :: proc(s: Services, source: ^Retarget_Source, path: string, note
 		if open_error != "" {
 			return open_error
 		}
-		if other.kind == .DMX {
-			match_dmx_bones(other.skeleton, source.skeleton)
+		if other.kind == .DMX || other.kind == .BVH {
+			match_written_bones(other.skeleton, source.skeleton)
 		}
 		if len(other.clips) > 0 {
 			note, problem := clips_move(other.skeleton, file, source.skeleton, source.path)
