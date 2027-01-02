@@ -37,7 +37,7 @@ Shader_Quality_Request :: struct {
 	sets:      []Shader_Quality_Set,
 	// Writes the tiered shader, the sidecar and the C#.
 	write:     bool,
-	// Writes the bench too (editor C#: toolgun/Measure … tiers).
+	// Writes the bench too (editor C#: toolgun/Measure … levels).
 	bench:     bool,
 	// Moves the values one step from the bench's results.
 	tune:      bool,
@@ -185,7 +185,7 @@ shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator :
 	read_bench_results(s, &q)
 	if request.tune {
 		if !q.has_bench {
-			return q, fmt.aprintf("--tune needs the bench's results in %s: run the bench in s&box first (Editor menu toolgun → Measure %s tiers, in play mode)", q.bench_folder, q.plan.shader)
+			return q, fmt.aprintf("--tune needs the bench's results in %s: run the bench in s&box first (Editor menu toolgun → Measure %s levels, in play mode)", q.bench_folder, q.plan.shader)
 		}
 		q.tuned, q.settled = sq.tune(&q.plan, &q.bench)
 	}

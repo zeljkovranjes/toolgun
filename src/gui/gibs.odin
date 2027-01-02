@@ -865,7 +865,7 @@ gibs_cut_panel :: proc() {
 	}
 	if p, set := o.impact.?; set && result != nil && !result.character {
 		if row() {
-			label(fmt.tprintf("Hit at %.1f, %.1f, %.1f", p.x, p.y, p.z), ui.theme.text, SIZE_SMALL)
+			label(fmt.tprintf("Hit at %.1f, %.1f, %.1f (in)", p.x, p.y, p.z), ui.theme.text, SIZE_SMALL)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("gibs-impact-reset", "At its middle", size = SIZE_SMALL) {
 				o.impact = nil
@@ -1011,7 +1011,7 @@ gibs_physics_panel :: proc() {
 		s.settings.mass = mass
 		s.stale = true
 	}
-	s.stale |= int_scrub("gibs-hulls", "Max. hulls per piece", &s.settings.hulls, 1, 16)
+	s.stale |= int_scrub("gibs-hulls", "Shapes per piece", &s.settings.hulls, 1, 16)
 	if result == nil || !result.character {
 		if property_row("Whole model") {
 			at := int(s.settings.collision)

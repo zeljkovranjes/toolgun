@@ -913,7 +913,7 @@ this s&box doesn't have keeps the shader at High (sbox-public has none for
 fog). A post process's Render calls it (an existing component is patched, else
 NameEffect.cs is written); a material shader gets a scene system. --bench
 writes Editor/ShaderQuality NameQualityBench.cs: in play mode, Editor > toolgun
-> Measure ... tiers reads s&box's GPU profiler pass by pass over 300 frames at
+> Measure ... levels reads s&box's GPU profiler pass by pass over 300 frames at
 each tier, without the shader and at High again, at 1920x1080, and saves each
 tier's picture. toolgun finds the passes the shader changes and shows each
 tier's GPU time in them with its spread, what it saves against High (or that

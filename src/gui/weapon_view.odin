@@ -420,7 +420,7 @@ weapon_canvas :: proc() {
 				text = s.shown.error
 			case testing:
 				if !weapon.stats_apply(session.setup.type) {
-					text = "An item has no attack to test. Choose another kind under Weapon."
+					text = "An item has no attack to test. Choose another Kind under Weapon."
 				}
 			case wv.first == 0 && !s.shown.weapon.preview.has_fp:
 				text = "The file has no first-person arms: the viewmodel is the weapon alone, placed by the hold."

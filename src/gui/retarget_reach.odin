@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 
 import "../domain"
 import "../presenters"
@@ -51,8 +52,8 @@ reach_options :: proc() {
 		number_field(.Reach_Travel_Multiplier, &r.travel_multiplier, 0, 4)
 	}
 	if row() {
-		option_label("Hips up (m)", true)
-		number_field(.Reach_Hip_Offset, &r.hip_offset, -1, 1)
+		option_label("Hips up (cm)", true)
+		number_cm(.Reach_Hip_Offset, &r.hip_offset, 100)
 	}
 	tip("Lifts the hips. Less than 0 lowers them.")
 
@@ -151,8 +152,8 @@ reach_options :: proc() {
 			}
 		}
 		if row() {
-			option_label("Floor up (m)", true)
-			number_field(floor.field, floor.offset, -2, 2)
+			option_label("Floor up (cm)", true)
+			number_cm(floor.field, floor.offset, 200)
 		}
 	}
 	tip("Where the floor is: under the feet as the file has them, or at height zero.")
@@ -167,13 +168,24 @@ reach_options :: proc() {
 	}
 	for m in markers {
 		if row() {
-			option_label(fmt.tprintf("%s up (m)", m.name), r.floor_contact)
-			number_field(m.up, &m.marker.y, -0.5, 0.5)
+			option_label(fmt.tprintf("%s up (cm)", m.name), r.floor_contact)
+			number_cm(m.up, &m.marker.y, 50)
 		}
 		if row() {
-			option_label(fmt.tprintf("%s ahead (m)", m.name), r.floor_contact)
-			number_field(m.forward, &m.marker.z, -0.5, 0.5)
+			option_label(fmt.tprintf("%s ahead (cm)", m.name), r.floor_contact)
+			number_cm(m.forward, &m.marker.z, 50)
 		}
 	}
 	tip("Moves the two points of each foot that touch the floor: the heel, and the ball behind the toes.")
+}
+
+// Metres, shown in centimetres as all lengths of the tool are.
+@(private = "file")
+number_cm :: proc(which: Number_Option, meters: ^f32, most: f32) {
+	before := math.round(meters^ * 10000) / 100
+	cm := before
+	number_field(which, &cm, -most, most)
+	if cm != before {
+		meters^ = cm / 100
+	}
 }

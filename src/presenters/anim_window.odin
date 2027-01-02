@@ -11,16 +11,16 @@ import "../domain"
 ANIM_LIMIT_NAMES := [domain.Anim_Kind][2]string {
 	.Shake   = {"Trembling", "mm"},
 	.Jolt    = {"Jolts", "mm"},
-	.Flip    = {"Bones turned over", "deg"},
+	.Flip    = {"Bones turned over", "°"},
 	.Slide   = {"Sliding feet", "mm"},
 	.Float   = {"Feet above ground", "mm"},
-	.Twist   = {"Twisting feet", "deg"},
+	.Twist   = {"Twisting feet", "°"},
 	.Floor   = {"Under the floor", "mm"},
 	.Through = {"Parts inside", "mm"},
 	.Seam    = {"Loop's end", "mm"},
 	.Join    = {"Joining clips", "mm"},
 	.Balance = {"Out of balance", "weights"},
-	.Fall    = {"Falling", "m/s2"},
+	.Fall    = {"Falling", "m/s²"},
 }
 
 // Many findings of one kind in a line: of one part by its name, else by how

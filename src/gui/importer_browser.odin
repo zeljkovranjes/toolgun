@@ -296,11 +296,11 @@ import_source_begin :: proc(w: ^Import_Workspace, path: string) {
 import_blocked :: proc(w: ^Import_Workspace) -> string {
 	switch {
 	case w.opening != nil:
-		return "Opening source…"
+		return "Opening it…"
 	case w.opened == nil:
 		return "Open a project or a game first."
 	case len(w.chosen) == 0:
-		return "No assets in this source."
+		return "There are no assets in it."
 	case strings.trim_space(field_text(&w.output)) == "":
 		return "Choose the s&box project it goes into."
 	case w.selected == 0 && w.eligible == 0:
@@ -887,7 +887,7 @@ browser_list :: proc(b: ^Browser, catalog: ^importer.Catalog, room: f32) {
 	shown := browser_shown(b, catalog)
 	if len(shown) == 0 {
 		if clay.UI()({layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}}}) {
-			muted(len(catalog.assets) == 0 ? "No assets in this source." : "No assets match these filters.")
+			muted(len(catalog.assets) == 0 ? "There are no assets in it." : "Nothing here matches.")
 		}
 		return
 	}

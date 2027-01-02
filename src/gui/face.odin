@@ -711,7 +711,7 @@ face_overlay :: proc(side: int) {
 		floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}, pointerCaptureMode = .Passthrough},
 		backgroundColor = t.viewport,
 	}) {
-		label(side == FACE_SOURCE ? "Source" : "Target", t.text, SIZE_SMALL, .Semibold, .None)
+		label(side == FACE_SOURCE ? "From" : "Onto", t.text, SIZE_SMALL, .Semibold, .None)
 		label(elide(name, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, .Regular, .None)
 	}
 }
@@ -807,12 +807,12 @@ face_lists :: proc() -> bool {
 		border = {color = t.border, width = {top = 1}},
 	}) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			muted("Or drop the head with the shapes here first, then the target.", SIZE_SMALL)
+			muted("Or drop the head with the shapes here first, then the one that gets them.", SIZE_SMALL)
 		}
-		if button("face-drop-source", "Open source…") {
+		if button("face-drop-source", "From…") {
 			dialog_open_file(.Face_Source)
 		}
-		if button("face-drop-target", "Open target…") {
+		if button("face-drop-target", "Onto…") {
 			dialog_open_file(.Face_Target)
 		}
 	}
@@ -825,7 +825,7 @@ face_list_head :: proc(side: int) {
 	s := &app.face
 	if !face_none() && model_lists[face_list(s.listed)].open {
 		at := s.listed
-		if segmented("face-listed", {"Source", "Target"}, &at) {
+		if segmented("face-listed", {"From", "Onto"}, &at) {
 			model_lists[face_list(s.listed)].open = false
 			s.listed = at
 			model_lists[face_list(at)].open = true
@@ -937,7 +937,7 @@ face_shapes_panel :: proc() {
 		sh := &shapes[s.selected]
 		target := face_file(FACE_TARGET)
 		words := domain.face_quality_words(sh.quality, context.temp_allocator)
-		muted(fmt.tprintf("Moves up to %s", presenters.lod_length_text(sh.largest, target != nil ? target.unit_meters : 0)), SIZE_SMALL)
+		muted(fmt.tprintf("Moves up to %s", presenters.face_length_text(sh.largest, target != nil ? target.unit_meters : 0)), SIZE_SMALL)
 		if words != "" {
 			muted(words, SIZE_SMALL)
 		}
@@ -1015,7 +1015,7 @@ face_parts_panel :: proc() {
 			}
 		}
 		if index == 0 {
-			muted("No accessories covering the face.", SIZE_SMALL)
+			muted("Nothing covers the face.", SIZE_SMALL)
 		} else {
 			tip("They stay in the model.")
 		}
@@ -1116,7 +1116,7 @@ face_warnings_panel :: proc() {
 			}
 		}
 		if tr.unmatched > 0.1 {
-			warn(fmt.tprintf("%.0f%% of the target's face has no source triangle over it: it holds still. Check the markers.", tr.unmatched * 100))
+			warn(fmt.tprintf("%.0f%% of the face lies outside the one it comes from and holds still. Check the markers.", tr.unmatched * 100))
 			count += 1
 		}
 		missing := make([dynamic]string, context.temp_allocator)
@@ -1126,13 +1126,13 @@ face_warnings_panel :: proc() {
 			}
 		}
 		if len(missing) > 0 {
-			warn(fmt.tprintf("Not found on the target: %s. Place them by hand where the face has them.", strings.join(missing[:], ", ", context.temp_allocator)))
+			warn(fmt.tprintf("Not found on the head that gets them: %s. Place them by hand where the face has them.", strings.join(missing[:], ", ", context.temp_allocator)))
 			count += 1
 		}
 		for side in 0 ..< 2 {
 			head := side == 0 ? &tr.source : &tr.target
 			if head.eye_radii[0] > 0 && !head.eye_round[0] && side == 1 {
-				warn("The target's eyes are flat or painted: blinks squash them, as it has no lids to close.")
+				warn("Its eyes are flat or painted. A blink squashes them, as there are no lids to close.")
 				count += 1
 			}
 		}
@@ -1143,7 +1143,7 @@ face_warnings_panel :: proc() {
 			}
 		}
 		if len(result.visemes) == 0 {
-			warn("No visemes: the source's shapes follow no naming toolgun knows (ARKit, VRM, Oculus visemes, the Citizen's).")
+			warn("It cannot talk: Toolgun does not know the names of these shapes. It knows those of ARKit, VRM, Oculus and the Citizen.")
 			count += 1
 		}
 		if count == 0 {
@@ -1164,7 +1164,7 @@ face_markers_panel :: proc() {
 			s.markers = {}
 			s.stale = true
 		}
-		tip("Drag a marker on either head to refit. Esc deselects.")
+		tip("Drag a marker on either head, and the shapes are fitted again. Esc lets it go.")
 		source, ok_s := face_markers_of(FACE_SOURCE)
 		target, ok_t := face_markers_of(FACE_TARGET)
 		if !ok_s || !ok_t {
@@ -1175,11 +1175,11 @@ face_markers_panel :: proc() {
 		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_1, SPACE_1), childGap = pxu(SPACE_1)}}) {
 				column_head("Marker", 0)
-				column_head("Source", 52)
-				column_head("Target", 52)
+				column_head("From", 52)
+				column_head("Onto", 52)
 			}
 			state :: proc(m: domain.Face_Marker) -> string {
-				return !m.found ? "Missing" : m.manual ? "Manual" : "Auto"
+				return !m.found ? "Missing" : m.manual ? "By hand" : "Auto"
 			}
 			for l in domain.Face_Landmark {
 				i := int(l)

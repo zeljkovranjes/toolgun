@@ -422,23 +422,23 @@ lod_options :: proc() -> (options: usecases.Lod_Options, problem: string) {
 	hulls, vertices: f32
 	if s.collision == .Follow {
 		within: f32
-		if within, problem = number(&s.within, "Tolerance", 0.01, 1000); problem != "" {
+		if within, problem = number(&s.within, "Closer than", 0.0001, 10); problem != "" {
 			return
 		}
-		options.within = f64(within) / 100
-		if hulls, problem = number(&s.follow_hulls, "Hulls", 1, 4096); problem != "" {
+		options.within = f64(within)
+		if hulls, problem = number(&s.follow_hulls, "Most pieces", 1, 4096); problem != "" {
 			return
 		}
 	} else {
-		if hulls, problem = number(&s.hulls, "Hulls", 1, 256); problem != "" {
+		if hulls, problem = number(&s.hulls, "Most pieces", 1, 256); problem != "" {
 			return
 		}
-		if vertices, problem = number(&s.hull_vertices, "Vertices per hull", 4, 255); problem != "" {
+		if vertices, problem = number(&s.hull_vertices, "Points per piece", 4, 255); problem != "" {
 			return
 		}
 	}
 	if hulls != f32(int(hulls)) || vertices != f32(int(vertices)) {
-		return options, "Hulls and vertices per hull must be whole numbers."
+		return options, "Most pieces and Points per piece are whole numbers."
 	}
 	if hulls > 0 {
 		collision.max_hulls = int(hulls)
@@ -558,7 +558,8 @@ lod_command :: proc() -> string {
 		c.hulls = v
 	}
 	if v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.within))); ok {
-		c.within = v
+		// The command takes centimetres.
+		c.within = v * 100
 	}
 	if v, ok := strconv.parse_int(strings.trim_space(field_text(&s.hull_vertices))); ok {
 		c.hull_vertices = v
@@ -883,7 +884,7 @@ lod_fine_panel :: proc() {
 		tip("How many pixels off a level may look when it takes over. More switches sooner.")
 	}
 	if s.collision == .Hull || s.collision == .Hulls {
-		if mesh_number("lod-hull-vertices", "Points per hull", &s.hull_vertices, f32(domain.COLLISION_DEFAULTS.max_vertices), 1, 4, 255) {
+		if mesh_number("lod-hull-vertices", "Points per piece", &s.hull_vertices, f32(domain.COLLISION_DEFAULTS.max_vertices), 1, 4, 255) {
 			s.stale = true
 		}
 	}
@@ -944,9 +945,9 @@ lod_collision_panel :: proc() {
 	lod_collision_off()
 	#partial switch s.collision {
 	case .Follow:
-		suits := f32(domain.collision_within(f64(session.size * session.unit_meters)) * 100)
-		suits = math.round(suits * 10) / 10
-		if mesh_number("lod-within", "Closer than (cm)", &s.within, max(suits, 0.1), 0.1, 0.01, 1000) {
+		suits := f32(domain.collision_within(f64(session.size * session.unit_meters)))
+		suits = math.round(suits * 1000) / 1000
+		if mesh_number("lod-within", "Closer than (m)", &s.within, max(suits, 0.001), 0.001, 0.0001, 10) {
 			s.stale = true
 		}
 		if mesh_number("lod-follow-hulls", "Most pieces", &s.follow_hulls, domain.FOLLOW_MAX_HULLS, 1, 1, 4096) {
@@ -987,7 +988,7 @@ lod_collision_off :: proc() {
 				glyph(.Warning, SIZE_SMALL)
 			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(fmt.tprintf("%s: %s", name, presenters.collide_measure_text(off, within, unit)), ui.theme.text, SIZE_SMALL)
+				label(fmt.tprintf("%s: %s", name, presenters.collide_measure_text(off, within, unit, meters = true)), ui.theme.text, SIZE_SMALL)
 			}
 		}
 	}
@@ -1069,7 +1070,7 @@ lod_switches :: proc(session: ^usecases.Lod_Session, result: ^usecases.Lod_Resul
 		muted(fmt.tprintf("Max. error: %s%s", presenters.lod_length_text(l.error, session.unit_meters), l.limited ? " (limit reached)" : ""), SIZE_SMALL)
 	}
 	if count > 1 {
-		muted("Switch distances assume 1920 px and 60° FOV. The engine adjusts for screen size.", SIZE_SMALL)
+		muted("The distances are for a screen 1920 pixels wide and a view of 60°. s&box adjusts them to the player's screen.", SIZE_SMALL)
 	}
 }
 

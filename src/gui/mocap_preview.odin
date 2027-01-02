@@ -43,7 +43,7 @@ mocap_read :: proc(pipe: ^os.File, data: []u8) -> bool {
 mocap_packet :: proc(pipe: ^os.File) -> (size: int, problem: string) {
 	n: i32
 	if !mocap_read(pipe, mem.ptr_to_bytes(&n)) {
-		return 0, "The preview worker stopped unexpectedly."
+		return 0, "The program that reads videos stopped. Try again."
 	}
 	if n < 0 && n >= -65536 {
 		message := make([]u8, -int(n))
@@ -52,7 +52,7 @@ mocap_packet :: proc(pipe: ^os.File) -> (size: int, problem: string) {
 		}
 	}
 	if n <= 0 {
-		return 0, "Invalid preview data. Check the installed mocap worker."
+		return 0, "The program that reads videos gave nothing usable. Install Toolgun again."
 	}
 	return int(n), ""
 }
@@ -77,7 +77,7 @@ mocap_stream_run :: proc(job: ^Job, s: usecases.Services) -> string {
 	os.close(input)
 	os.close(output)
 	if err != nil {
-		return fmt.aprintf("Could not start the preview: %s", os.error_string(err))
+		return fmt.aprintf("The video could not be opened: %s", os.error_string(err))
 	}
 	defer {
 		_, _ = os.process_wait(child)
@@ -91,17 +91,17 @@ mocap_stream_run :: proc(job: ^Job, s: usecases.Services) -> string {
 	if !mocap_read(read, mem.slice_to_bytes(header[:])) || n > 10_000_000 ||
 	   header.x < 0 || header.x > 960 || header.y < 1 || header.y > 1024 {
 		_ = os.process_kill(child)
-		return "Invalid recording header. Check the installed mocap worker."
+		return "The program that reads videos does not fit this Toolgun. Install Toolgun again."
 	}
 	stream.width, stream.height, stream.limit = int(header.x), int(header.y), int(header.z)
 	stream.times = make([]f64, n + 1)
 	if !mocap_read(read, mem.slice_to_bytes(stream.times)) {
-		return "Could not read the recording timestamps."
+		return "The times of the recording's frames could not be read."
 	}
 	if stream.width == 0 {
 		stream.parents = make([]i32, stream.height)
 		if !mocap_read(read, mem.slice_to_bytes(stream.parents)) {
-			return "Could not read the recording skeleton."
+			return "The bones in the recording could not be read."
 		}
 		stream.pose = make([][3]f32, stream.height)
 		stream.shown_pose = make([][3]f32, stream.height)
@@ -111,7 +111,7 @@ mocap_stream_run :: proc(job: ^Job, s: usecases.Services) -> string {
 	for timestamp, i in stream.times {
 		if math.is_nan(timestamp) || math.is_inf(timestamp) || timestamp < 0 || i > 0 && timestamp <= stream.times[i - 1] {
 			_ = os.process_kill(child)
-			return "The recording needs strictly increasing frame times. Re-export the source and try again."
+			return "The times of the recording's frames go backwards. Save the video again in another program."
 		}
 	}
 	event: sdl.Event
@@ -121,7 +121,7 @@ mocap_stream_run :: proc(job: ^Job, s: usecases.Services) -> string {
 	_ = sdl.PushEvent(&event)
 	for !usecases.progress_cancelled(&job.progress) {
 		if _, write_err := os.write(write, mem.ptr_to_bytes(&stream.frame)); write_err != nil {
-			return "Lost the preview worker."
+			return "The program that reads videos is gone. Try again."
 		}
 		size, error := mocap_packet(read)
 		if error != "" {
@@ -133,7 +133,7 @@ mocap_stream_run :: proc(job: ^Job, s: usecases.Services) -> string {
 		}
 		if size != len(bytes) || !mocap_read(read, bytes) {
 			_ = os.process_kill(child)
-			return "Incomplete preview frame."
+			return "A picture of the video came in half. Try again."
 		}
 		sync.atomic_store(&stream.ready, true)
 		_ = sdl.PushEvent(&event)

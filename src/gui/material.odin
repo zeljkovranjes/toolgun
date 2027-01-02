@@ -883,7 +883,7 @@ SIZE_CHOICES := [?]string{"As all", "Original", "4k", "2k", "1k", "512"}
 @(private = "file")
 NORMAL_CHOICES := [?]string{"As all", "Auto", "OpenGL", "DirectX", "Keep", "Flip"}
 @(private = "file")
-BLEND_CHOICES := [?]string{"Source", "Opaque", "Mask", "Translucent", "Additive"}
+BLEND_CHOICES := [?]string{"As it was", "Opaque", "Mask", "Translucent", "Additive"}
 
 @(private = "file")
 material_override_panel :: proc(all: []mat.Material, shown: []i32) {

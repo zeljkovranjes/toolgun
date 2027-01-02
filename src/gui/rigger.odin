@@ -2047,9 +2047,9 @@ rigger_send_character :: proc(path, caption: string) {
 	}
 	open := false
 	if s.confirm_original {
-		muted("Replace unsaved mapping or clip edits in Retargeter?", SIZE_SMALL)
+		muted("The Retargeter has changes that are not saved. They would be lost.", SIZE_SMALL)
 		if row() {
-			open = button("rigger-replace-target", "Discard them and open")
+			open = button("rigger-replace-target", "Open it all the same")
 			if button("rigger-keep-edits", "Cancel") {
 				s.confirm_original = false
 			}

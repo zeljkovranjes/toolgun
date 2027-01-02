@@ -17,10 +17,12 @@ cm_text :: proc(length, unit_meters: f64) -> string {
 	return fmt.tprintf("%.1f cm", length * unit_meters * 100)
 }
 
-// "12.4 cm into open air, 3% bare", or that it fits.
-collide_measure_text :: proc(m: domain.Collision_Measure, within, unit_meters: f64, allocator := context.temp_allocator) -> string {
+// "12.4 cm into open air, 3% bare", or that it fits. The window says metres, as
+// for all its other lengths.
+collide_measure_text :: proc(m: domain.Collision_Measure, within, unit_meters: f64, allocator := context.temp_allocator, meters := false) -> string {
 	bare := m.bare > domain.COLLISION_BARE ? fmt.tprintf(", %.0f%% of the surface bare", max(m.bare * 100, 1)) : ""
-	return fmt.aprintf("%s into open air%s", cm_text(m.reach, unit_meters), bare, allocator = allocator)
+	reach := meters ? fmt.tprintf("%.3f m", m.reach * unit_meters) : cm_text(m.reach, unit_meters)
+	return fmt.aprintf("%s into open air%s", reach, bare, allocator = allocator)
 }
 
 // The collision before and after a fit, and what was kept; "" when it was not

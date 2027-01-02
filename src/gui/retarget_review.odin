@@ -791,6 +791,8 @@ number_field :: proc(which: Number_Option, value: ^f32, low, high: f32) {
 		step = 0.001
 	case .Fabrik_Tolerance:
 		step = 0.00001
+	case .Reach_Hip_Offset, .Reach_Source_Floor_Offset, .Reach_Target_Floor_Offset, .Reach_Heel_Up, .Reach_Heel_Forward, .Reach_Ball_Up, .Reach_Ball_Forward:
+		step = 0.5
 	}
 	if scrub("retarget-option", "", value, step, low, high, u32(which)) {
 		options_changed()

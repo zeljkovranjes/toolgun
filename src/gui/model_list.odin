@@ -952,6 +952,9 @@ model_list_menu :: proc(id: Model_List_Id, element, face: string, width: f32) ->
 	if choice_menu(&l.menu, element, &open, names, &at, width, notes, face, MODEL_MENU_WIDTH) && at >= 0 {
 		picked = model_list_pick(&rows[l.shown[at]])
 	}
+	if face == "" && !open && hovered(clay.ID(element)) {
+		tooltip("In this project", .Regular)
+	}
 	if open != (l.menu_of == element) {
 		l.menu_of = open ? strings.clone(element) : ""
 	}

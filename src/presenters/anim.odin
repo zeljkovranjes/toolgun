@@ -38,14 +38,9 @@ ANIM_KIND_HEADS := [domain.Anim_Kind]string {
 	.Fall    = "Falls wrong",
 }
 
-// A distance in the unit a person would say it in.
+// A distance in millimetres, as the limits of NAME.anim.json are.
 distance_text :: proc(mm: f32) -> string {
-	switch {
-	case abs(mm) >= 1000:
-		return fmt.tprintf("%.2f m", mm / 1000)
-	case abs(mm) >= 100:
-		return fmt.tprintf("%.1f cm", mm / 10)
-	case abs(mm) >= 10:
+	if abs(mm) >= 10 {
 		return fmt.tprintf("%.0f mm", mm)
 	}
 	return fmt.tprintf("%v mm", math.round(mm * 10) / 10)

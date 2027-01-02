@@ -488,11 +488,11 @@ shader_blocked :: proc() -> string {
 	case strings.trim_space(field_text(&s.path)) == "":
 		return "Choose a shader or drop one here."
 	case q == nil:
-		return s.error != "" ? s.error : "Read the shader before writing tiers."
+		return s.error != "" ? s.error : "The shader has to be read first."
 	case len(q.analysis.parts) == 0:
-		return "Nothing in this shader changes by tier."
+		return "There is nothing in this shader to make cheaper."
 	case len(q.program.units) > 0 && !q.program.units[0].vfx && !sq.specialized(&q.program.units[0]):
-		return "Open the main shader rather than an include or library to write tiers."
+		return "This file is only a part of a shader. Open the .shader that includes it."
 	}
 	for &v in s.values {
 		if _, ok := shader_values(&v); !ok {
@@ -564,7 +564,7 @@ shader_header :: proc() {
 	if workbar() {
 		open_button("shader-choose", .Shader_File)
 		if strings.trim_space(field_text(&s.path)) != "" {
-			if row := model_list_menu(.Shader, "shader-project-list", "", 36); row != nil {
+			if row := model_list_menu(.Shader, "shader-project-list", "In this project", 136); row != nil {
 				shader_open(row.path)
 			}
 		}
@@ -775,7 +775,7 @@ shader_parts :: proc(q: ^usecases.Shader_Quality) {
 		numbers(q.analysis.kind == .Compute ? "Loop passes / thread" : "Loop passes / pixel", passes, column_width)
 	}
 	if len(dead_holders) > 0 {
-		text := fmt.tprintf("Dimmed counts run inside %s, disabled at those tiers.", strings.join(dead_holders[:], ", ", context.temp_allocator))
+		text := fmt.tprintf("The grey numbers belong to %s, which is off at those levels.", strings.join(dead_holders[:], ", ", context.temp_allocator))
 		muted(break_long_words(text, .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
 	}
 }
@@ -788,13 +788,13 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 	if column(SPACE_2) {
 		if !q.has_bench {
 			if s.bench {
-				text := fmt.tprintf("After writing tiers, press Play in s&box and run Editor → toolgun → Measure %s tiers. Reload to compare results.", q.plan.shader)
+				text := fmt.tprintf("Save the shader, press Play in s&box and choose Editor → toolgun → Measure %s levels. Then click Reload here.", q.plan.shader)
 				muted(break_long_words(text, .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
 				if q.bench_folder != "" {
 					path_line("shader-bench-folder", q.bench_folder, t.text_muted)
 				}
 			} else {
-				muted("Enable the editor benchmark in Output to measure GPU time and image quality.", SIZE_SMALL)
+				muted("To find out, tick Also save a speed test for the editor under Fine-tune.", SIZE_SMALL)
 			}
 			return
 		}
@@ -802,13 +802,13 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				muted(fmt.tprintf("%s · %d × %d", q.bench.when_, q.bench.width, q.bench.height), SIZE_SMALL)
 			}
-			if button("shader-tune", "Tune from bench", enabled = s.writing == nil && shader_blocked() == "") {
+			if button("shader-tune", "Set the numbers by it", enabled = s.writing == nil && shader_blocked() == "") {
 				shader_write(tune = true)
 			}
 		}
 		// Keep comparable columns aligned. On small windows the remaining
 		// metrics move under the table, alongside the selected case.
-		headers := [?]string{"Tier", "Shader ms", "Frame ms", "SSIM", "SD", "PSNR dB", "Changed", "Saved vs High"}
+		headers := [?]string{"Level", "Shader (ms)", "Frame (ms)", "Alike", "Varies", "PSNR (dB)", "Changed", "Faster than High"}
 		widths := [?]f32{0, 72, 68, 56, 56, 64, 64, 272}
 		n := shader_room() >= 820 ? 8 : shader_room() >= 540 ? 7 : 4
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(8, 0), childGap = pxu(4)}}) {
@@ -852,10 +852,10 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 		if s.shown >= 0 && s.shown < len(q.bench.cases) {
 			c := &q.bench.cases[s.shown]
 			if n == 4 {
-				label(fmt.tprintf("SD %.3f ms · PSNR %s dB · Changed %s", c.effect.sd, presenters.psnr_text(c^), presenters.changed_text(c^)), t.text, SIZE_SMALL, .Regular)
+				label(fmt.tprintf("Varies %.3f ms · PSNR %s dB · Changed %s", c.effect.sd, presenters.psnr_text(c^), presenters.changed_text(c^)), t.text, SIZE_SMALL, .Regular)
 			}
 			if n < 8 && c.tier >= 0 && c.tier < 3 {
-				label(fmt.tprintf("Saved vs High: %s", presenters.saving_text(&q.bench, c)), t.text, SIZE_SMALL)
+				label(fmt.tprintf("Faster than High: %s", presenters.saving_text(&q.bench, c)), t.text, SIZE_SMALL)
 			}
 			caption := fmt.tprintf("%s (%s)", c.name, c.image)
 			if c.tier == 3 {
@@ -867,7 +867,7 @@ shader_measured :: proc(q: ^usecases.Shader_Quality) {
 			}
 		}
 		muted(break_long_words(presenters.bench_passes_text(&q.bench), .Regular, pxu(SIZE_SMALL), px(shader_room())), SIZE_SMALL)
-		muted("SD is the frame-to-frame spread. SSIM and PSNR compare each image with High.", SIZE_SMALL)
+		muted("Varies is how much the time differs from frame to frame, in ms. Alike (SSIM, 1 is the same), PSNR and Changed compare each picture with that of High.", SIZE_SMALL)
 		for line in presenters.bench_verdicts(&q.bench) {
 			muted(line, SIZE_SMALL)
 		}
@@ -972,7 +972,7 @@ shader_side :: proc() {
 						if choices("shader-mode", {"Combo", "Attribute"}, &s.mode) {
 							s.chosen = true
 						}
-						tip(s.mode == 0 ? "One variant for each level. Loops can unroll and features can switch off." : "One variant for all. Loops stay as they are and materials control features.")
+						tip(s.mode == 0 ? "One shader for each level, so features can be off in the lower ones." : "One shader for all levels. Loops stay as they are and materials decide on features.")
 					}
 				}
 				_ = check("shader-bench", "Also save a speed test for the editor", &s.bench)

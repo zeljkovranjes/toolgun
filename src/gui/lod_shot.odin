@@ -14,7 +14,7 @@ import "../presenters"
 //   --lod-model PATH        the model opened
 //   --lod-levels TEXT       the Levels field (percents)
 //   --lod-collision MODE    hulls, follow, hull, box, sphere, capsule or none
-//   --lod-within CM         Follow's tolerance
+//   --lod-within M          Follow's tolerance
 //   --lod-level N           the level shown
 //   --lod-distance METRES   the distance it is seen from (picks the level)
 //   --lod-hulls on|off      the collision drawn over it
