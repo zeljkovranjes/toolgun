@@ -73,7 +73,7 @@ send_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Send, "toolgun · Send to Movie Maker", size, {720, 520}) {
+	if !window_open(.Send, "toolgun · Movie Maker", size, {720, 520}) {
 		return
 	}
 	if s.started {

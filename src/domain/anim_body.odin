@@ -67,6 +67,9 @@ Anim_Foot :: struct {
 	bone:  int,
 	// The skin it stands on, in Anim_Body.outline.
 	soles: []int,
+	// How high the bone is over the ground when it stands, which is all there
+	// is to go by without skin.
+	clear: f32,
 }
 
 Anim_Body :: struct {
@@ -87,6 +90,11 @@ Anim_Body :: struct {
 	// How far the farthest skin each bone moves is from its joint: what a
 	// turn of the bone is seen by.
 	reach:    []f32,
+	// Whether a bone moves any skin: a marker or an IK target does not show.
+	seen:     []bool,
+	// The ground is where the model's own space has it, as in an s&box model;
+	// else a clip's feet may show it is elsewhere.
+	grounded: bool,
 	// The bones each bone moves, itself included.
 	carried:  []int,
 	// The skin's outermost points, bone by bone.
@@ -119,11 +127,11 @@ SOLE :: f32(.04)
 
 // Reads a model for the animation tools. ragdoll gives the weights: its
 // bodies' masses, spread over the skin they move (no bodies: the skin's).
-anim_body :: proc(skeleton, standing: Skeleton, meshes: []Mesh, profile: Body_Profile, hips: int, ragdoll: Ragdoll, contract: Anim_Contract, allocator := context.allocator) -> (body: Anim_Body) {
+anim_body :: proc(skeleton, standing: Skeleton, meshes: []Mesh, profile: Body_Profile, hips: int, ragdoll: Ragdoll, contract: Anim_Contract, grounded := false, allocator := context.allocator) -> (body: Anim_Body) {
 	context.allocator = allocator
 	n := len(skeleton.bones)
 	body.skeleton, body.standing, body.contract = skeleton, standing, contract
-	body.profile = profile
+	body.profile, body.grounded = profile, grounded
 	body.hips = hips
 	body.meters = skeleton.unit_meters > 0 ? skeleton.unit_meters : 0.0254
 	if n == 0 {
@@ -162,8 +170,11 @@ anim_body :: proc(skeleton, standing: Skeleton, meshes: []Mesh, profile: Body_Pr
 			body.reach[parent] = max(body.reach[parent], linalg.length(rest[i].translation - rest[parent].translation))
 		}
 	}
+	body.seen = make([]bool, n)
+	slice.fill(body.seen, len(body.outline) == 0)
 	for p in body.outline {
 		for b := p.bone; b >= 0; b = skeleton.bones[b].parent {
+			body.seen[b] = true
 			body.reach[b] = max(body.reach[b], linalg.length(p.rest - rest[b].translation))
 		}
 	}
@@ -336,6 +347,7 @@ anim_limb_ends :: proc(body: Anim_Body, rest: []Transform, role: Limb_Role) -> [
 			resize(&soles, kept)
 		}
 		end.soles = soles[:]
+		end.clear = linalg.dot(rest[end.bone].translation, up) - body.ground
 		append(&ends, end)
 	}
 	return ends[:]
@@ -491,13 +503,20 @@ anim_sole :: proc(body: Anim_Body, take: Anim_Take, foot: Anim_Foot, frame, sole
 // The sole a foot presses on in a frame: its lowest.
 anim_lowest_sole :: proc(body: Anim_Body, take: Anim_Take, foot: Anim_Foot, frame: int) -> (sole: int, height: f32) {
 	height = max(f32)
-	for i in 0 ..< max(len(foot.soles), 1) {
+	if len(foot.soles) == 0 {
+		return 0, linalg.dot(anim_sole(body, take, foot, frame, 0), body.profile.up) - foot.clear
+	}
+	for i in 0 ..< len(foot.soles) {
 		if h := linalg.dot(anim_sole(body, take, foot, frame, i), body.profile.up); h < height {
 			sole, height = i, h
 		}
 	}
 	return
 }
+
+// A foot this much higher than the ground (a share of the height) hangs.
+@(private = "file")
+HANGS :: f32(.07)
 
 @(private = "file")
 anim_find_stands :: proc(body: Anim_Body, take: ^Anim_Take) {
@@ -520,6 +539,21 @@ anim_find_stands :: proc(body: Anim_Body, take: ^Anim_Take) {
 	// A rest that hangs in the air or a clip set elsewhere: the ground is
 	// where its feet stand.
 	up := body.profile.up
+	// A foot that hangs still in the air, as in a swim or a fall, stands on
+	// nothing, where it is known how high the ground is.
+	if body.grounded && !take.rule.uneven {
+		for foot, i in body.feet {
+			kept := 0
+			for run in take.stands[i] {
+				_, height := anim_lowest_sole(body, take^, foot, (run.first + run.last) / 2)
+				if abs(height - body.ground) < HANGS * body.profile.height {
+					take.stands[i][kept] = run
+					kept += 1
+				}
+			}
+			take.stands[i] = take.stands[i][:kept]
+		}
+	}
 	heights := make([dynamic]f32, context.temp_allocator)
 	moves := make([dynamic][3]f32, context.temp_allocator)
 	for foot, i in body.feet {
@@ -536,7 +570,7 @@ anim_find_stands :: proc(body: Anim_Body, take: ^Anim_Take) {
 	}
 	if len(heights) > 0 {
 		slice.sort(heights[:])
-		if middle := heights[len(heights) / 2]; abs(middle - body.ground) > .1 * body.profile.height {
+		if middle := heights[len(heights) / 2]; !body.grounded && abs(middle - body.ground) > .1 * body.profile.height {
 			take.ground = middle
 		}
 	}

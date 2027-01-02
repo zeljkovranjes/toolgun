@@ -169,7 +169,7 @@ balance_try :: proc(body: Anim_Body, take: Anim_Take, loads: []Anim_Load, streng
 	for _ in 0 ..< ROUNDS {
 		result.rounds += 1
 		motion := anim_motion(body, w.masses, w.kilos, w.world, frames, take.clip.fps, w.round, w.flights, context.temp_allocator)
-		anim_restore_travel(body, take, w.support, &motion)
+		anim_restore_travel(body, take, w.round, w.support, &motion)
 		balance_shift(&w, motion)
 		balance_spin(&w, motion)
 		balance_apply(&w, 1)
@@ -488,24 +488,15 @@ frame_overlaps :: proc(w: Balance_Work, scratch: ^Overlap_Scratch, world: []Tran
 	return scratch.worst[:]
 }
 
+// The name of a part, as the check has it: a limb may be called left alone.
 @(private = "file")
 part_name :: proc(body: Anim_Body, part: i32) -> string {
-	return part == 0 ? "trunk" : body.volumes.parts[part].slot
-}
-
-// The same for a reader, who cannot tell a left arm from a left leg by "left".
-@(private = "file")
-part_said :: proc(body: Anim_Body, part: i32) -> string {
-	name := part_name(body, part)
-	if part > 0 {
-		#partial switch body.volumes.parts[part].role {
-		case .Leg:
-			return strings.concatenate({name, " leg"}, context.temp_allocator)
-		case .Arm:
-			return strings.concatenate({name, " arm"}, context.temp_allocator)
-		}
+	if part == 0 {
+		return "trunk"
 	}
-	return name
+	p := body.volumes.parts[part]
+	role := limb_role_name(p.role)
+	return strings.contains(p.slot, role) ? p.slot : strings.concatenate({p.slot, " ", role}, context.temp_allocator)
 }
 
 // Turns limbs away from what the layer has brought them into: the one that is
@@ -609,7 +600,7 @@ balance_overlaps :: proc(w: ^Balance_Work, allocator := context.allocator) -> []
 			found[k].last = f
 			if value := anim_mm(w.body, hit.depth); value > found[k].value {
 				found[k].value, found[k].frame = value, f32(f)
-				found[k].part = strings.concatenate({part_said(w.body, hit.part), " in ", part_said(w.body, hit.inside)}, allocator)
+				found[k].part = strings.concatenate({part_name(w.body, hit.part), " in ", part_name(w.body, hit.inside)}, allocator)
 			}
 		}
 	}

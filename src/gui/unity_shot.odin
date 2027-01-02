@@ -63,7 +63,7 @@ unity_shot_start :: proc() {
 }
 
 unity_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Unity && unity_shot.phase < 2
+	return shot.path != "" && shot.asked == .Unity && unity_shot.phase < 2
 }
 
 // Moves the shot on once the source is open: the choice made, then every

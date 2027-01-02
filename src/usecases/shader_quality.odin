@@ -72,6 +72,15 @@ Shader_Quality :: struct {
 	seconds:       f64,
 }
 
+// Whether a file is a shader or a shader graph, by its name.
+shader_quality_reads :: proc(path: string) -> bool {
+	switch strings.to_lower(filepath.ext(path), context.temp_allocator) {
+	case ".shdrgrph", ".shdrfunc", ".shader", ".hlsl", ".fxc", ".slang", ".slangh":
+		return true
+	}
+	return false
+}
+
 shader_quality :: proc(s: Services, request: Shader_Quality_Request, allocator := context.allocator) -> (q: Shader_Quality, error: string) {
 	context.allocator = allocator
 	start := time.now()

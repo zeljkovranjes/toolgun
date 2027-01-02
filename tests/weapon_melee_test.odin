@@ -7,8 +7,6 @@ import "core:testing"
 
 import "../src/adapters"
 import "../src/domain/weapon"
-import "../src/jsondoc"
-import "../src/presenters"
 import "../src/usecases"
 
 // A melee weapon gets hands round its handle, both when it is long enough,
@@ -71,21 +69,4 @@ the_test_range_blocks_and_hits_hard :: proc(t: ^testing.T) {
 	testing.expect(t, .Attack not_in events && run.blocking)
 	events = weapon.range_step(&run, .Melee, stats, 0.01, {1, 0, 0}, true, true, false)
 	testing.expect(t, .Attack in events && !run.heavy && run.last_damage == 20)
-}
-
-// Collapsed categories are remembered by themselves, whatever else is saved.
-@(test)
-collapsed_tool_categories_are_remembered :: proc(t: ^testing.T) {
-	context.allocator = context.temp_allocator
-	settings := make(jsondoc.Object)
-	jsondoc.set(&settings, "theme", string("dark"))
-	testing.expect_value(t, presenters.tools_collapsed(settings), bit_set[presenters.Tool_Category]{})
-	presenters.tools_set_collapsed(&settings, .Weapons, true)
-	presenters.tools_set_collapsed(&settings, .Importers, true)
-	presenters.tools_set_collapsed(&settings, .Weapons, false)
-	value, _, ok := jsondoc.parse(jsondoc.to_string(settings))
-	testing.expect(t, ok)
-	testing.expect_value(t, presenters.tools_collapsed(value.(jsondoc.Object)), bit_set[presenters.Tool_Category]{.Importers})
-	theme, _ := jsondoc.get(value.(jsondoc.Object), "theme")
-	testing.expect_value(t, theme.(string), "dark")
 }

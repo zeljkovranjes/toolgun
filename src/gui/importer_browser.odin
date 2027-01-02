@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -396,13 +397,8 @@ import_frame :: proc(w: ^Import_Workspace, view: Import_View) {
 
 @(private = "file")
 import_open_buttons :: proc(b: ^Browser, view: Import_View, initial: bool) {
-	pkg := view.file == .Unity_Package
-	id := browser_id(b, pkg ? "open-package" : "open-file")
-	text := pkg ? "Package…" : "File…"
-	if initial {
-		text = pkg ? "Open package…" : "Open file…"
-	}
-	if button(id, text, initial ? .Primary : .Normal) {
+	id := browser_id(b, "open-file")
+	if button(id, initial ? "Open file…" : "File…", initial ? .Primary : .Normal) {
 		dialog_open_file(view.file)
 	}
 	if hovered(clay.ID(id)) {
@@ -415,6 +411,17 @@ import_open_buttons :: proc(b: ^Browser, view: Import_View, initial: bool) {
 	if hovered(clay.ID(folder)) {
 		tooltip(fmt.tprintf("%s  ·  Ctrl+Shift+O", view.folder_text), .Regular)
 	}
+}
+
+// What another importer has open, for the empty page of this one.
+@(private = "file")
+import_source_beside :: proc(w: ^Import_Workspace) -> string {
+	for other in ([3]^Import_Workspace{&app.unity.workspace, &app.unreal.workspace, &app.godot.workspace}) {
+		if other != w && other.source != "" {
+			return other.source
+		}
+	}
+	return ""
 }
 
 @(private = "file")
@@ -486,19 +493,17 @@ import_main :: proc(w: ^Import_Workspace, view: Import_View) {
 				if clay.UI()({
 					layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_4), childAlignment = {x = .Center, y = .Center}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_3)},
 				}) {
-					title(ui.dragging ? "Drop to open" : fmt.tprintf("Open %s assets", view.title))
+					title(ui.dragging ? "Drop to open" : "Drop a Unity, Unreal or Godot project or game")
 					if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_2)}}) {
 						import_open_buttons(b, view, true)
 					}
-					if clay.UI()({layout = {sizing = {fixed(min(room - 2 * SPACE_6, 400)), fit()}, childAlignment = {x = .Center}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
-						for text, i in ([3]string{view.file_text, view.folder_text, view.source_text}) {
-							size: f32 = i == 2 ? SIZE_SMALL : SIZE_BODY
-							clay.TextDynamic(text, {
-								textColor = ui.theme.text_muted, textAlignment = .Center, wrapMode = .Words,
-								fontId = u16(Font.Regular), fontSize = pxu(size), lineHeight = pxu(line_height(size)),
-							})
+					// The engine was found wrongly, or the user wants to try another.
+					if other := import_source_beside(w); other != "" {
+						if link(browser_id(b, "open-here"), fmt.tprintf("Open %s as %s", filepath.base(other), view.title), size = SIZE_SMALL) {
+							view.open(other)
 						}
 					}
+					muted(view.source_text, SIZE_SMALL)
 				}
 			}
 			return

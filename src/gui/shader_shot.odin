@@ -68,7 +68,7 @@ shader_shot_start :: proc() {
 }
 
 shader_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Shader && shader_shot.phase < 2
+	return shot.path != "" && shot.asked == .Shader && shader_shot.phase < 2
 }
 
 // Moves the shot on once the shader is read, and again once it is written.

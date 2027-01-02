@@ -258,7 +258,7 @@ unit_name :: proc(unit_meters: f32, allocator := context.allocator) -> string {
 // the file holds that one clip.
 clip_name_for :: proc(take, file_stem: string, clips_in_file: int) -> string {
 	lower := strings.to_lower(strings.trim_space(take), context.temp_allocator)
-	placeholder := lower == "" || lower == "mixamo.com" || strings.has_prefix(lower, "unreal take") || strings.has_prefix(lower, "unreal_take") || strings.has_prefix(lower, "take 0") || lower == "take_001" || lower == "default take" || lower == "anim"
+	placeholder := lower == "" || lower == "mixamo.com" || strings.has_prefix(lower, "unreal take") || strings.has_prefix(lower, "unreal_take") || strings.has_prefix(lower, "take 0") || lower == "take_001" || lower == "default take" || lower == "anim" || lower == "scene"
 	if placeholder && clips_in_file <= 1 && file_stem != "" {
 		return file_stem
 	}

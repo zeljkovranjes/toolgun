@@ -82,9 +82,6 @@ STILL :: f32(.15)
 // Skin this close above a foot's lowest stands with it.
 @(private = "file")
 SOLE_DEEP :: f32(.02)
-// Half the width of a foot that has no skin.
-@(private = "file")
-BARE_WIDE :: f32(.05)
 // A turning is counted at this arm: about from the middle of a body to the
 // edge of its stand.
 @(private = "file")
@@ -105,7 +102,15 @@ FLIGHT :: 3
 // A fall that is wrong for a moment only puts the body wrong by a little. Less
 // than this share of its size over the whole flight is not seen.
 @(private = "file")
-UNSEEN :: f32(.03)
+UNSEEN :: f32(.05)
+// The hardest push along its way that is put back into a step, over how hard the
+// foot is pressed down: about what a runner's is.
+@(private = "file")
+BRAKES :: f32(.5)
+// How hard a body may seem to gain speed in a loop that travels, in parts of g:
+// it leans by as many parts of its height.
+@(private = "file")
+LEANS :: f32(.35)
 // Under a clip that walks in place the feet are laid by eye: one that goes
 // with the ground but for this share of its speed stands.
 @(private = "file")
@@ -312,7 +317,6 @@ anim_find_support :: proc(body: Anim_Body, take: Anim_Take, allocator := context
 	fps := take.clip.fps
 	support := make([][]Anim_Touch, frames, allocator)
 	owner := anim_owners(body, context.temp_allocator)
-	_, across := anim_ground_axes(body)
 	quick := STILL * math.sqrt(ANIM_GRAVITY * body.size / body.meters)
 	along := max(quick, BELT_SHARE * linalg.length(take.belt))
 	moment := max(int(math.round(.05 * fps)), 1)
@@ -340,9 +344,6 @@ anim_find_support :: proc(body: Anim_Body, take: Anim_Take, allocator := context
 			}
 		}
 	}
-	// A foot without skin stands on its bone, which is an ankle's height up.
-	rest := make([]Transform, len(body.skeleton.bones), context.temp_allocator)
-	model.rest_world(body.skeleton, rest)
 	all := make([dynamic]Anim_Touch, context.temp_allocator)
 	for f in 0 ..< frames {
 		clear(&all)
@@ -356,26 +357,13 @@ anim_find_support :: proc(body: Anim_Body, take: Anim_Take, allocator := context
 			}
 			_, low := anim_lowest_sole(body, take, foot, f)
 			// One held still in the air bears nothing.
-			ankle := len(foot.soles) == 0 ? linalg.dot(rest[foot.bone].translation, up) - body.ground : 0
-			if low - ankle - take.ground > 2 * NEAR * body.size && !take.rule.uneven {
+			if low - take.ground > 2 * NEAR * body.size && !take.rule.uneven {
 				continue
 			}
 			for s in 0 ..< len(foot.soles) {
 				at := anim_sole(body, take, foot, f, s)
 				if linalg.dot(at, up) <= low + SOLE_DEEP * body.size {
 					append(&all, Anim_Touch{at, foot.bone, i})
-				}
-			}
-			if len(foot.soles) > 0 {
-				continue
-			}
-			// As long as its bones, and a little wide.
-			world := take.world[f * len(body.skeleton.bones):][:len(body.skeleton.bones)]
-			for t, b in world {
-				if owner[b] == i {
-					for side in ([2]f32{-1, 1}) {
-						append(&all, Anim_Touch{t.translation + up * (low - linalg.dot(t.translation, up)) + across * side * BARE_WIDE * body.size, foot.bone, i})
-					}
 				}
 			}
 		}
@@ -584,8 +572,11 @@ anim_weight :: proc(body: Anim_Body, take: Anim_Take, loads: []Anim_Load = nil, 
 	case frames < 5:
 		report.skipped = "too short to weigh"
 		return
+	case anim_is_poses(body, take):
+		report.skipped = "a set of poses, with no motion between them"
+		return
 	case report.kilos <= 0 || body.size <= 0:
-		report.skipped = "the model has no weight"
+		report.skipped = "the model has no skin to weigh"
 		return
 	case take.rule.ignore >= {.Balance, .Fall}:
 		report.skipped = "its rule leaves balance out"
@@ -622,7 +613,7 @@ anim_weight :: proc(body: Anim_Body, take: Anim_Take, loads: []Anim_Load = nil, 
 
 	round := anim_round(body, take)
 	motion := anim_motion(body, masses, report.kilos, take.world, frames, fps, round, report.flights, context.temp_allocator)
-	anim_restore_travel(body, take, report.support, &motion)
+	anim_restore_travel(body, take, round, report.support, &motion)
 	report.centre = make([][3]f32, frames, allocator)
 	report.pressed = make([][3]f32, frames, allocator)
 	report.lack = make([]f32, frames, allocator)
@@ -706,18 +697,23 @@ anim_pressed :: proc(up, centre, pull, turn: [3]f32, ground: f32) -> [3]f32 {
 	return centre - up * height + (linalg.cross(up, turn) - height * along) / lift
 }
 
-// A clip that walks in place has lost how its travel quickens and slows
-// within a step: a push forward as the foot is behind, a brake as it is ahead.
-// What that has to have been is put back, for the part that comes and goes: a
-// body that leans ahead all the time still falls. By how much it leans is known
-// to as far as the ground goes in a frame, as that is how well it is known when
-// a foot lands and lifts.
-anim_restore_travel :: proc(body: Anim_Body, take: Anim_Take, support: [][]Anim_Touch, motion: ^Anim_Motion) {
-	if take.belt == {} {
+// A loop that walks, in place or not, has the same speed all the time: how it
+// quickens and slows within a step was taken out with its travel. A push
+// forward as the foot is behind, a brake as it is ahead: what that has to have
+// been is put back. A body may also lean steadily along its way, as one does
+// that gains speed, which a loop cannot tell; by more than that it falls. How
+// far it leans is known only to as far as the ground goes in a frame, as that is
+// how well it is known when a foot lands and lifts.
+anim_restore_travel :: proc(body: Anim_Body, take: Anim_Take, round: Anim_Round, support: [][]Anim_Touch, motion: ^Anim_Motion) {
+	going := take.belt
+	if going == {} && round.frames > 0 {
+		going = round.travel * take.clip.fps / f32(round.frames)
+	}
+	if linalg.length(going) < STILL * math.sqrt(ANIM_GRAVITY * body.size / body.meters) {
 		return
 	}
 	up := body.profile.up
-	way := linalg.normalize(take.belt)
+	way := linalg.normalize(going)
 	missing := make([]f32, len(support), context.temp_allocator)
 	sum, weight, tall: f32
 	for touches, f in support {
@@ -737,7 +733,7 @@ anim_restore_travel :: proc(body: Anim_Body, take: Anim_Take, support: [][]Anim_
 			continue
 		}
 		at := linalg.dot(anim_pressed(up, motion.centre[f], motion.pull[f], motion.turn[f] / motion.kilos, ground), way)
-		missing[f] = clamp((at - clamp(at, back, edge)) * lift / height, -ANIM_GRIP * lift, ANIM_GRIP * lift)
+		missing[f] = clamp((at - clamp(at, back, edge)) * lift / height, -BRAKES * lift, BRAKES * lift)
 		sum += missing[f]
 		tall += height
 		weight += 1
@@ -745,12 +741,13 @@ anim_restore_travel :: proc(body: Anim_Body, take: Anim_Take, support: [][]Anim_
 	if weight == 0 {
 		return
 	}
-	known := linalg.length(take.belt) * body.meters / take.clip.fps * ANIM_GRAVITY / (tall / weight)
+	known := linalg.length(going) * body.meters / take.clip.fps * ANIM_GRAVITY / (tall / weight) + LEANS * ANIM_GRAVITY
 	lean := sum / weight
 	lean -= clamp(lean, -known, known)
 	for touches, f in support {
 		if len(touches) > 0 {
-			motion.pull[f] += way * (missing[f] - lean)
+			// The lean is left in where it shows, and put into no other frame.
+			motion.pull[f] += way * (missing[f] - clamp(lean, min(missing[f], 0), max(missing[f], 0)))
 		}
 	}
 }

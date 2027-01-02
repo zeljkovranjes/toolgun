@@ -12,11 +12,11 @@ import "../jsondoc"
 import "../presenters"
 import "../usecases"
 
-// toolgun anim weight MODEL [CLIPS...] [--clips A,B] [--check [--strict] | --fix]
+// toolgun anim weight MODEL [CLIPS...] [--clips A,B] [--check | --fix] [--fail-on fault|warning|never]
 // [--strength 0..1] [--load KG[@BONE]] [--picture DIR] [--to FILE] ...: whether
 // a body of the model's weight could move as its clips do, and clips it could.
 anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"clips", "strength", "picture", "to", "contract", "engine"}, max(int), {"check", "fix", "strict", "overwrite", "json"}, {"load"})
+	parsed, error, ok := parse_arguments(args, {"clips", "strength", "picture", "to", "contract", "fail-on", "engine"}, max(int), {"check", "fix", "overwrite", "json"}, {"load"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -25,7 +25,6 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	_, check := parsed.flags["check"]
 	_, fix := parsed.flags["fix"]
-	_, strict := parsed.flags["strict"]
 	_, overwrite := parsed.flags["overwrite"]
 	_, as_json := parsed.flags["json"]
 	to, has_to := parsed.flags["to"]
@@ -34,8 +33,11 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 	if check && fix {
 		return usage_error("--check looks and --fix changes: choose one")
 	}
-	if strict && !check {
-		return usage_error("--strict goes with --check")
+	fail_on := parsed.flags["fail-on"]
+	switch fail_on {
+	case "", "fault", "warning", "never":
+	case:
+		return usage_error(fmt.tprintf("--fail-on takes fault, warning or never, not '%s'", fail_on))
 	}
 	if !fix && (has_to || has_strength || overwrite) {
 		return usage_error("--to, --strength and --overwrite go with --fix")
@@ -159,7 +161,8 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 			return failure(write_error)
 		}
 	}
-	code := strict && over > 0 ? EXIT_FAILURE : EXIT_OK
+	// Out of balance is a warning at most.
+	code := fail_on == "warning" && over > 0 ? EXIT_FAILURE : EXIT_OK
 	if as_json {
 		strings_of :: proc(list: []string) -> (out: jsondoc.Array) {
 			for text in list {

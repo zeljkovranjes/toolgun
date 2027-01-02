@@ -93,7 +93,7 @@ sway_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Sway, "toolgun · Sway", size, {720, 480}) {
+	if !window_open(.Sway, "toolgun · Physics", size, {720, 480}) {
 		return
 	}
 	if windows[.Sway].focus == 0 {

@@ -29,19 +29,19 @@ public class ToolgunButton : Widget
 
 	static readonly (string Key, string Name, string Icon)[] Tools =
 	[
-		("retargeter", "Retargeter", "directions_run"),
+		("import", "Import", "input"),
+		("convert", "Convert", "texture"),
+		("weapon_importer", "Weapon", "hardware"),
 		("rigger", "Rigger", "accessibility_new"),
-		("arm_retargeter", "Arm Retargeter", "front_hand"),
-		("weapon_importer", "Weapon Importer", "hardware"),
-		("ragdoll", "Ragdoll and hitboxes", "airline_seat_flat"),
-		("lod", "LODs and collision", "layers"),
-		("material", "Material converter", "texture"),
 		("face_shapes", "Face shapes", "face"),
-		("asset_check", "Asset check", "fact_check"),
-		("shader_quality", "Shader quality", "tune"),
-		("unity_importer", "Unity importer", "input"),
-		("unreal_importer", "Unreal importer", "input"),
-		("godot_importer", "Godot importer", "input"),
+		("physics", "Physics", "airline_seat_flat"),
+		("retargeter", "Retargeter", "directions_run"),
+		("anim_check", "Animation check", "rule"),
+		("movie_maker", "Movie Maker", "movie"),
+		("lod", "LODs and collision", "layers"),
+		("gibs", "Gibs", "broken_image"),
+		("project_check", "Project check", "fact_check"),
+		("publish", "Publish", "cloud_upload"),
 	];
 
 	static ToolgunButton current;

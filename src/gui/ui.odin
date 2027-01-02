@@ -16,6 +16,9 @@ Ui :: struct {
 	window:           ^sdl.Window,
 	renderer:         ^sdl.Renderer,
 	id:               sdl.WindowID,
+	// The parts of one tool share its OS window: another one is shown in it now,
+	// and this one keeps its work until it is chosen again.
+	hidden:           bool,
 	theme:            Palette,
 	// Device pixels per unit of size, and per window coordinate.
 	scale:            f32,
@@ -93,14 +96,15 @@ Key :: struct {
 	used: bool,
 }
 
-// What can be open: the toolgun window, and the tools that open in windows of
-// their own.
+// What can be open: the toolgun window, and the parts of the tools. Each part
+// has its own state; those of one tool take turns in one OS window.
 Window :: enum {
 	Main,
 	Motion,
 	Retarget,
 	Rigger,
 	Arm,
+	Anim_Check,
 	Weapon,
 	Hold,
 	Send,
