@@ -293,7 +293,12 @@ fbx_connect_prop :: proc(doc: ^Fbx_Document, child, parent: i64, property: strin
 }
 
 @(private = "file")
-fbx_add_armature :: proc(doc: ^Fbx_Document) -> i64 {
+fbx_add_armature :: proc(doc: ^Fbx_Document, named: bool) -> i64 {
+	// A bone of that name is the armature then: of two nodes of one name a
+	// reader takes the wrong one.
+	if named {
+		return 0
+	}
 	container := fbx_next_id(doc)
 	armature := node("Model", container, "Armature\x00\x01Model", "Null")
 	add(armature, node("Version", i32(232)), node("Properties70"))
@@ -435,7 +440,11 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 	container: i64
 	bone_ids := animated_ids
 	if animated_ids == nil {
-		container = fbx_add_armature(doc)
+		named := false
+		for b in bones {
+			named ||= b.name == "Armature"
+		}
+		container = fbx_add_armature(doc, named)
 		bone_ids = make([]i64, len(bones))
 		for _, i in bones {
 			bone_ids[i] = fbx_next_id(doc)
@@ -859,7 +868,7 @@ fbx_write_animation :: proc(skeleton: model.Skeleton, clips: []model.Clip, chara
 		)
 	}
 
-	container := fbx_add_armature(&doc)
+	container := fbx_add_armature(&doc, "Armature" in seen_names)
 	bone_count := len(skeleton.bones)
 	bone_ids := make([]i64, bone_count)
 	rest_eulers := make([][3]f64, bone_count)

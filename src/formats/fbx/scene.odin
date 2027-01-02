@@ -134,6 +134,16 @@ axes_of :: proc(root: Node) -> (axes: Axes) {
 	return
 }
 
+// The front a file states, 0 for the usual one.
+@(private)
+front_of :: proc(axes: Axes) -> (front: [3]f32) {
+	if axes.front == axes.up || axes.front < 0 || axes.front > 2 || (axes.up == 2 ? axes.front == 1 && axes.front_sign < 0 : axes.front == 2 && axes.front_sign >= 0) {
+		return
+	}
+	front[axes.front] = axes.front_sign < 0 ? -1 : 1
+	return
+}
+
 // A binary file's takes from its Takes and GlobalSettings records only, for
 // listing clips without reading their keys. ok is false when the file has to
 // be read whole (ASCII, or no Takes record).
@@ -392,6 +402,7 @@ load_skeleton :: proc(s: ^Loaded, root: Node, allow_static := false) -> (error: 
 		unit_scale = original_scale > 0 ? original_scale : 1
 	}
 	build_skeleton(s, up_axis, f32(unit_scale * 0.01), stated)
+	s.skeleton.front = front_of(axes_of(root))
 	return ""
 }
 

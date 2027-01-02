@@ -1548,7 +1548,7 @@ carry_clip :: proc(clip: model.Clip, from, onto: model.Skeleton) -> (out: model.
 	if shared == 0 {
 		return
 	}
-	align := frame_alignment(onto.bones, from, 1)
+	align, found := frame_alignment(onto.bones, from, 1)
 	if align == model.TRANSFORM_IDENTITY && from.unit_meters > 0 && onto.unit_meters > 0 {
 		align.scale = from.unit_meters / onto.unit_meters
 	}
@@ -1557,6 +1557,9 @@ carry_clip :: proc(clip: model.Clip, from, onto: model.Skeleton) -> (out: model.
 	// the clip moves.
 	align.translation = 0
 	own := from
+	if found {
+		own.up_axis, own.front = onto.up_axis, onto.front
+	}
 	own.bones = make([]model.Bone, len(from.bones), context.temp_allocator)
 	moved := clip
 	moved.translations = make([][3]f32, len(clip.translations), context.temp_allocator)
@@ -1566,7 +1569,10 @@ carry_clip :: proc(clip: model.Clip, from, onto: model.Skeleton) -> (out: model.
 	for b, i in from.bones {
 		own.bones[i] = b
 		root := b.parent < 0
-		if !root {
+		if root {
+			own.bones[i].rest.translation = model.transform_point(align, b.rest.translation)
+			own.bones[i].rest.rotation = align.rotation * b.rest.rotation
+		} else {
 			own.bones[i].rest.translation *= align.scale
 		}
 		for f in 0 ..< clip.frames {
