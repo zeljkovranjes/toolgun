@@ -88,7 +88,7 @@ each_tile_takes_an_item_to_its_place_on_three_bodies :: proc(t: ^testing.T) {
 		name: string,
 		does: []hold.What,
 	}
-	items := []Item{{"cup", {.Drink, .Carry_Both}}, {"bottle", {.Drink}}, {"phone", {.Call, .Look}}, {"cigarette", {.Smoke}}, {"book", {.Read}}, {"apple", {.Eat}}, {"torch", {.Aim}}}
+	items := []Item{{"bottle", {.Drink}}, {"cup", {.Drink, .Carry_Both}}, {"phone", {.Call, .Look}}, {"cigarette", {.Smoke}}, {"book", {.Read}}, {"apple", {.Eat}}, {"torch", {.Aim}}}
 	for item in items {
 		mesh := fmt.tprintf("%s/%s.glb", folder, item.name)
 		ok: bool

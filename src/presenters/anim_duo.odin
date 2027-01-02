@@ -16,11 +16,11 @@ pair_finding_text :: proc(f: domain.Pair_Finding, fps: f32, allocator := context
 	from, to := f32(f.first) / fps, f32(f.last) / fps
 	switch f.kind {
 	case .Off:
-		return fmt.aprintf("%s %s is %.0f mm off %s %s at %.2f s, %.2f to %.2f s (most %.0f)", DUO_SIDE_NAMES[f.side], f.part, f.value, other_name(f.side), f.other, at, from, to, f.limit, allocator = allocator)
+		return fmt.aprintf("%s %s is %s off %s %s at %.2f s, %.2f to %.2f s (most %s)", DUO_SIDE_NAMES[f.side], f.part, distance_text(f.value), other_name(f.side), f.other, at, from, to, distance_text(f.limit), allocator = allocator)
 	case .Slips:
-		return fmt.aprintf("%s %s slips %.0f mm on %s %s, %.2f to %.2f s (most %.0f)", DUO_SIDE_NAMES[f.side], f.part, f.value, other_name(f.side), f.other, from, to, f.limit, allocator = allocator)
+		return fmt.aprintf("%s %s slips %s on %s %s, %.2f to %.2f s (most %s)", DUO_SIDE_NAMES[f.side], f.part, distance_text(f.value), other_name(f.side), f.other, from, to, distance_text(f.limit), allocator = allocator)
 	case .Inside:
-		return fmt.aprintf("%s %s is %.0f mm inside %s %s at %.2f s, %.2f to %.2f s (most %.0f)", DUO_SIDE_NAMES[f.side], f.part, f.value, other_name(f.side), f.other, at, from, to, f.limit, allocator = allocator)
+		return fmt.aprintf("%s %s is %s inside %s %s at %.2f s, %.2f to %.2f s (most %s)", DUO_SIDE_NAMES[f.side], f.part, distance_text(f.value), other_name(f.side), f.other, at, from, to, distance_text(f.limit), allocator = allocator)
 	}
 	return ""
 }

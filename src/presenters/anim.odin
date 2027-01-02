@@ -38,26 +38,39 @@ ANIM_KIND_HEADS := [domain.Anim_Kind]string {
 	.Fall    = "Falls wrong",
 }
 
+// A distance in the unit a person would say it in.
+distance_text :: proc(mm: f32) -> string {
+	switch {
+	case abs(mm) >= 1000:
+		return fmt.tprintf("%.2f m", mm / 1000)
+	case abs(mm) >= 100:
+		return fmt.tprintf("%.1f cm", mm / 10)
+	case abs(mm) >= 10:
+		return fmt.tprintf("%.0f mm", mm)
+	}
+	return fmt.tprintf("%v mm", math.round(mm * 10) / 10)
+}
+
 // One finding in a line, without its clip.
 anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context.temp_allocator) -> string {
 	at := f.frame / max(fps, 1)
 	switch f.kind {
 	case .Shake:
-		return fmt.aprintf("%s trembles by %.1f mm, %.2f to %.2f s", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, allocator = allocator)
+		return fmt.aprintf("%s trembles by %s, %.2f to %.2f s", f.part, distance_text(f.value), f32(f.first) / fps, f32(f.last) / fps, allocator = allocator)
 	case .Jolt:
-		return fmt.aprintf("%s jolts by %.0f mm at %.2f s", f.part, f.value, at, allocator = allocator)
+		return fmt.aprintf("%s jolts by %s at %.2f s", f.part, distance_text(f.value), at, allocator = allocator)
 	case .Flip:
 		return fmt.aprintf("%s turns over: %.0f degrees between %.2f and %.2f s (most %.0f)", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, f.limit, allocator = allocator)
 	case .Slide:
-		return fmt.aprintf("foot %s slides %.0f mm while it stands, %.2f to %.2f s (%.0f is allowed)", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, f.limit, allocator = allocator)
+		return fmt.aprintf("foot %s slides %s while it stands, %.2f to %.2f s (%s is allowed)", f.part, distance_text(f.value), f32(f.first) / fps, f32(f.last) / fps, distance_text(f.limit), allocator = allocator)
 	case .Float:
-		return fmt.aprintf("foot %s stands %.0f mm above the ground at %.2f s (%.0f is allowed)", f.part, f.value, at, f.limit, allocator = allocator)
+		return fmt.aprintf("foot %s stands %s above the ground at %.2f s (%s is allowed)", f.part, distance_text(f.value), at, distance_text(f.limit), allocator = allocator)
 	case .Twist:
 		return fmt.aprintf("foot %s twists %.0f degrees while it stands, %.2f to %.2f s (%.0f is allowed)", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, f.limit, allocator = allocator)
 	case .Floor:
-		return fmt.aprintf("%s is %.0f mm under the floor at %.2f s (%.0f is allowed)", f.part, f.value, at, f.limit, allocator = allocator)
+		return fmt.aprintf("%s is %s under the floor at %.2f s (%s is allowed)", f.part, distance_text(f.value), at, distance_text(f.limit), allocator = allocator)
 	case .Through:
-		return fmt.aprintf("%s by %.0f mm at %.2f s (%.0f is allowed)", f.part, f.value, at, f.limit, allocator = allocator)
+		return fmt.aprintf("%s by %s at %.2f s (%s is allowed)", f.part, distance_text(f.value), at, distance_text(f.limit), allocator = allocator)
 	case .Seam:
 		if f.part == "" {
 			if f.other == "loops" {
@@ -65,16 +78,16 @@ anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context
 			}
 			return strings.clone("plays once in the model, but the contract says it loops: add it again with --loop on, or correct the contract", allocator)
 		}
-		return fmt.aprintf("the loop's end is %.0f mm from its beginning at %s", f.value, f.part, allocator = allocator)
+		return fmt.aprintf("the loop's end is %s from its beginning at %s", distance_text(f.value), f.part, allocator = allocator)
 	case .Join:
 		end := f.first == 0 ? "begins" : "ends"
 		if f.part == "" {
 			return fmt.aprintf("%s with no clip to join%s%s", end, f.other != "" ? ": there is no " : "", f.other, allocator = allocator)
 		}
 		if f.severity == .Note {
-			return fmt.aprintf("%s %.0f mm from %s, the nearest clip, at %s: name the clip it joins, or free", end, f.value, f.other, f.part, allocator = allocator)
+			return fmt.aprintf("%s %s from %s, the nearest clip, at %s: name the clip it joins, or free", end, distance_text(f.value), f.other, f.part, allocator = allocator)
 		}
-		return fmt.aprintf("%s %.0f mm from %s at %s (%.0f is allowed)", end, f.value, f.other, f.part, f.limit, allocator = allocator)
+		return fmt.aprintf("%s %s from %s at %s (%s is allowed)", end, distance_text(f.value), f.other, f.part, distance_text(f.limit), allocator = allocator)
 	case .Balance:
 		return anim_balance_text(f, fps, allocator)
 	case .Fall:

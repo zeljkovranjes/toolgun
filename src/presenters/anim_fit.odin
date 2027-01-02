@@ -23,9 +23,9 @@ anim_fit_text :: proc(r: domain.Fit_Result, fps: f32, allocator := context.alloc
 			fmt.sbprintfln(&b, "       %s stays at %.2f m, %.2f to %.2f s, %.1f mm off", hold.limb, hold.from, f32(hold.first) / fps, f32(hold.last) / fps, hold.off)
 		}
 	}
-	fmt.sbprintfln(&b, "       the body goes %.0f mm from where it was at most", r.body_moved)
+	fmt.sbprintfln(&b, "       the body goes %s from where it was at most", distance_text(r.body_moved))
 	for s in r.short {
-		fmt.sbprintfln(&b, "       %s cannot reach: %.0f mm short at %.2f s", s.limb, s.by, f32(s.frame) / fps)
+		fmt.sbprintfln(&b, "       %s cannot reach: %s short at %.2f s", s.limb, distance_text(s.by), f32(s.frame) / fps)
 	}
 	for f in r.worse {
 		fmt.sbprintfln(&b, "       new %s%s", f.severity == .Fault ? "fault: " : "warning: ", anim_finding_text(f, fps))

@@ -128,6 +128,9 @@ sweep_case :: proc(name: string, tip: u32 = 0) {
 	for f in layout_faults(tip) {
 		sweep_say(name, fmt.tprintf("%v: %s", f.kind, f.text))
 	}
+	if ui.work.off != 0 && shot.foot == .Own && (ui.work.message == "" || !ui.work.said) {
+		sweep_say(name, fmt.tprintf("Silent: %s is off and the foot does not say why", ui_names[ui.work.off] or_else ""))
+	}
 }
 
 @(private = "file")

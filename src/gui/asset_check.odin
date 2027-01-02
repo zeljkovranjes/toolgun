@@ -514,11 +514,13 @@ asset_check_header :: proc() {
 		work_status("Putting the last fix back…")
 	case s.error != "":
 		work_status(s.error, .Error)
+	case len(s.confirm) > 0 && !asset_check_current():
+		work_status("The files changed. Check again first.", .Warning)
 	case len(s.confirm) > 0:
 		work_status("Undo fix puts every file back.")
 	case report != nil && asset_check_current():
 		work_status(presenters.asset_check_summary(report.findings))
-	case s.model_mode && project != "" && contract == "":
+	case s.model_mode && contract == "":
 		work_status("Choose the rules the model has to meet.")
 	case:
 		work_status("")

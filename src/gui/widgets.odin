@@ -147,6 +147,9 @@ main_button :: proc(id: string, text: string, enabled := true) -> (activated: bo
 	if activated {
 		ui.kept.id = 0
 	}
+	if !enabled {
+		ui.work.off = eid.id
+	}
 	t := ui.theme
 	if clay.UI(eid)({
 		layout = {sizing = {grow(), fixed(MAIN_BUTTON_HEIGHT)}, padding = pad(SPACE_3, 0), childAlignment = {x = .Center, y = .Center}},

@@ -203,7 +203,7 @@ anim_weight_panel :: proc(a: ^Anim_Acts) {
 		ui.again = true
 	}
 	muted(fmt.tprintf("Weight that nothing bears: %.0f %%, now %.0f %%", m.before.lack_p95 * 100, m.after.lack_p95 * 100), SIZE_SMALL)
-	muted(fmt.tprintf("The body moves %.0f mm at most", domain.anim_mm(body, m.moved)), SIZE_SMALL)
+	muted(fmt.tprintf("The body moves %s at most", presenters.distance_text(domain.anim_mm(body, m.moved))), SIZE_SMALL)
 	if a.keeping != nil && job_done(a.keeping) {
 		if a.keeping.ok {
 			severity(.Success, "Kept", SIZE_SMALL)
@@ -310,6 +310,9 @@ anim_film_panel :: proc(a: ^Anim_Acts) {
 		}
 		return
 	}
+	if a.views == {} || a.outputs == {} {
+		muted(a.views == {} ? "Choose a side to film from." : "Choose what to save.", SIZE_SMALL)
+	}
 	if main_button("anim-film-make", "Film into a folder…", enabled = a.views != {} && a.outputs != {}) {
 		dialog_open_folder(.Anim_Check_Film)
 	}
@@ -362,6 +365,9 @@ anim_sounds_panel :: proc(a: ^Anim_Acts) {
 				tooltip(kind == .Step ? "A .sound to play too. The footstep itself is always written." : "A .sound, as sounds/thud.sound. Without one it is not written.", .Regular)
 			}
 		}
+	}
+	if !valid {
+		severity(.Error, "A sound is a .sound file.", SIZE_SMALL)
 	}
 	if main_button("anim-sounds-write", idle ? "Save in the model" : "Saving…", enabled = idle && valid) {
 		anim_sounds_start(a)

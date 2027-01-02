@@ -1038,7 +1038,7 @@ retarget_header :: proc() {
 			work_status(stock_picker_shown() ? "Shown on s&box's own body until yours is ready." : "Moving it onto the new body…")
 		case s.preview != nil && !s.preview.ok:
 			work_status(s.preview.error, .Error)
-		case rig_source(&s.rigs[.Source]) != nil && problem != "":
+		case problem != "" && (rig_source(&s.rigs[.Source]) != nil || stock_picker_shown() || s.rigs[.Target].path != "" && !s.target_default):
 			work_status(problem)
 		case:
 			work_status("")
@@ -1559,6 +1559,9 @@ output_panel :: proc() {
 			}
 		}
 	}
+	if ui.work.message == "" && blocked != "" {
+		work_status(blocked)
+	}
 	foot_state(s.preview != nil && !job_done(s.preview) || rig.loading != nil || onto.loading != nil)
 	if busy && s.writing.kind == .Retarget_Convert {
 		clips := 0
@@ -1926,13 +1929,13 @@ convert_problem :: proc() -> string {
 	case s.rigger_target && (source == nil || len(source.clips) == 0):
 		return "Choose From, then s&box's own animations. Or save the character without any."
 	case source == nil:
-		return "Open an animation."
+		return stock_picker_shown() ? "Tick the animations you want." : "Open an animation."
 	case rig_source(onto) == nil:
 		return "Choose whom it is for."
 	case len(source.clips) == 0:
 		return "The file has no clips."
 	case len(picked_clips()) == 0:
-		return "Tick the clips you want."
+		return stock_picker_shown() ? "Tick the animations you want." : "Tick the clips you want."
 	case s.writing != nil && !job_done(s.writing):
 		return "Saving…"
 	}

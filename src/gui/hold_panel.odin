@@ -125,6 +125,9 @@ hold_foot :: proc() {
 			}
 		}
 	}
+	if from_file && chosen && ui.work.message == "" && field_text(&s.save) == "" {
+		work_status("Choose where it is saved.")
+	}
 	foot_state(busy = s.opening != nil || s.starting != nil || s.fitting != nil || s.preparing != nil || s.adding != nil || s.saving != nil || s.asked != "")
 	if marks > 0 && link("hold-next-mark", marks == 1 ? "Show it" : "Show the next one", size = SIZE_SMALL) {
 		hold_next_mark()

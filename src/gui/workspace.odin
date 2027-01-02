@@ -27,6 +27,8 @@ Workspace :: struct {
 	side: clay.ElementId,
 	// foot_state has shown the message.
 	said: bool,
+	// The main button that is off, 0 for none.
+	off: u32,
 	view_open, reset_view: bool,
 	// The result whose notes are open.
 	details: u32,
@@ -350,7 +352,7 @@ workspace_frame :: proc(delta: f32) {
 		}
 	}
 	work_status("")
-	w.command, w.said = "", false
+	w.command, w.said, w.off = "", false, 0
 	tree := w.tree
 	modal := ui.kind == .Main && (app.setup.open || app.update.open) ||
 	         ui.kind == .Retarget && (clip_editor_shown() || smartport_shown() || mocap_panel.open || actionmesh_panel.open) ||

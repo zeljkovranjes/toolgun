@@ -185,7 +185,7 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 				if !mended.changed {
 					break
 				}
-				fmt.printfln("%s's body goes %.0f mm from where it was at most, its feet %.1f mm", presenters.DUO_SIDE_NAMES[side], mended.moved[side], mended.feet[side])
+				fmt.printfln("%s's body goes %s from where it was at most, its feet %.1f mm", presenters.DUO_SIDE_NAMES[side], presenters.distance_text(mended.moved[side]), mended.feet[side])
 				for f in mended.worse[side] {
 					fmt.printfln("       new %s%s", f.severity == .Fault ? "fault: " : "warning: ", presenters.anim_finding_text(f, pair.fps))
 				}

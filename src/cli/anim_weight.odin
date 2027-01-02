@@ -147,7 +147,7 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 			if result.changed {
 				fmt.sbprintfln(&lines, "       as drawn it %s", presenters.anim_weight_text(result.before))
 				fmt.sbprintfln(&lines, "       now it %s", presenters.anim_weight_text(result.after))
-				fmt.sbprintfln(&lines, "       the body moved %.0f mm at most, feet and hands on the ground %.2f mm", domain.anim_mm(body, result.moved), domain.anim_mm(body, result.slipped))
+				fmt.sbprintfln(&lines, "       the body moved %s at most, feet and hands on the ground %.2f mm", presenters.distance_text(domain.anim_mm(body, result.moved)), domain.anim_mm(body, result.slipped))
 			} else {
 				fmt.sbprintfln(&lines, "       %s%s", fix ? "left as it is: " : "", presenters.anim_weight_text(report))
 			}
