@@ -678,7 +678,8 @@ a box, a sphere or a capsule. A model that has collision keeps it unless one is
 asked for; one with a ragdoll, joints or a skin keeps it even then, unless
 --replace-ragdoll says to write over it. Each
 shape's surface is guessed from the materials it covers (--surface sets one for
-all). The levels are written as DMX files beside the model and listed in its
+all). The levels are written as DMX files beside the model (made again, into those they
+were in, unless another model uses one or somebody changed it) and listed in its
 LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
 nothing else in it changed, or with --to into a new VMDL that pulls the model
 in. A mesh file needs --to.
@@ -698,7 +699,7 @@ as s&box moves the corners of hulls with many, and thin things get some thicknes
 New hulls take the surface, tags and bone of the shapes they replace; those with a
 word of --keep in their name stay as they are, and so does the whole of a prefab one of
 them is in. Collision that is within the limit already is left alone, unless --force
-makes it anew. The model is backed up first; one with
+makes it anew or --to, --surface or --max-hulls asks for something else than it is. The model is backed up first; one with
 a ragdoll, joints or a skin is left alone. The same fit is lod --collision follow,
 with --within, --hulls and --keep.
 

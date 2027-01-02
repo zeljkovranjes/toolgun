@@ -490,6 +490,18 @@ lod_collision_now :: proc(session: Lod_Session, within: f64) -> (measures: domai
 	return measures, domain.collision_over(measures.before, measures.within), measures.has_before
 }
 
+// Whether a fit has nothing to do: the collision is within the limit, and neither
+// a new model, a surface or a number of hulls nor the fit itself (force) is asked
+// for.
+lod_collision_stays :: proc(session: Lod_Session, options: Lod_Options, to: string, force: bool) -> (now: domain.Collision_Measures, stays: bool) {
+	if force || to != "" || options.collision.surface != "" || options.collision.max_hulls != domain.collision_defaults(.Follow).max_hulls {
+		return
+	}
+	over, known: bool
+	now, over, known = lod_collision_now(session, options.within)
+	return now, known && !over
+}
+
 // What a user wants kept that no shape of the model's own is called; "" when
 // every word names one.
 lod_keep_problem :: proc(session: Lod_Session, keep: []string) -> string {

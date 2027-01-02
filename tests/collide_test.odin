@@ -436,6 +436,24 @@ collide_checks_a_folder_and_fits_a_model :: proc(t: ^testing.T) {
 	}
 	again, _ := usecases.collide_check(s, path, 0, "")
 	testing.expectf(t, again.over == 0, "still %.2f in off", again.rows[0].off)
+
+	// What fits is left alone, unless something else than it is asked for.
+	session, _ = usecases.lod_open(s, path, "")
+	testing.expect_value(t, usecases.lod_read_collision(s, &session), "")
+	fit := usecases.Lod_Options{no_lods = true, collision = domain.collision_defaults(.Follow)}
+	_, stays := usecases.lod_collision_stays(session, fit, "", false)
+	testing.expect(t, stays, "it fits and is made anew")
+	_, stays = usecases.lod_collision_stays(session, fit, "", true)
+	testing.expect(t, !stays, "--force")
+	_, stays = usecases.lod_collision_stays(session, fit, "new.vmdl", false)
+	testing.expect(t, !stays, "--to")
+	fit.collision.surface = "metal"
+	_, stays = usecases.lod_collision_stays(session, fit, "", false)
+	testing.expect(t, !stays, "--surface")
+	fit.collision = domain.collision_defaults(.Follow)
+	fit.collision.max_hulls = 3
+	_, stays = usecases.lod_collision_stays(session, fit, "", false)
+	testing.expect(t, !stays, "--max-hulls")
 }
 
 // A shape to keep that a prefab inside the list brings keeps the whole prefab;

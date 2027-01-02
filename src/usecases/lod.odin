@@ -12,6 +12,7 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:thread"
 import "core:time"
@@ -939,6 +940,11 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	for name in lod0 {
 		used_names[strings.to_lower(name, context.temp_allocator)] = true
 	}
+	// The files of levels an earlier run made for this model take the new ones.
+	earlier: []Lod_Earlier
+	if into && len(remove) > 0 {
+		earlier = lod_earlier_files(s, source.roots, path, text, lods, remove[:], out_layout.root)
+	}
 	for l, i in result.levels {
 		for n, k in nodes {
 			// "roadcone01_LOD0" makes "roadcone01_lod1", not "roadcone01_LOD0_lod1".
@@ -952,21 +958,40 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 				name = fmt.aprintf("%s_lod%d_%d", base, i + 1, suffix)
 			}
 			used_names[strings.to_lower(name, context.temp_allocator)] = true
-			// A backup VMDL still references its old DMXs. Never replace
-			// those, or collapse two sanitized names onto one file.
-			file := join({folder, fmt.tprintf("%s_lod%d.dmx", stem, i + 1)})
-			for suffix := 2; used_files[file] || s.files.kind(file) != .Missing; suffix += 1 {
-				file = join({folder, fmt.tprintf("%s_lod%d_%d.dmx", stem, i + 1, suffix)})
+			// Nothing else's file is replaced, and no two levels share one.
+			level := fmt.tprintf("%s_lod%d", stem, i + 1)
+			file, asset := "", ""
+			for &old in earlier {
+				if old.own && !old.taken && lod_level_stem(filepath.stem(old.path), level) {
+					file, asset, old.taken = old.path, old.asset, true
+					break
+				}
+			}
+			if file == "" {
+				file = join({folder, fmt.tprintf("%s.dmx", level)})
+				for suffix := 2; used_files[file] || s.files.kind(file) != .Missing; suffix += 1 {
+					file = join({folder, fmt.tprintf("%s_%d.dmx", level, suffix)})
+				}
+				asset = sbox_path({prefix, filepath.base(file)})
 			}
 			used_files[file] = true
 			append(&planned, Planned{k, i, file, name})
-			append(&add, vmdl.Lod_New_File{name = name, filename = sbox_path({prefix, filepath.base(file)}), from = n.file})
+			append(&add, vmdl.Lod_New_File{name = name, filename = asset, from = n.file})
 			triangles := 0
 			for m in n.meshes {
 				triangles += len(l.levels[m].indices) / 3
 			}
 			append(&files, Output_File{path = file, kind = .Mesh, note = fmt.aprintf("LOD%d of %s, %d triangles", i + 1, n.file.name, triangles)})
 		}
+	}
+	left := make([dynamic]string, context.temp_allocator)
+	for old in earlier {
+		if !old.taken {
+			append(&left, filepath.base(old.path))
+		}
+	}
+	if len(left) > 0 {
+		append(&notes, fmt.aprintf("the model no longer uses %s, which an earlier run may have made: they stay where they are", strings.join(left[:], ", ", context.temp_allocator)))
 	}
 	backup := ""
 	if into {
@@ -1065,6 +1090,74 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	}
 	written.written = true
 	return
+}
+
+// A level's file the model lists now, and what it calls it. own is one this tool
+// made and nothing but the model uses.
+@(private = "file")
+Lod_Earlier :: struct {
+	path:  string,
+	asset: string,
+	own:   bool,
+	taken: bool,
+}
+
+// Whether a file's stem is that of a level, or of it with a number behind.
+@(private = "file")
+lod_level_stem :: proc(stem, level: string) -> bool {
+	if !strings.has_prefix(stem, level) {
+		return false
+	}
+	behind := stem[len(level):]
+	if behind == "" {
+		return true
+	}
+	_, number := strconv.parse_uint(behind[1:], 10)
+	return behind[0] == '_' && number
+}
+
+// The files of the levels that make way.
+@(private = "file")
+lod_earlier_files :: proc(s: Services, roots: []string, path, text: string, lods: vmdl.Lod_Model, remove: []int, root: string) -> []Lod_Earlier {
+	files := make([dynamic]Lod_Earlier)
+	assets := make([dynamic]string, context.temp_allocator)
+	for k in remove {
+		asset := lods.files[k].filename
+		file := resolve(s, roots, asset)
+		if file == "" {
+			continue
+		}
+		data, _ := s.files.read_file(file, context.temp_allocator)
+		slashed, _ := strings.replace_all(asset, "\\", "/", context.temp_allocator)
+		append(&assets, strings.to_lower(slashed, context.temp_allocator))
+		append(&files, Lod_Earlier{path = file, asset = asset, own = domain.path_inside(file, root) && strings.count(text, asset) == 1 && dmx.is_own_model(data, filepath.stem(file))})
+	}
+	any_own := false
+	for old in files {
+		any_own ||= old.own
+	}
+	if !any_own {
+		return files[:]
+	}
+	// Whatever else in the project names one of them.
+	others := make([dynamic]string, context.temp_allocator)
+	list_folder(s, root, true, &others)
+	for other in others {
+		switch strings.to_lower(filepath.ext(other), context.temp_allocator) {
+		case ".vmdl", ".vmdl_prefab", ".anim", ".skel":
+		case:
+			continue
+		}
+		if domain.same_path(other, path) {
+			continue
+		}
+		data, read := s.files.read_file(other, context.temp_allocator)
+		said := strings.to_lower(string(data), context.temp_allocator)
+		for &old, i in files {
+			old.own &&= read && !strings.contains(said, assets[i])
+		}
+	}
+	return files[:]
 }
 
 // A mesh file a VMDL renders, read in its own space.
