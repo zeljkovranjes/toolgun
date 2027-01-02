@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 
 import "../adapters"
@@ -40,7 +41,7 @@ Usage:
   toolgun rig FILE --profile citizen|human-male|human-female|CREATURE [--fingers L,R]
                           [--facing auto|+x|-x|+z|-z] [--add-bone PARENT[/CHILD]=NAME ...] [--remove-bone LEAF ...]
                           [--template FILE.json] [--save-template FILE.json] [--picture FILE.png]
-                          [--up auto|keep|-y|+z|-z|+x|-x] [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
+                          [--up auto|keep|-y|+z|-z|+x|-x] [--unit keep|m|dm|cm|mm|in] [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
                           [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height] [--z-up]
                           [--strip-rig] [--new-skin] [--drop-extra-bones] [--joint-volume]
@@ -67,27 +68,27 @@ Usage:
   toolgun mocap ffmpeg       Prepare the local video decoder before opening a video
   toolgun mocap VIDEO|FILE.hmotion --to NEW.fbx [--models DIR] [--smooth 0..1]
       [--start SECONDS] [--end SECONDS] [--camera auto|still|moving|raw]
-  toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json]
-  toolgun retarget clips FILE [--engine DIR]
-  toolgun retarget check FILE... [--engine DIR] [--summary]
+  toolgun retarget map FILE [--preset NAME] [--target FILE] [--engine DIR] [--json] [--unit keep|m|dm|cm|mm|in]
+  toolgun retarget clips FILE [--engine DIR] [--unit keep|m|dm|cm|mm|in]
+  toolgun retarget check FILE... [--engine DIR] [--summary] [--unit keep|m|dm|cm|mm|in]
   toolgun retarget presets
   toolgun retarget save-preset FILE NAME [--preset NAME]
   toolgun retarget mapping-export SOURCE TARGET --to FILE.json [--preset NAME]
-                          [--target-preset NAME] [--engine DIR]
-  toolgun retarget mapping-import FILE.json SOURCE TARGET --save NAME [--engine DIR]
+                          [--target-preset NAME] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
+  toolgun retarget mapping-import FILE.json SOURCE TARGET --save NAME [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun retarget export FILE --to NEW.vmdl [--clips A,B] [--trim [CLIP:]A-B,...]
                           [--cut [CLIP:]A-B,...] [--additive first|rest|CLIP:FRAME]
                           [--preset citizen|npc-basic|pet-locomotion|FILE.json] [--slot NAME=CLIP]
                           [--attach NAME:BONE] [--bodygroup GROUP=MESH,MESH,...]
                           [--material SLOT=PATH.vmat] [--material-group NAME=FROM:TO,...]
                           [--sway] [--fit-collision]
-                          [--mirror] [--engine DIR] [--dry-run]
+                          [--mirror] [--engine DIR] [--dry-run] [--unit keep|m|dm|cm|mm|in]
   toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
                           [--trim A-B | --cut A-B] [--loop auto|on|off] [--no-footsteps]
                           [--no-motion-extraction] [--additive first|rest|CLIP:FRAME]
-                          [--mirror] [--engine DIR] [--dry-run]
+                          [--mirror] [--engine DIR] [--dry-run] [--unit keep|m|dm|cm|mm|in]
   toolgun retarget mirror VMDL_OR_FILE --clip NAME [--as NAME]
-                          (--to NEW.vmdl | --append VMDL) [--engine DIR] [--dry-run]
+                          (--to NEW.vmdl | --append VMDL) [--engine DIR] [--dry-run] [--unit keep|m|dm|cm|mm|in]
   toolgun retarget convert FILE[:CLIP,...] (--target VMDL --to NEW.vmdl | --append VMDL)
                           [--preset NAME] [--target-preset NAME] [--passes LIST] [--penetration legacy|guard]
                           [--reference auto|t|a|rest] [--proportion-trick on|off|source]
@@ -114,7 +115,7 @@ Usage:
                           [--knee-extension X] [--knee-bend X] [--no-floor-contact]
                           [--foot-stiffness X] [--source-floor soles|origin] [--target-floor soles|origin]
                           [--source-floor-offset M] [--target-floor-offset M]
-                          [--heel-marker OUT,UP,FWD] [--ball-marker OUT,UP,FWD]
+                          [--heel-marker OUT,UP,FWD] [--ball-marker OUT,UP,FWD] [--unit keep|m|dm|cm|mm|in]
   toolgun retarget smart-port --source MODEL --target CHARACTER --to DIR --name NAME
                           [--mode setup|add] [--graph PATH] [--keep LIST] [--role ROLE=BONE,...]
                           [--only LIST|@FILE] [--exclude LIST|@FILE] [--dedupe]
@@ -136,10 +137,10 @@ Usage:
                           [--mesh-laplacian X] [--mesh-bones X]
                           [--mesh-acceleration X] [--mesh-goals X] [--mesh-collision X]
                           [--mesh-balance X] [--key-spacing N] [--mesh-iterations N]
-                          [--mesh-sweeps N] [--window-iterations N] [--mesh-threads N]
+                          [--mesh-sweeps N] [--window-iterations N] [--mesh-threads N] [--unit keep|m|dm|cm|mm|in]
   toolgun retarget fit MODEL [CLIPS...] --contact WHAT=KIND@HEIGHT[,...] [--clips A,B]
                           [--to FILE | --replace] [--dry-run] [--force] [--overwrite]
-                          [--contract FILE.anim.json] [--json] [--engine DIR]
+                          [--contract FILE.anim.json] [--json] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun arm inspect FILE [--target] [--graph PATH] [--fps N] [--project DIR]
                           [--engine DIR] [--json]
   toolgun arm map FILE [--target] [--mapping FILE.json] [--palm SIDE=FX,FY,FZ:DX,DY,DZ]
@@ -171,42 +172,44 @@ Usage:
   toolgun guide [creature|person]
   toolgun character FILE --to NEW.vmdl [--profile human-male|human-female|citizen|CREATURE|existing]
                           [--clips FILE|FOLDER,...] [--videos FILE|FOLDER,...] [--face HEAD] [--sway]
-                          [--no-ragdoll] [--in-place] [--film FOLDER] [--allow-deformation-errors]
+                          [--no-ragdoll] [--in-place] [--film FOLDER] [--unit keep|m|dm|cm|mm|in] [--allow-deformation-errors]
                           [--engine DIR] [--dry-run]
   toolgun anim check MODEL [CLIPS...] [--clips A,B] [--contract FILE.anim.json] [--save-contract]
-                          [--prove] [--fail-on fault|warning|never] [--json] [--engine DIR]
+                          [--prove] [--fail-on fault|warning|never] [--json] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun anim duo MODEL_A [MODEL_B] [--clips A,B] [--offset X,Y,Z,DEG] [--check | --fix]
                           [--contact HAND=PART,...] [--to-a FILE] [--to-b FILE] [--replace] [--overwrite]
-                          [--contract-a FILE] [--contract-b FILE] [--json] [--engine DIR]
+                          [--contract-a FILE] [--contract-b FILE] [--json] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
                           [--surface NAME] [--no-hitboxes|--keep-hitboxes] [--lists shapes,joints,masses,hitboxes]
                           [--edit BONE:KEY=VALUE,...] [--hitbox NAME:KEY=VALUE,...]
                           [--add-hitbox BONE[:KEY=VALUE,...]] [--remove-hitbox NAME]
                           [--compare] [--no-backup] [--dry-run]
-                          [--json] [--timing] [--engine DIR]
+                          [--json] [--timing] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun body MODEL [--to NEW.vmdl] [--gibs on|off] [--sway on|off] [--mass KG]
-                          [--picture FILE.png] [--limbs-only] [--no-backup] [--dry-run] [--json] [--engine DIR]
+                          [--unit keep|m|dm|cm|mm|in] [--picture FILE.png] [--limbs-only] [--no-backup] [--dry-run] [--json] [--engine DIR]
   toolgun walk MODEL [--speed M_S] [--as clip|live|both] [--to FILE] [--name walk]
                           [--gait auto|walk|trot|run|pace|gallop|wave|ripple|tripod]
                           [--step-height F] [--stride F] [--bob F] [--lean F] [--turn DEG_S]
                           [--root-motion in-place|extract|keep] [--dry-run] [--json] [--engine DIR]
+                          [--unit keep|m|dm|cm|mm|in]
   toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]] [--clear]
                           [--soft X,Y,Z,NX,NY,NZ,RADIUS[,alone][,name=soft_1]] [--remove-soft BONE]
-                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun lod MODEL [--to NEW.vmdl] [--levels 0.5,0.25,0.12] [--thresholds T,...]
                           [--max-error PERCENT] [--pixel-error PX] [--no-lods]
                           [--collision hulls|follow|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
                           [--within CM] [--keep WORD,...]
                           [--replace-ragdoll] [--no-backup] [--dry-run] [--json]
-                          [--timing] [--engine DIR]
+                          [--timing] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun collide check MODEL.vmdl|FOLDER|PROJECT [--within CM] [--json] [--engine DIR]
   toolgun collide fit MODEL [--to NEW.vmdl] [--within CM] [--max-hulls N] [--keep WORD,...]
                           [--force] [--surface NAME] [--no-backup] [--dry-run] [--json] [--engine DIR]
+                          [--unit keep|m|dm|cm|mm|in]
   toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR] (disabled)
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
-                          [--animation-only] [--overwrite] [--dry-run] [--json]
+                          [--animation-only] [--overwrite] [--dry-run] [--json] [--unit keep|m|dm|cm|mm|in]
   toolgun gibs MODEL [--to NEW.vmdl] [--reset]
                           [--preset window|crate|vase|brick-wall|metal-barrel|explosive-barrel]
                           [--limbs 0..3] [--slices LIST] [--choices LIST] [--for auto|prop|character]
@@ -223,17 +226,17 @@ Usage:
                           [--second N] [--second-share PERCENT] [--second-health N]
                           [--prefab on|off] [--static on|off]
                           [--picture FILE.png] [--pieces-only [--keep-settings]]
-                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+                          [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun anim film MODEL [CLIPS...] [--clips A,B] --to DIR [--views front,side,top,quarter]
                           [--slow 4] [--max-mb 20] [--only mp4,sheet,gif] [--size WxH]
-                          [--marks] [--contract FILE] [--json] [--engine DIR]
+                          [--marks] [--contract FILE] [--json] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun anim events MODEL [CLIPS...] [--clips A,B]
                           [--sound step=PATH,land=PATH,hit=PATH] [--add CLIP:SECONDS=PATH[@BONE] ...]
-                          [--write] [--contract FILE] [--json] [--engine DIR]
+                          [--write] [--contract FILE] [--json] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun face shapes FILE [--engine DIR]
   toolgun face transfer SOURCE TARGET --to NEW.vmdl [--markers FILE] [--save-markers FILE]
                           [--source-front AXIS] [--target-front AXIS] [--only NAME,...]
-                          [--part NAME=KIND,...] [--dry-run] [--timing] [--engine DIR]
+                          [--part NAME=KIND,...] [--dry-run] [--timing] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun material scan SOURCE... [--target T] [--json]
   toolgun material convert SOURCE... --to DIR [--target auto|complex|simple|glass|unlit|terrain|decal]
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
@@ -260,7 +263,7 @@ Usage:
   toolgun anim weight MODEL [CLIPS...] [--clips A,B] [--check | --fix]
                           [--fail-on fault|warning|never] [--strength 0..1] [--load KG[@BONE] ...]
                           [--picture DIR] [--to FILE | --replace] [--overwrite] [--contract FILE.anim.json]
-                          [--json] [--engine DIR]
+                          [--json] [--engine DIR] [--unit keep|m|dm|cm|mm|in]
   toolgun check MODEL.vmdl --contract FILE.json [--json] [--all] [--engine DIR]
   toolgun check [PATH] [--only KINDS] [--compile | --compile-all] [--fix KINDS|all]
                           [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
@@ -278,6 +281,9 @@ The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
 For Source models, extract models/ and materials/ together and open the .mdl
 beside its .vvd and .dx90.vtx in rig or retarget.
+--unit says what a mesh or clip file is in that does not state
+it, as a glTF, a BVH and some FBXs do not. Without it a file is taken as its format has it
+unless nothing is of that size, and a note says what it was taken for; keep guesses nothing.
 What changes a file that exists leaves a copy beside it, FILE.DATE-TIME.bak. They are
 yours: delete them when you no longer need them.
 
@@ -293,8 +299,10 @@ joint is turned, so the source's clips still play. Both solve new weights.
 A humanoid is stood up and turned to the front. If that goes wrong, --up keep
 leaves it as other programs show it, with +Y up, and --up AXIS stands it on
 another of those axes. --facing says which axis it then faces (+z leaves it).
---z-up writes FBX and OBJ with Z up. A size no body has (over 4 m, under 10 cm) in a
-file that does not state its units is taken as another unit, which a note says. Use --add-bone head=horn then --point
+--z-up writes FBX and OBJ with Z up. A file that does not state its units (a glTF is in
+metres, an FBX in centimetres) is taken as it is, whatever its size up to 50 m: a note
+says so over 4 m. Only past that, or for a person under 10 cm, is it taken to be in another
+unit, which a note says too. --unit says what it is in, and --unit keep that it is right. Use --add-bone head=horn then --point
 horn=X,Y,Z in centimetres after orientation. --add-bone neck_01/neck_02=neck_mid puts one
 halfway between a bone and its child. They are done in the order given.
 --save-template writes the bones as a file and --template takes them from one, for a body
@@ -1020,6 +1028,13 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return EXIT_USAGE
 	}
 	asked = args
+	s, args := s, args
+	if slice.contains(UNIT_COMMANDS, args[0]) {
+		problem: string
+		if args, problem = unit_taken(&s, args); problem != "" {
+			return usage_error(problem)
+		}
+	}
 	if help_asked(args[1:]) && presenters.usage_known(USAGE, args[0]) {
 		fmt.print(presenters.usage_of(USAGE, args[0], args[1]))
 		return EXIT_OK
@@ -1171,6 +1186,43 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return unknown_command(args[1])
 	}
 	return usage_error(unknown_word("command", args[0], presenters.usage_words(USAGE, "")))
+}
+
+// The commands that read meshes or clips of files that may not state their units.
+@(private = "file")
+UNIT_COMMANDS :: []string{"anim", "body", "character", "collide", "convert", "face", "gibs", "lod", "ragdoll", "retarget", "rig", "sway", "walk"}
+
+// Takes --unit out of the arguments and into s, for everything the command opens.
+@(private = "file")
+unit_taken :: proc(s: ^usecases.Services, args: []string) -> (left: []string, problem: string) {
+	kept := make([dynamic]string, 0, len(args))
+	for i := 0; i < len(args); i += 1 {
+		name, separator, word := strings.partition(args[i], "=")
+		if name != "--unit" {
+			append(&kept, args[i])
+			continue
+		}
+		if separator == "" && i + 1 < len(args) {
+			i += 1
+			word = args[i]
+		}
+		known: bool
+		if s.unit, known = domain.unit_said(word); !known {
+			return args, fmt.tprintf("--unit takes %s, not '%s'", domain.UNIT_WORDS, word)
+		}
+	}
+	if s.unit != {} {
+		model, other := false, false
+		for arg in kept {
+			extension := strings.to_lower(filepath.ext(arg), context.temp_allocator)
+			model ||= extension == ".vmdl"
+			other ||= slice.contains([]string{".glb", ".gltf", ".vrm", ".fbx", ".bvh", ".obj", ".dmx"}, extension) || s.files.kind(arg) == .Directory
+		}
+		if model && !other {
+			fmt.eprintln("note: an s&box model is in inches: --unit is for mesh and clip files that do not state their units")
+		}
+	}
+	return kept[:], ""
 }
 
 // The command line being run, for usage_error to say how its command is used.

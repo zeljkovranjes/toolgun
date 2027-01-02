@@ -621,7 +621,7 @@ body_list :: proc(s: Services, at, made_of: string, result: ^Body_Result) -> (er
 	unit := source.kind == .VMDL ? domain.INCH_METERS : source.skeleton.unit_meters
 	if unit <= 0 {
 		extent := domain.model_extent(source.skeleton, source.meshes)
-		unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z))
+		unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z), s.unit)
 	}
 	bodies := make([dynamic]string, context.temp_allocator)
 	for shape in source.physics.shapes {

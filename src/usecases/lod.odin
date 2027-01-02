@@ -230,7 +230,7 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 		unit := source.skeleton.unit_meters
 		if unit <= 0 {
 			extent := domain.model_extent(source.skeleton, source.meshes)
-			unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z))
+			unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z), s.unit)
 		}
 		session.node_scale = 1
 		session.unit_meters = unit

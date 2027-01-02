@@ -156,9 +156,9 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 	case ".fbx":
 		source.kind = .FBX
 		scene, error = fbx.read(data, allocator, static_meshes)
+		source.turned = settle_front(&scene.skeleton, filepath.base(path))
 	case ".glb", ".gltf", ".vrm":
 		source.kind = .GLTF
-		source.turned = settle_front(&scene.skeleton, filepath.base(path))
 		folder := Folder_Loader{s, filepath.dir(path)}
 		scene, error = gltf.read(data, {load_relative, &folder}, allocator, static_meshes)
 	case ".bvh":
@@ -193,7 +193,7 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 		scene, error = ant.read(data, read_companion(s, source.companion))
 	case ".obj":
 		source.kind = .OBJ
-		scene, error = open_obj(s, path, data, guess_up = !static_meshes)
+		scene, error = open_obj(s, path, data, guess_up = !static_meshes, unit = s.unit)
 	case:
 		return {}, fmt.aprintf("%s: not a file the retargeter reads (FBX, glTF, GLB, OBJ, BVH, VMDL, DMX, MDL, MMD, RenderWare or EA ANT)", filepath.base(path))
 	}
@@ -205,17 +205,17 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 	// files break (glTF's metres, FBX's centimetres): the body's size decides,
 	// and a note says so. Other files without one (DMX) keep 0, for the
 	// retargeter to match bodies by size.
-	if !scene.skeleton.unit_stated && len(scene.skeleton.bones) > 0 && (scene.skeleton.unit_meters > 0 || source.kind == .BVH) {
+	// What the user says of such a file goes before all of that.
+	if !scene.skeleton.unit_stated && (s.unit.meters > 0 || len(scene.skeleton.bones) > 0 && (scene.skeleton.unit_meters > 0 || source.kind == .BVH)) {
 		extent := domain.model_extent(scene.skeleton, scene.meshes)
 		size := max(extent.x, extent.y, extent.z)
-		unit := domain.body_unit(scene.skeleton, size)
-		switch {
-		case scene.skeleton.unit_meters <= 0:
-			append(&notes, fmt.aprintf("%s does not say its units: taken as %s, %.2f m across", filepath.base(path), domain.unit_name(unit, context.temp_allocator), size * unit))
-		case unit != scene.skeleton.unit_meters:
-			append(&notes, domain.unit_note(filepath.base(path), size, scene.skeleton.unit_meters, unit))
+		unit := domain.body_unit(scene.skeleton, size, s.unit)
+		if was := scene.skeleton.unit_meters; was <= 0 || unit != was {
+			append(&notes, domain.unit_note(filepath.base(path), size, was, unit, s.unit))
 		}
 		scene.skeleton.unit_meters = unit
+	} else if source.kind != .OBJ && s.unit.meters > 0 && scene.skeleton.unit_meters != s.unit.meters {
+		append(&notes, domain.unit_stated_note(filepath.base(path), scene.skeleton.unit_meters))
 	}
 	source.skeleton = scene.skeleton
 	source.clips = scene.clips
@@ -249,8 +249,6 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 	return source, ""
 }
 
-// Files that stay open while clips are read from them, so that one that holds
-// many is read and parsed once. clip_files_close ends it; it may not be copied
 // An FBX states which way its front is, and exporters get that wrong where they
 // turn a model on its way out: a body with a clear front decides (body_front).
 // note says that it did.
@@ -266,6 +264,8 @@ settle_front :: proc(skeleton: ^domain.Skeleton, file: string) -> (note: string)
 	return fmt.aprintf("%s says its front is %s, but the body in it faces %s: that is taken for its front", file, domain.axis_name(stated, context.temp_allocator), domain.axis_name(front, context.temp_allocator))
 }
 
+// Files that stay open while clips are read from them, so that one that holds
+// many is read and parsed once. clip_files_close ends it; it may not be copied
 // before that.
 Clip_Files :: struct {
 	open:  [CLIP_FILES_OPEN]Clip_File,
@@ -1220,12 +1220,12 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 				scene, scene_error = gltf.read(data, {load_relative, &folder}, context.allocator, static_meshes)
 			case:
 				scene, scene_error = fbx.read(data, context.allocator, static_meshes)
+				settle_front(&scene.skeleton, filepath.base(file))
 			}
 			if scene_error != "" {
 				append(notes, fmt.aprintf("%s: %s", render.filename, scene_error))
 				continue
 			}
-				settle_front(&scene.skeleton, filepath.base(file))
 			scenes[file] = scene
 			append(&texture_folders, filepath.dir(file))
 		}
@@ -2377,7 +2377,7 @@ note_companion :: proc(source: ^Retarget_Source, notes: ^[dynamic]string) {
 // a model taller along Z than along Y upright, as a standing figure is; a
 // prop keeps the format's Y up (a long vehicle is not a tall one).
 @(private)
-open_obj :: proc(s: Services, path: string, data: []byte, guess_up := true) -> (scene: model.Scene, error: string) {
+open_obj :: proc(s: Services, path: string, data: []byte, guess_up := true, unit := domain.Unit_Said{}) -> (scene: model.Scene, error: string) {
 	services := s
 	files := obj.Files {
 		read = proc(data: rawptr, path: string) -> (bytes: []byte, ok: bool) {
@@ -2397,7 +2397,7 @@ open_obj :: proc(s: Services, path: string, data: []byte, guess_up := true) -> (
 		data = &services,
 	}
 	absolute := s.files.absolute_path(path, context.temp_allocator)
-	c, read_error := obj.read_character(data, filepath.stem(path), absolute, files, guess_up = guess_up)
+	c, read_error := obj.read_character(data, filepath.stem(path), absolute, files, guess_up = guess_up, unit_said = unit.meters * 100)
 	if read_error != "" {
 		return {}, read_error
 	}

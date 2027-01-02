@@ -130,8 +130,8 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	if e := domain.rig_character_validate(character); e != "" {
 		return nil, e
 	}
-	if !exact {
-		domain.rig_settle_unit(character, filepath.base(path))
+	if !exact || s.unit.meters > 0 {
+		domain.rig_settle_unit(character, filepath.base(path), s.unit, person = creature == .None)
 	}
 	if creature != .None {
 		domain.rig_creature_orient(character, creature, facing)

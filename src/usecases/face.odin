@@ -72,7 +72,7 @@ face_open :: proc(s: Services, path: string, engine_path: string, images := true
 	head.unit_meters = source.skeleton.unit_meters
 	if head.unit_meters <= 0 {
 		extent := domain.model_extent(source.skeleton, source.meshes)
-		head.unit_meters = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z))
+		head.unit_meters = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z), s.unit)
 	}
 	head.shapes = domain.face_source_shapes(source.meshes, source.expressions)
 	for m in source.meshes {
