@@ -241,7 +241,7 @@ anim_events_write :: proc(s: Services, session: Anim_Session, heard: []Heard_Cli
 		return
 	}
 	result.backup = backup_path(s, path, backup_stamp())
-	if !s.files.copy_file(path, result.backup) {
+	if !backup_copy(s, path, result.backup) {
 		return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, result.backup)
 	}
 	if !write_bytes(s, path, transmute([]byte)spliced) {

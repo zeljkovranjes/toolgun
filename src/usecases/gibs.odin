@@ -952,7 +952,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		return
 	}
 
-	if backup != "" && !s.files.copy_file(out, backup) {
+	if backup != "" && !backup_copy(s, out, backup) {
 		return written, fmt.aprintf("cannot back %s up to %s; the model is unchanged", out, backup)
 	}
 	if error = gibs_put(s, folder, pending[:]); error != "" {

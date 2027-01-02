@@ -42,7 +42,7 @@ engine_program :: proc(s: Services, engine, name: string) -> (command: []string,
 		if s.files.kind(assembly) != .File {
 			return nil, false, fmt.tprintf("%s has no %s", engine, name)
 		}
-		dotnet := dotnet_muxer(s)
+		dotnet := dotnet_muxer(s, engine)
 		if dotnet == "" {
 			return nil, false, fmt.tprintf("%s.dll of %s runs with a dotnet, and there is none: install the .NET runtime or SDK", name, engine)
 		}
@@ -240,10 +240,13 @@ install_wine :: proc(s: Services, engine: string) -> (wine: domain.Wine, found: 
 	return wine, true, ""
 }
 
-// A dotnet to run .NET assemblies with: on the PATH, else in DOTNET_ROOT or
-// ~/.dotnet.
+// A dotnet to run an install's .NET assemblies with: the one it carries, which
+// is of the version they need, else on the PATH, in DOTNET_ROOT or ~/.dotnet.
 @(private = "file")
-dotnet_muxer :: proc(s: Services) -> string {
+dotnet_muxer :: proc(s: Services, engine: string) -> string {
+	if own := join({engine, "bin", "dotnet", "dotnet"}, context.temp_allocator); s.files.kind(own) == .File {
+		return own
+	}
 	if found := find_program(s, "dotnet", context.temp_allocator); found != "" {
 		return found
 	}

@@ -318,7 +318,7 @@ stand_in_body :: proc(skeleton: domain.Skeleton, joints: [][3]f32, body: []bool)
 
 // Normals for a mesh whose file has none: each vertex the sum of its
 // triangles' area-weighted normals.
-@(private = "file")
+@(private)
 smooth_normals :: proc(positions: [][3]f32, indices: []u32, normals: [][3]f32) {
 	for i := 0; i + 2 < len(indices); i += 3 {
 		a, b, c := indices[i], indices[i + 1], indices[i + 2]

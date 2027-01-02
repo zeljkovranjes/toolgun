@@ -103,7 +103,7 @@ public static class ToolgunTools
 		[Description( "The .vmdl to write, relative to the project's Assets or absolute (an .fbx, .gltf, .glb or .obj path writes that format instead)." )] string output,
 		[Description( "A person's skeleton: citizen, human-male or human-female. A creature's: auto (told from its shape), quadruped, winged-humanoid, bird, dragon, spider, insect, snake or generic. existing keeps the skeleton the file has, and its clips still play." )] string profile = "human-male",
 		[Description( "Also fit a ragdoll and hitboxes." )] bool ragdoll = true,
-		[Description( ExtraHelp + " e.g. '--fingers 5,5 --pose a1'." )] string extra = "",
+		[Description( ExtraHelp + " e.g. '--fingers 5,5 --pose a1', or for a creature '--picture /a/folder/bones.png' to look at its bones." )] string extra = "",
 		[Description( "Use meshoptimizer to reorder vertices and triangles on export, without decimation." )] bool meshopt = false,
 		[Description( "Scale the exported mesh and skeleton uniformly to the chosen Citizen or Human height." )] bool matchProfileHeight = false,
 		[Description( "Allow visible deformation errors after review. Invalid skin data still blocks export." )] bool allowDeformationErrors = false )
@@ -509,7 +509,7 @@ public static class ToolgunTools
 		[Description( "A new .vmdl that pulls the model in. Empty writes into the model's VMDL." )] string output = "",
 		[Description( "Also cut it into parts that come off." )] bool gibs = true,
 		[Description( "Also make loose parts sway." )] bool sway = false,
-		[Description( "Its weight in kilograms. 0 takes it from its size." )] float mass = 0f,
+		[Description( "Its weight in kilograms. 0 guesses it from its size." )] float mass = 0f,
 		[Description( "Report without writing anything." )] bool dryRun = false,
 		[Description( ExtraHelp )] string extra = "" )
 	{

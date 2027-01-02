@@ -38,8 +38,8 @@ Usage:
   toolgun rig ADDON.gma --model models/path.mdl --profile citizen|human-male|human-female --to FILE.vmdl
   toolgun rig ADDON.gma|MODEL.mdl --gmod-compat --to NEW.gma   Write a local geometry override for the s&box GMod mount
   toolgun rig FILE --profile citizen|human-male|human-female|CREATURE [--fingers L,R]
-                          [--facing auto|+x|-x|+z|-z] [--add-bone PARENT=NAME ...] [--remove-bone LEAF ...]
-                          [--template FILE.json] [--save-template FILE.json]
+                          [--facing auto|+x|-x|+z|-z] [--add-bone PARENT[/CHILD]=NAME ...] [--remove-bone LEAF ...]
+                          [--template FILE.json] [--save-template FILE.json] [--picture FILE.png]
                           [--up auto|keep|-y|+z|-z|+x|-x] [--centerline X] [--point ROLE=X,Y,Z ...] [--pose auto|t|a1|a2|relaxed]
                           [--hand-prior] [--to FILE.vmdl|.fbx|.gltf|.glb|.obj ...] [--engine DIR]
                           [--json] [--timing] [--exact] [--ragdoll|--no-ragdoll] [--sway] [--allow-deformation-errors] [--meshopt] [--match-height] [--z-up]
@@ -186,7 +186,7 @@ Usage:
                           [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
   toolgun body MODEL [--to NEW.vmdl] [--gibs on|off] [--sway on|off] [--mass KG]
-                          [--limbs-only] [--no-backup] [--dry-run] [--json] [--engine DIR]
+                          [--picture FILE.png] [--limbs-only] [--no-backup] [--dry-run] [--json] [--engine DIR]
   toolgun walk MODEL [--speed M_S] [--as clip|live|both] [--to FILE] [--name walk]
                           [--gait auto|walk|trot|run|pace|gallop|wave|ripple|tripod]
                           [--step-height F] [--stride F] [--bob F] [--lean F] [--turn DEG_S]
@@ -222,7 +222,7 @@ Usage:
                           [--fade SECONDS] [--local-below INCHES]
                           [--second N] [--second-share PERCENT] [--second-health N]
                           [--prefab on|off] [--static on|off]
-                          [--pieces-only [--keep-settings]]
+                          [--picture FILE.png] [--pieces-only [--keep-settings]]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun anim film MODEL [CLIPS...] [--clips A,B] --to DIR [--views front,side,top,quarter]
                           [--slow 4] [--max-mb 20] [--only mp4,sheet,gif] [--size WxH]
@@ -278,20 +278,32 @@ The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
 For Source models, extract models/ and materials/ together and open the .mdl
 beside its .vvd and .dx90.vtx in rig or retarget.
+What changes a file that exists leaves a copy beside it, FILE.DATE-TIME.bak. The first
+copy and the newest three stay, older ones in between go.
 
 rig fits bones and a skin to a mesh. Without --to it only reports. CREATURE is auto, quadruped, winged-humanoid,
 bird (includes bats), dragon, spider, insect, snake (includes worms), generic or
 existing. Creature detection starts from mesh geometry without using the old
-skeleton. Existing instead edits the source hierarchy and joint locations, and
-keeps how each joint is turned, so the source's clips still play. Both solve new
-weights.
+skeleton. If you know what it is, name it: auto is for when you do not. After every
+creature it says which end it takes for the head, and --facing +z, -z, +x or -x says
+which way the file faces when that is wrong. --picture draws the bones in the mesh, from
+the front and the side with their names: look at it before you go on.
+Existing instead edits the source hierarchy and joint locations, and keeps how each
+joint is turned, so the source's clips still play. Both solve new weights.
 A humanoid is stood up and turned to the front. If that goes wrong, --up keep
 leaves it as other programs show it, with +Y up, and --up AXIS stands it on
 another of those axes. --facing says which axis it then faces (+z leaves it).
 --z-up writes FBX and OBJ with Z up. A size no body has (over 4 m, under 10 cm) in a
 file that does not state its units is taken as another unit, which a note says. Use --add-bone head=horn then --point
-horn=X,Y,Z in centimetres after orientation. Templates save the editable tree
-relative to mesh bounds for reuse on similar bodies.
+horn=X,Y,Z in centimetres after orientation. --add-bone neck_01/neck_02=neck_mid puts one
+halfway between a bone and its child. They are done in the order given.
+--save-template writes the bones as a file and --template takes them from one, for a body
+like it or one you lay out yourself: {"version": 1, "profile": "bird", "bones": [{"name":
+"pelvis", "parent": -1, "position": [0.5, 0.57, 0.4], "rotation": [0, 0, 0, 1]}, ...]}.
+parent is the place in the list, from 0, of the bone it hangs from, which has to come
+before it; -1 is for the first. position is a share of the mesh's bounds as the rig
+stands: x from its right (0) to its left (1), y from the ground up, z from its rear to its
+front. rotation is a quaternion x, y, z, w and may be left out.
 
 retarget reads FILE, a rig or clip: FBX, glTF/GLB (and VRM), BVH, an s&box VMDL (with its .skel
 and .anim AnimGraph2 sources), Valve DMX, Source MDL, MMD (PMX, PMD, VMD, VPD),
@@ -584,10 +596,16 @@ bodies the model has with a linear_damping over 0.5, which slows them against th
 body gives a creature or a person its whole body in one go: the ragdoll, then the
 pieces of gibs with a cut at every limb (--gibs off leaves them out), then sway for
 what dangles (--sway on). It finds the limbs of any creature and names them: head,
-front-left leg, leg-2-right, left claw, wing-right, antenna-left, tail. Hips and
+front-left leg, left claw, right wing, left antenna, tail; three pairs of legs and more
+are numbered from the front, leg-2-right. Hips and
 shoulders get cones, knees and other middle joints bend one way from straight, tails
-hang loose, and how far is measured from the rest pose and the model's own clips.
---mass is the whole body's, else its size gives it. NAME.limbs.json beside the model
+and long necks hang loose, and how far is measured from the rest pose and the model's
+own clips.
+--mass is the whole body's. Without it, or "weight_kg" in NAME.anim.json, a creature gets
+what flesh of its size weighs, and one with wings half of that: a guess. --picture draws
+the bodies in the mesh. Its prefab leaves it limp when it dies, and breaks it apart only
+at an explosion or a very hard hit (Break on the Gibs component).
+NAME.limbs.json beside the model
 tells a game each limb's name, role, side, bones, length, mass, gib part and bodies
 (its name is in lower case, as s&box asks for it); ToolgunLimbs.cs, added to the
 project, reads it. Cuts drawn or changed in Gibs stay: only a limb without one gets a
@@ -746,8 +764,8 @@ after it change them. The pieces go into a gibs folder beside the model, its hea
 their list into the VMDL (backed up first, nothing else in it changed) or, with --to,
 a new one, and a prefab with the prop beside it. The settings are kept in
 NAME.breakable.json: run again, it starts from them (--reset does not) and replaces
-the pieces of the last time. A mesh file needs --to. --pieces-only writes the pieces
-alone, a prop's or a character's: each a model with its mesh, collision and mass in the
+the pieces of the last time. A mesh file needs --to. --picture draws the pieces pulled apart.
+--pieces-only writes the pieces alone, a prop's or a character's: each a model with its mesh, collision and mass in the
 gibs folder, and the materials they need. The model stays as it is, --to only names them
 (NEW.vmdl is not written), and there is no component, prefab or settings file, unless
 --keep-settings asks for the last. Run again, it replaces its own pieces.

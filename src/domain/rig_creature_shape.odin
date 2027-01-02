@@ -320,6 +320,17 @@ creature_support :: proc(s: Creature_Shape) -> (out: Creature_Support) {
 
 @(private)
 creature_classify :: proc(s: Creature_Shape) -> Creature_Kind {
+	kind := creature_classify_spread(s)
+	// Two legs under a level body with a neck before it are a bird's, folded
+	// wings or none.
+	if kind == .Generic && creature_strides(s) {
+		return .Bird
+	}
+	return kind
+}
+
+@(private = "file")
+creature_classify_spread :: proc(s: Creature_Shape) -> Creature_Kind {
 	d := s.hi-s.lo
 	w, h, l := d.x, d.y, d.z
 	if min(w,h,l) < .0001 {

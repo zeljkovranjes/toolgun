@@ -594,7 +594,7 @@ ragdoll_write :: proc(s: Services, session: Ragdoll_Session, ragdoll: domain.Rag
 		if request.dry_run {
 			return
 		}
-		if backup != "" && !s.files.copy_file(path, backup) {
+		if backup != "" && !backup_copy(s, path, backup) {
 			return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 		}
 		if !write_bytes(s, path, transmute([]byte)spliced) {

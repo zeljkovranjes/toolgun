@@ -535,6 +535,11 @@ rig_front_now :: proc(character: ^Rig_Character) -> Creature_Facing {
 	return front_named(character, {0, 0, 1})
 }
 
+// The front direction that has a character face the other way than it does now.
+rig_front_opposite :: proc(character: ^Rig_Character) -> Creature_Facing {
+	return front_named(character, {0, 0, -1})
+}
+
 // The front direction that turns this axis of the character as it stands now
 // to the front.
 @(private = "file")
@@ -679,11 +684,11 @@ rig_creature_orient :: proc(c: ^Rig_Character, kind: Creature_Kind, facing: Crea
 	switch direction {
 	case .Auto, .Pos_Z:
 	case .Neg_Z:
-		reorient(c, .Face_Back, FACING_WARNING)
+		reorient(c, .Face_Back, "It was turned by 180 degrees to face the front.")
 	case .Pos_X:
-		reorient(c, .Face_Right, FACING_WARNING)
+		reorient(c, .Face_Right, "It was turned by 90 degrees to face the front.")
 	case .Neg_X:
-		reorient(c, .Face_Left, FACING_WARNING)
+		reorient(c, .Face_Left, "It was turned by 90 degrees to face the front.")
 	}
 }
 

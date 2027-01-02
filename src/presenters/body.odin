@@ -14,7 +14,7 @@ body_rows :: proc(limbs: []usecases.Body_Limb, allocator := context.temp_allocat
 	append(&rows, row("limb", "role", "from", "length", "mass", "bodies", "comes off as"))
 	for l in limbs {
 		role := l.stands ? strings.concatenate({l.role, ", stands"}) : l.role
-		append(&rows, row(l.name, role, l.bone, strings.clone(gibs_inches(l.inches)), l.kilos > 0 ? strings.clone(gibs_kilograms(l.kilos)) : "-", fmt.aprintf("%d", len(l.bodies)), l.piece != "" ? gibs_part_name(l.piece) : "-"))
+		append(&rows, row(l.name, role, l.bone, strings.clone(gibs_inches(l.inches)), l.kilos > 0 ? strings.clone(gibs_kilograms(l.kilos)) : "-", fmt.aprintf("%d", len(l.bodies)), l.piece != "" ? l.piece : "-"))
 	}
 	return rows[:]
 }
