@@ -37,6 +37,32 @@ anim_contract_path :: proc(path: string, allocator := context.allocator) -> stri
 	return fmt.aprintf("%s/%s%s", filepath.dir(path), filepath.stem(path), ANIM_CONTRACT_EXTENSION, allocator = allocator)
 }
 
+// What the contract beside a model says of its clips; nothing without one.
+@(private)
+anim_rules_said :: proc(s: Services, model_path: string, allocator := context.allocator) -> (rules: []domain.Anim_Rule, error: string) {
+	path := anim_contract_path(model_path, context.temp_allocator)
+	data, ok := s.files.read_file(path, context.temp_allocator)
+	if !ok {
+		return
+	}
+	contract, contract_error := anim_contract_read(string(data), allocator)
+	if contract_error != "" {
+		return nil, fmt.aprintf("%s: %s", filepath.base(path), contract_error, allocator = allocator)
+	}
+	return contract.clips, ""
+}
+
+// Whether the clip of one of these names loops, if that is said.
+@(private)
+anim_rule_loops :: proc(rules: []domain.Anim_Rule, names: []string) -> Maybe(bool) {
+	for rule in rules {
+		if anim_has_name(names, rule.name) && rule.loops != nil {
+			return rule.loops
+		}
+	}
+	return nil
+}
+
 // Opens a model, its ragdoll for the weights, and the clips in extra files or
 // folders besides its own; images reads its textures as well, to draw it.
 // new_contract lets contract_path name a file that is to be made.

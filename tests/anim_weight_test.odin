@@ -5,10 +5,12 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
+import "core:strings"
 import "core:testing"
 
 import "../src/adapters"
 import "../src/domain"
+import "../src/presenters"
 import "../src/usecases"
 
 @(private = "file")
@@ -365,6 +367,12 @@ anim_weight_leaves_what_is_right_and_what_is_joined :: proc(t: ^testing.T) {
 	leaning := domain.anim_take(body, made_clip(body, 91, "leaning", proc(s: f32) -> ([3]f32, f32) {
 		return {0, -.08, .33}, 0
 	}), false)
+	// It is said which way it falls, and that no slower move would hold it.
+	for f in domain.anim_weight(body, leaning).findings {
+		text := presenters.anim_finding_text(f, 30)
+		testing.expectf(t, f.tips.ahead > 20 && abs(f.tips.left) < f.tips.ahead / 4 && f.tips.slower == 0, "%v", f.tips)
+		testing.expectf(t, strings.contains(text, "falls forward") && strings.contains(text, "cm outside its") && strings.contains(text, "further back"), "%s", text)
+	}
 	for joined in ([][]int{{0, 90}, {45}}) {
 		result := domain.anim_balance(body, leaning, nil, {1}, joined = joined)
 		testing.expectf(t, result.changed, "joined at %v it stays as it is: %v", joined, result.kept)

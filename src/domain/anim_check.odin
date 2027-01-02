@@ -57,10 +57,35 @@ Anim_Finding :: struct {
 	// Twist and body weights for Balance.
 	value:       f32,
 	limit:       f32,
-	// What else there is to say: the clip it joins.
+	// What else there is to say: the clip it joins, or for a Seam without a
+	// part what the model has it do though the contract says otherwise: "loops"
+	// or "once".
 	other:       string,
 	// Which of the clips given it is in, where there are several.
 	take:        int,
+	// For Balance: which way it tips.
+	tips:        Anim_Tips,
+}
+
+// How a body tips at a moment: its weight and its motion press on the ground at
+// a point outside what it stands on.
+Anim_Tips :: struct {
+	// Along the ground: how far ahead and to its left that point is from the
+	// nearest edge, in millimetres. Both are 0 where it is inside and the body
+	// turns or stops harder than what it stands on can push.
+	ahead, left: f32,
+	// How many times longer the move would have to take for the point to come
+	// in; 0 where the weight is outside however slowly it goes.
+	slower:      f32,
+	// The moment this is at.
+	frame:       int,
+}
+
+anim_with_finding :: proc(found: []Anim_Finding, f: Anim_Finding, allocator := context.allocator) -> []Anim_Finding {
+	all := make([]Anim_Finding, len(found) + 1, allocator)
+	copy(all, found)
+	all[len(found)] = f
+	return all
 }
 
 // The most each fault may measure. Lengths are shares of Anim_Body.size; 0
