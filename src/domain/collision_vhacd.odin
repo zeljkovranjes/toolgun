@@ -684,30 +684,30 @@ merge_cost :: proc(a, b: Merge_Hull, overall: f64) -> f64 {
 	return abs(a.volume + b.volume - hull_volume(joined)) / overall
 }
 
-// ---- the mesh's triangles, for the shrink wrap --------------------------------------------
+// ---- the mesh's triangles, for the shrink wrap and for what is measured from them --------
 
-@(private = "file")
-Tree_Node :: struct {
+@(private)
+Surface_Node :: struct {
 	lo, hi:      [3]f64,
 	// Children (first, first+1), or a run of triangles when count > 0.
 	first, count: int,
 }
 
-@(private = "file")
-Tree :: struct {
-	nodes:  [dynamic]Tree_Node,
+@(private)
+Surface_Tree :: struct {
+	nodes:  [dynamic]Surface_Node,
 	order:  []u32,
 	points: [][3]f64,
 	tris:   [][3]u32,
 }
 
-@(private = "file")
-tree_build :: proc(points: [][3]f64, tris: [][3]u32) -> Tree {
-	t := Tree {
+@(private)
+tree_build :: proc(points: [][3]f64, tris: [][3]u32) -> Surface_Tree {
+	t := Surface_Tree {
 		points = points,
 		tris   = tris,
 		order  = make([]u32, len(tris), context.temp_allocator),
-		nodes  = make([dynamic]Tree_Node, 0, 2 * len(tris) / 4 + 1, context.temp_allocator),
+		nodes  = make([dynamic]Surface_Node, 0, 2 * len(tris) / 4 + 1, context.temp_allocator),
 	}
 	for &o, i in t.order {
 		o = u32(i)
@@ -716,7 +716,7 @@ tree_build :: proc(points: [][3]f64, tris: [][3]u32) -> Tree {
 	for tri, i in tris {
 		centers[i] = (points[tri[0]] + points[tri[1]] + points[tri[2]]) / 3
 	}
-	append(&t.nodes, Tree_Node{})
+	append(&t.nodes, Surface_Node{})
 	Job :: struct {
 		node, first, count: int,
 	}
@@ -743,7 +743,7 @@ tree_build :: proc(points: [][3]f64, tris: [][3]u32) -> Tree {
 		half := job.count / 2
 		select_nth(run, half, centers, axis)
 		left := len(t.nodes)
-		append(&t.nodes, Tree_Node{}, Tree_Node{})
+		append(&t.nodes, Surface_Node{}, Surface_Node{})
 		t.nodes[job.node].first = left
 		append(&stack, Job{left, job.first, half}, Job{left + 1, job.first + half, job.count - half})
 	}
@@ -784,8 +784,8 @@ select_nth :: proc(run: []u32, n: int, centers: [][3]f64, axis: int) {
 }
 
 // The closest point of the mesh to p, when one lies within reach.
-@(private = "file")
-tree_closest_within :: proc(t: ^Tree, p: [3]f64, reach: f64) -> (closest: [3]f64, ok: bool) {
+@(private)
+tree_closest_within :: proc(t: ^Surface_Tree, p: [3]f64, reach: f64) -> (closest: [3]f64, ok: bool) {
 	best := reach * reach
 	stack: [128]int
 	top := 1

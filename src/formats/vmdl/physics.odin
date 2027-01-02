@@ -56,7 +56,7 @@ Physics_Shape :: struct {
 	angles:     [3]f32,
 	dimensions: [3]f32,
 	points:     [][3]f32,
-	// A hull's node name ("" for none).
+	// Its node's name ("" for none); only a hull's is written.
 	name:       string,
 	// The Folder it is written in ("" for none).
 	folder:     string,
@@ -81,15 +81,30 @@ PHYSICS_MESH_CLASS := [Physics_Mesh_Class]string {
 	.Mesh             = "PhysicsShapeMesh",
 }
 
+// What of a mesh makes a hull each: all of it, every mesh, or every loose part.
+Physics_Mesh_Split :: enum u8 {
+	None,
+	Mesh,
+	Element,
+}
+
 // A shape ModelDoc makes of a mesh as it compiles: its size is not in the
 // model's text.
 Physics_Mesh :: struct {
 	class:    Physics_Mesh_Class,
 	bone:     string,
 	surface:  string,
+	tags:     string,
 	name:     string,
 	// The mesh file, an s&box path ("" for one of the render mesh).
 	filename: string,
+	split:    Physics_Mesh_Split,
+	// As a RenderMeshFile's, and which of the file's mesh nodes it takes.
+	scale:              f32,
+	rotation:           [3]f32,
+	translation:        [3]f32,
+	exceptions:         []string,
+	exclude_by_default: bool,
 }
 
 Physics_Joint_Class :: enum u8 {
@@ -289,6 +304,30 @@ own_hitboxes :: proc(text: string, loader: Loader, allocator := context.allocato
 	return r.physics.hitboxes[:]
 }
 
+// The shapes in a model's own PhysicsShapeList, those a prefab inside that list
+// brings among them: what splice_physics replaces.
+own_shapes :: proc(text: string, loader: Loader, allocator := context.allocator) -> (physics: Physics, error: string) {
+	root, parse_error := kv3.parse(text, context.temp_allocator)
+	if parse_error != "" {
+		return {}, parse_error
+	}
+	context.allocator = allocator
+	r := Reading {
+		loader = loader,
+		scale  = 1,
+	}
+	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+		if kv3.get_string(child, "_class") != PHYSICS_LIST_CLASS[.Shapes] || is_disabled(child) {
+			continue
+		}
+		for c in kv3.get_array(child, "children") {
+			visit(&r, c, 0)
+		}
+		break
+	}
+	return {shapes = r.physics.shapes[:], meshes = r.physics.meshes[:]}, ""
+}
+
 @(private)
 reading_physics :: proc(r: Reading) -> Physics {
 	return {shapes = r.physics.shapes[:], meshes = r.physics.meshes[:], joints = r.physics.joints[:], hitboxes = r.physics.hitboxes[:], markups = r.physics.markups[:]}
@@ -326,13 +365,25 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 	}
 	for name, mesh in PHYSICS_MESH_CLASS {
 		if class == name {
-			append(&r.meshes, Physics_Mesh {
-				class    = mesh,
-				bone     = kv3.get_string(node, "parent_bone"),
-				surface  = kv3.get_string(node, "surface_prop"),
-				name     = kv3.get_string(node, "name"),
-				filename = kv3.get_string(node, "filename"),
-			})
+			m := Physics_Mesh {
+				class       = mesh,
+				bone        = kv3.get_string(node, "parent_bone"),
+				surface     = kv3.get_string(node, "surface_prop"),
+				tags        = kv3.get_string(node, "collision_tags"),
+				name        = kv3.get_string(node, "name"),
+				filename    = kv3.get_string(node, "filename"),
+				scale       = f32(kv3.get_number(node, "import_scale", 1)),
+				rotation    = vec3_of(node, "import_rotation"),
+				translation = vec3_of(node, "import_translation"),
+			}
+			switch kv3.get_string(node, "import_mode") {
+			case "HullPerMesh":
+				m.split = .Mesh
+			case "HullPerElement":
+				m.split = .Element
+			}
+			m.exceptions, m.exclude_by_default = import_filter(node)
+			append(&r.meshes, m)
 			return true
 		}
 	}
@@ -342,6 +393,7 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 			bone    = kv3.get_string(node, "parent_bone"),
 			surface = kv3.get_string(node, "surface_prop"),
 			tags    = kv3.get_string(node, "collision_tags"),
+			name    = kv3.get_string(node, "name"),
 			radius  = number(node, "radius"),
 			folder  = r.folder,
 		}
@@ -357,7 +409,6 @@ read_physics_node :: proc(r: ^Physics_Reading, node: kv3.Value, class: string) -
 			s.origin, s.angles, s.dimensions = vec3_of(node, "origin"), vec3_of(node, "angles"), vec3_of(node, "dimensions")
 		case:
 			s.class = .Hull
-			s.name = kv3.get_string(node, "name")
 			points := make([dynamic][3]f32, 0, 16)
 			for item in kv3.get_array(node, "hull_vertices") {
 				p: [3]f32
@@ -509,6 +560,115 @@ splice_physics :: proc(text: string, physics: Physics, lists: Physics_Lists, all
 		}, &added))
 	}
 	return apply(text, edits[:]), ""
+}
+
+// Whether a shape's name has one of the words in it, in any case: the user
+// wants to keep it.
+shape_kept :: proc(name: string, keep: []string) -> bool {
+	lower := strings.to_lower(name, context.temp_allocator)
+	for word in keep {
+		if word != "" && strings.contains(lower, strings.to_lower(word, context.temp_allocator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// text with the shapes in its PhysicsShapeList replaced by physics', but for
+// those whose name has one of keep's words: they stay byte for byte, in the
+// folders they are in.
+splice_shapes :: proc(text: string, physics: Physics, keep: []string, allocator := context.allocator) -> (result: string, error: string) {
+	LOST :: "VMDL: a physics list's children cannot be located"
+	Walk :: struct {
+		text:  string,
+		keep:  []string,
+		edits: [dynamic]Edit,
+	}
+	walk :: proc(w: ^Walk, list: kv3.Value) -> (kept: int, ok: bool) {
+		children, member, has := member_of(list, "children")
+		if !has {
+			return 0, true
+		}
+		start, _, found := kv3.member_span(w.text, member)
+		if !found {
+			return 0, false
+		}
+		spans, _, spans_ok := kv3.item_spans(w.text, start, context.temp_allocator)
+		items, _ := children.(kv3.Array)
+		if !spans_ok || len(spans) != len(items) {
+			return 0, false
+		}
+		for item, i in items {
+			if kv3.get_string(item, "_class") == "Folder" {
+				before := len(w.edits)
+				inner := walk(w, item) or_return
+				if inner > 0 {
+					kept += inner
+					continue
+				}
+				// Nothing in it stays: the folder goes whole.
+				resize(&w.edits, before)
+			} else if shape_kept(kv3.get_string(item, "name"), w.keep) {
+				kept += 1
+				continue
+			}
+			append(&w.edits, removal(w.text, spans[i]))
+		}
+		return kept, true
+	}
+	list_of :: proc(text: string) -> (list: kv3.Value, found: bool, error: string) {
+		root, parse_error := kv3.parse(text, context.temp_allocator)
+		if parse_error != "" {
+			return nil, false, parse_error
+		}
+		for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+			if kv3.get_string(child, "_class") == PHYSICS_LIST_CLASS[.Shapes] && !is_disabled(child) {
+				return child, true, ""
+			}
+		}
+		return nil, false, ""
+	}
+	w := Walk {
+		text  = text,
+		keep  = keep,
+		edits = make([dynamic]Edit, context.temp_allocator),
+	}
+	list, found, read_error := list_of(text)
+	if read_error != "" {
+		return "", read_error
+	}
+	kept := 0
+	if found {
+		ok: bool
+		if kept, ok = walk(&w, list); !ok {
+			return "", LOST
+		}
+	}
+	if kept == 0 {
+		return splice_physics(text, physics, {.Shapes}, allocator)
+	}
+	left := apply(text, w.edits[:], context.temp_allocator)
+	if len(physics.shapes) == 0 {
+		return strings.clone(left, allocator), ""
+	}
+	// Found again, as what was taken out moved it.
+	if list, _, read_error = list_of(left); read_error != "" {
+		return "", read_error
+	}
+	_, member, _ := member_of(list, "children")
+	start, _, start_ok := kv3.member_span(left, member)
+	spans, close, spans_ok := kv3.item_spans(left, start, context.temp_allocator)
+	if !start_ok || !spans_ok {
+		return "", LOST
+	}
+	physics := physics
+	newline := strings.contains(text, "\r\n") ? "\r\n" : "\n"
+	edits := [1]Edit{insertion(left, start, close, spans, newline, proc(w: ^Writer, data: rawptr) {
+		for s in (^Physics)(data).shapes {
+			physics_shape(w, s)
+		}
+	}, &physics)}
+	return apply(left, edits[:], allocator), ""
 }
 
 @(private)
