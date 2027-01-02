@@ -22,7 +22,7 @@ a_tool_is_found_by_the_words_people_use :: proc(t: ^testing.T) {
 
 @(test)
 a_setting_is_found_by_other_words_for_it :: proc(t: ^testing.T) {
-	for want in ([?][2]string{{"opengl", "Normal map direction"}, {"holdtype", "How a weapon is held"}, {"license", "Licence of a published model"}}) {
+	for want in ([?][2]string{{"opengl", "Normal map direction"}, {"holdtype", "How a weapon is held"}, {"license", "Licence of a published model"}, {"smart port", "Smart Port"}, {"smartport", "Smart Port"}, {"animgraph", "Smart Port"}, {"video", "Motion capture"}, {"hug", "Two characters that touch"}}) {
 		seen := false
 		for found in presenters.find_all(want[0]) {
 			if setting, is := found.(^presenters.Setting); is {

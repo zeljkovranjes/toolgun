@@ -1104,7 +1104,7 @@ retarget_get_menu :: proc() {
 			s.get_open, s.duo.on = false, true
 			duo_start_ui()
 		}
-		if menu_item("retarget-smart-port", "A whole animation setup of s&box") {
+		if menu_item("retarget-smart-port", "Smart Port, a whole animation setup") {
 			s.get_open = false
 			smartport_start()
 		}
@@ -2085,9 +2085,27 @@ retarget_give_character :: proc(path: string) {
 // Opens the step a setting is on.
 retarget_page_show :: proc(page: string) {
 	s := &app.retarget
+	if clip_editor_shown() || smartport_shown() || mocap_panel.open || actionmesh_panel.open {
+		// What is open may be at work: it is closed by hand.
+		return
+	}
 	s.duo.on, stock_picker.open = false, false
-	if page == "stock" {
+	switch page {
+	case "stock":
 		stock_picker_start()
+		return
+	case "smart-port":
+		smartport_start()
+		return
+	case "mocap":
+		mocap_open()
+		return
+	case "actionmesh":
+		actionmesh_open()
+		return
+	case "duo":
+		s.duo.on = true
+		duo_start_ui()
 		return
 	}
 	for name, tab in ([Retarget_Tab]string{.Files = "files", .Mapping = "map", .Body = "body", .Options = "options", .Clips = "clips", .Export = "export"}) {

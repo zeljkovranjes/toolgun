@@ -13,6 +13,7 @@ import sdl "vendor:sdl3"
 import "../domain/weapon"
 import "../formats/dmx"
 import "../formats/model"
+import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
 
@@ -287,5 +288,44 @@ a_font_cut_short_is_no_font :: proc(t: ^testing.T) {
 	testing.expect(t, font_whole(whole))
 	for cut in ([?]int{0, 3, 11, 40, len(whole) / 2, len(whole) - 64}) {
 		testing.expectf(t, !font_whole(whole[:cut]), "%d bytes", cut)
+	}
+}
+
+// What the Retargeter keeps under Get animations is found by its name, and opens.
+@(test)
+the_search_opens_what_get_animations_hides :: proc(t: ^testing.T) {
+	context = gui_up(t)
+	defer gui_down()
+	for name in ([?]string{"Smart Port", "Motion capture", "ActionMesh", "Two characters that touch", "Stock clips"}) {
+		found: ^presenters.Setting
+		for f in presenters.find_all(name) {
+			if setting, is := f.(^presenters.Setting); is && setting.name == name {
+				found = setting
+			}
+		}
+		if !testing.expectf(t, found != nil, "%s is not found", name) {
+			continue
+		}
+		setting_show(found)
+		gui_frames(.Retarget, 3)
+		shown := false
+		switch name {
+		case "Smart Port":
+			shown = smartport_shown()
+			smart_port.open = false
+		case "Motion capture":
+			shown = mocap_panel.open
+			mocap_close()
+		case "ActionMesh":
+			shown = actionmesh_panel.open
+			actionmesh_close()
+		case "Two characters that touch":
+			shown = app.retarget.duo.on
+			app.retarget.duo.on = false
+		case "Stock clips":
+			shown = stock_picker_shown()
+		}
+		testing.expectf(t, shown, "%s does not open", name)
+		gui_frames(.Retarget, 2)
 	}
 }

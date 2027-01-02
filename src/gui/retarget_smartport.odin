@@ -264,7 +264,7 @@ smartport_frame :: proc() {
 			border = {color = t.border, width = {left = 1}},
 		}) {
 			if row() {
-				heading("A whole animation setup of s&box")
+				heading("Smart Port")
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				if !running && close_button("smart-port-close") {
 					smartport_close()

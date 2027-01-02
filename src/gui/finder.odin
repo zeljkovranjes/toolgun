@@ -273,7 +273,9 @@ finder_keys_list :: proc() {
 setting_show :: proc(s: ^presenters.Setting) {
 	tool_open(s.part)
 	w := &windows[TOOL_WINDOW[s.part]]
-	w.seek = {control = clay.ID(s.control).id, frames = 90}
+	if s.control != "" {
+		w.seek = {control = clay.ID(s.control).id, frames = 90}
+	}
 	if s.section != "" {
 		w.seek.section = clay.ID(s.section).id
 	}

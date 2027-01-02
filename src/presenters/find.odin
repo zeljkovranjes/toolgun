@@ -12,7 +12,8 @@ Setting :: struct {
 	words:   string,
 	part:    Tool_Part,
 	// The page or step it is on, where a tool has them, the section it is
-	// folded in and its control, by their ids in the window.
+	// folded in and its control, by their ids in the window. A page that opens by
+	// itself has no control to look for.
 	page:    string,
 	section: string,
 	control: string,
@@ -122,6 +123,10 @@ SETTINGS := [?]Setting {
 	{"Save first-person clips into a model", "arms output viewmodel", .Arm_Retargeter, "", "", "arm-output-mode"},
 	{"Frames a second of arm clips", "fps sample rate", .Arm_Retargeter, "", "arm-options-section", "arm-fps"},
 	{"Stock clips", "animations of s&box walk run jump idle free", .Retargeter, "stock", "", "stock-clip-search"},
+	{"Smart Port", "animgraph graph whole animation setup citizen copy animations events", .Retargeter, "smart-port", "", ""},
+	{"Motion capture", "mocap video record webcam", .Retargeter, "mocap", "", ""},
+	{"ActionMesh", "video words text prompt generate animation ai", .Retargeter, "actionmesh", "", ""},
+	{"Two characters that touch", "duo pair hug fight handshake together", .Retargeter, "duo", "", ""},
 	{"Speed of a clip", "faster slower playback", .Retargeter, "clips", "retarget-finish-speed-group", "retarget-finish-reverse"},
 	{"Root motion", "in place travel walk forward", .Retargeter, "clips", "retarget-motion-group", "retarget-root-motion"},
 	{"Loop a clip", "repeat cycle seamless", .Retargeter, "clips", "retarget-loop-group", "retarget-loop"},
