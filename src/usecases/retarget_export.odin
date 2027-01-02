@@ -539,7 +539,8 @@ Append_Request :: struct {
 Clip_Maker :: struct {
 	data:   rawptr,
 	make:   proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (clip: domain.Clip, error: string),
-	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip,
+	// loops is whether the clip is to loop, where that is said.
+	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, loops: Maybe(bool), allocator := context.allocator) -> Finished_Clip,
 }
 
 // A clip as a maker's finish leaves it: the frames to write, whether it
@@ -934,6 +935,9 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	note := fmt.aprintf("%d clips added", len(entries) + len(variants) - remade)
 	switch {
 	case replacing == .Own:
+		if e.remade && vmdl.has_found_sounds(text, e.name) {
+			append(&notes, fmt.aprintf("the sounds toolgun anim events found in %s were of its old frames and go: run anim events --write again", e.name))
+		}
 		note = fmt.aprintf("%s replaced", replaced_name)
 	case swapped > 0:
 		note = fmt.aprintf("%d clips replaced", swapped)
@@ -993,9 +997,15 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		}
 		finished := Finished_Clip{clip = carried}
 		if request.maker.finish != nil {
-			finished = request.maker.finish(request.maker.data, k, carried, target, context.temp_allocator)
+			finished = request.maker.finish(request.maker.data, k, carried, target, loops, context.temp_allocator)
 			carried = finished.clip
 		} else {
+		// What is said of the clip by the name it has in the model, or by the one
+		// asked for where that only was made one ModelDoc takes.
+		loops := request.loop
+		if loops == nil {
+			loops = anim_rule_loops(rules, {clips[k].name, clips[k].renamed ? "" : want.as_name})
+		}
 			finished.looping = domain.clip_loops(target.skeleton, carried)
 			if !request.no_motion_extraction && domain.clip_travels(target.skeleton, carried, hips, markup.profile) {
 				finished.extract = {bone = target.skeleton.bones[hips].name, tx = true, ty = true}
@@ -1005,11 +1015,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				finished.extract.rz = true
 			}
 		}
-		if want_loop, said := request.loop.?; said {
-			finished.looping = want_loop
-		} else if yes, in_contract := anim_rule_loops(rules, {clips[k].name}).?; in_contract {
-			finished.looping = yes
-		}
+		finished.looping = loops.? or_else finished.looping
 		clips[k].frames, clips[k].fps = carried.frames, carried.fps
 		clips[k].looping, entries[k].looping = finished.looping, finished.looping
 		entries[k].footsteps, entries[k].foot_phases = clip_events(&markup, carried, contact_options, known = finished.steps)

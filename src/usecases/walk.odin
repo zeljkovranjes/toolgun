@@ -175,6 +175,7 @@ walk_files :: proc(s: Services, path: string, request: Walk_Request, engine_path
 			if append_error != "" {
 				return result, append_error
 			}
+			append(&notes, ..written.notes)
 			result.clip = written.clips[0].name
 			if written.clips[0].replaced {
 				append(&notes, fmt.aprintf("%s, which an earlier run made, is %s", result.clip, request.dry_run ? "to be replaced" : "replaced"))
@@ -352,7 +353,7 @@ walk_maker_make :: proc(data: rawptr, s: Services, source: Retarget_Source, inde
 }
 
 @(private = "file")
-walk_maker_finish :: proc(data: rawptr, k: int, clip: domain.Clip, onto: Retarget_Source, allocator := context.allocator) -> (finished: Finished_Clip) {
+walk_maker_finish :: proc(data: rawptr, k: int, clip: domain.Clip, onto: Retarget_Source, loops: Maybe(bool), allocator := context.allocator) -> (finished: Finished_Clip) {
 	maker := (^Walk_Maker)(data)
 	finished = {clip = clip, looping = true, steps = domain.walk_footsteps(maker.body, maker.made)}
 	if maker.goes == .Extract {

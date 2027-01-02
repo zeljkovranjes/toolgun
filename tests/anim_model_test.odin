@@ -226,3 +226,102 @@ a_png_with_remarks_behind_its_pixels_is_read :: proc(t: ^testing.T) {
 	image, ok := texture.decode(transmute([]byte)data, "remarks")
 	testing.expect(t, ok && image.width == 4 && string(image.pixels) == string(pixels), fmt.tprint(ok))
 }
+
+// A walk made again has its own steps and no others: those anim events found in
+// the frames before go, and what the user put in by hand stays. A clip the model
+// plays backwards is read so, and stays so when new frames take the drawn ones'
+// place.
+@(test)
+anim_model_steps_once_and_plays_backwards :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = context.temp_allocator
+	s := adapters.os_services()
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	put_file(t, join(folder, "game.sbproj"), `{"Title": "game", "Type": "game", "Org": "local", "Ident": "game", "Schema": 1}`)
+	skeleton, meshes := made_body(2)
+	mesh := meshes[0]
+	mesh.normals, mesh.uvs = make([][3]f32, len(mesh.positions)), make([][2]f32, len(mesh.positions))
+	source := join(folder, "beast.dmx")
+	put_file(t, source, string(dmx.write_model(skeleton, {mesh}, {"skin"}, "beast")))
+	path := join(folder, "Assets", "beast.vmdl")
+	_, error := usecases.walk_run(s, source, {settings = domain.WALK_SETTINGS, forms = {.Clip}, to = path, name = "walk"}, "")
+	testing.expect_value(t, error, "")
+	steps := strings.count(read_text(path), "AE_FOOTSTEP")
+	for kind in ([2]string{"", "sounds/step.sound"}) {
+		session, _ := usecases.anim_open(s, path, nil, "", "")
+		heard, _, _ := usecases.anim_events_find(s, session, nil)
+		_, error = usecases.anim_events_write(s, session, heard, {.Step = kind, .Land = "", .Hit = ""}, "", {{"walk", .2, "sounds/mine.sound", ""}})
+		testing.expect_value(t, error, "")
+		again, walk_error := usecases.walk_run(s, path, {settings = domain.WALK_SETTINGS, forms = {.Clip}, name = "walk"}, "")
+		testing.expect_value(t, walk_error, "")
+		text := read_text(path)
+		testing.expect_value(t, strings.count(text, "AE_FOOTSTEP"), steps)
+		testing.expect_value(t, strings.count(text, "sounds/step.sound"), 0)
+		testing.expect_value(t, strings.count(text, "sounds/mine.sound"), 1)
+		told := strings.contains(strings.join(again.notes, "\n"), "run anim events --write again")
+		testing.expect_value(t, told, kind != "")
+	}
+
+	// Backwards.
+	load :: proc(t: ^testing.T, s: usecases.Services, path: string) -> domain.Clip {
+		opened, _ := usecases.retarget_open(s, path, images = false)
+		clip, load_error := usecases.retarget_load_clip(s, opened, 0)
+		testing.expect_value(t, load_error, "")
+		return clip
+	}
+	drawn := load(t, s, path)
+	text, _ := strings.replace_all(read_text(path), "reverse = false", "reverse = true")
+	put_file(t, path, text)
+	played := load(t, s, path)
+	n := drawn.bone_count
+	for f in 0 ..< drawn.frames {
+		g := drawn.frames - 1 - f
+		for b in 0 ..< n {
+			testing.expect(t, drawn.rotations[f * n + b] == played.rotations[g * n + b] && drawn.translations[f * n + b] == played.translations[g * n + b], "the clip is read forwards")
+		}
+	}
+	session, _ := usecases.anim_open(s, path, nil, "", "")
+	takes, _, _ := usecases.anim_takes(s, session, {"walk"})
+	_, _, error = usecases.anim_write_clips(s, session, {takes[0].clip}, path, "_balanced", false, "", replace = true)
+	testing.expect_value(t, error, "")
+	now := load(t, s, path)
+	testing.expect_value(t, now.frames, played.frames)
+	for b in 0 ..< n * now.frames {
+		testing.expectf(t, abs(linalg.dot(now.rotations[b], played.rotations[b])) > .9999, "bone %d of frame %d turned round", b % n, b / n)
+	}
+}
+
+// What is said of a clip's loop is said of the one that has the name in the
+// model: another that had to take a number is none of it.
+@(test)
+anim_model_rule_is_for_the_clip_of_that_name :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = context.temp_allocator
+	s := adapters.os_services()
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	skeleton, meshes := made_body(2)
+	mesh := meshes[0]
+	mesh.normals, mesh.uvs = make([][3]f32, len(mesh.positions)), make([][2]f32, len(mesh.positions))
+	source := join(folder, "beast.dmx")
+	put_file(t, source, string(dmx.write_model(skeleton, {mesh}, {"skin"}, "beast")))
+	path, other := join(folder, "Assets", "beast.vmdl"), join(folder, "walk.glb")
+	for to in ([2]string{path, other}) {
+		_, error := usecases.walk_run(s, source, {settings = domain.WALK_SETTINGS, forms = {.Clip}, to = to, name = "walk"}, "")
+		testing.expect_value(t, error, "")
+	}
+	put_file(t, join(folder, "Assets", "beast.anim.json"), `{"clips": {"walk": {"loops": false}, "trot": {"loops": false}}}`)
+	Case :: struct {
+		as, name: string,
+		loops:    bool,
+	}
+	for c in ([]Case{{"walk", "walk_2", true}, {"trot", "trot", false}}) {
+		result, error := usecases.retarget_convert(s, {source = other, clips = {{clip = "walk", as_name = c.as}}, append_to = path, options = domain.DEFAULT_RETARGET_OPTIONS, finish = domain.DEFAULT_FINISH})
+		testing.expect_value(t, error, "")
+		if testing.expect_value(t, len(result.written.clips), 1) {
+			testing.expect_value(t, result.written.clips[0].name, c.name)
+			testing.expectf(t, result.written.clips[0].looping == c.loops, "%s: loops %v", c.name, result.written.clips[0].looping)
+		}
+	}
+}

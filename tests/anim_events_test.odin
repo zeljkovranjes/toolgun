@@ -10,9 +10,10 @@ import "../src/formats/model"
 import "../src/formats/vmdl"
 
 // A body of one box on a bone, at the end of an arm a metre long that turns
-// at its other end, above the ground by rest.
+// at its other end, above the ground by rest. drawn skins it to the base more
+// than to the arm, as the flank over a leg is.
 @(private = "file")
-made_body :: proc(rest: f32) -> domain.Anim_Body {
+made_body :: proc(rest: f32, drawn := false) -> domain.Anim_Body {
 	context.allocator = context.temp_allocator
 	bones := make([]model.Bone, 2)
 	bones[0] = {name = "base", parent = -1, rest = {{0, rest, 0}, 1, {1, 1, 1}}}
@@ -21,7 +22,7 @@ made_body :: proc(rest: f32) -> domain.Anim_Body {
 	mesh.positions, mesh.joints, mesh.weights = make([][3]f32, 8), make([][4]u16, 8), make([][4]f32, 8)
 	for &p, i in mesh.positions {
 		p = {f32(i & 1) * .2 + .9, rest + f32(i >> 1 & 1) * .2, f32(i >> 2 & 1) * .2}
-		mesh.joints[i], mesh.weights[i] = {1, 0, 0, 0}, {1, 0, 0, 0}
+		mesh.joints[i], mesh.weights[i] = {1, 0, 0, 0}, drawn ? {.45, .55, 0, 0} : {1, 0, 0, 0}
 	}
 	meshes := make([]model.Mesh, 1)
 	meshes[0] = mesh
@@ -65,8 +66,15 @@ anim_events_hear_a_hammer_that_is_stopped :: proc(t: ^testing.T) {
 		testing.expect_value(t, struck[0].bone, 1)
 		testing.expect(t, struck[0].strength > .3 && struck[0].strength < 1)
 	}
-	// Too slow for a hit by a little, it is told of and no more.
+	// Skin drawn along by the arm is no blow of the trunk it lies on.
 	near := make([dynamic]domain.Anim_Event, context.temp_allocator)
+	trunk := made_body(1, drawn = true)
+	drawn := domain.anim_events(trunk, made_take(trunk, 30, proc(f: int) -> (height, degrees: f32) {
+		s := f32(min(f, 12)) / 12
+		return 1, 80 - 80 * s * s
+	}), context.temp_allocator, &near)
+	testing.expectf(t, len(drawn) == 0 && len(near) == 0, "%v, %v", drawn, near)
+	// Too slow for a hit by a little, it is told of and no more.
 	slower := domain.anim_events(body, made_take(body, 60, proc(f: int) -> (height, degrees: f32) {
 		s := f32(min(f, 38)) / 38
 		return 1, 80 - 80 * s * s

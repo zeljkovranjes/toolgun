@@ -88,7 +88,7 @@ collect_attachments :: proc(list: kv3.Value, out: ^[dynamic]Attachment, allocato
 }
 
 // An event Toolgun found: by itself, or with the clip it made.
-@(private = "file")
+@(private)
 is_own_event :: proc(node: kv3.Value, _ := "") -> bool {
 	note := kv3.get_string(node, "note")
 	return kv3.get_string(node, "_class") == "AnimEvent" && (note == OWN_EVENT_NOTE || strings.has_prefix(note, MADE_NOTE))
@@ -170,10 +170,31 @@ with_events :: proc(text: string, clip: ^Clip_Events, newline: string) -> string
 	}, clip)
 }
 
-// Whether a child of an AnimFile has this note.
+// Whether a child of an AnimFile came with the clip that has this note, or is an
+// event found in it: both are of the frames it had.
 @(private)
-has_note :: proc(node: kv3.Value, note: string) -> bool {
-	return kv3.get_string(node, "note") == note
+came_with_clip :: proc(node: kv3.Value, note: string) -> bool {
+	return kv3.get_string(node, "note") == note || is_own_event(node)
+}
+
+// Whether an earlier run found sounds in the clip of this name, which go when it
+// is made anew.
+has_found_sounds :: proc(text, clip: string) -> bool {
+	root, _ := kv3.parse(text, context.temp_allocator)
+	for list in kv3.get_array(kv3.get(root, "rootNode"), "children") {
+		if kv3.get_string(list, "_class") != "AnimationList" {
+			continue
+		}
+		if span, found := find_anim_file(text, list, clip); found {
+			node, _ := kv3.parse(text[span[0]:span[1]], context.temp_allocator)
+			for c in kv3.get_array(node, "children") {
+				if kv3.get_string(c, "event_class") == SOUND_EVENT && is_own_event(c) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // An AnimFile's text with the children write gives, if it has any, in place of

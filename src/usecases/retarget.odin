@@ -106,6 +106,8 @@ Clip_Source :: struct {
 	additive:  bool,
 	// The model says the clip loops.
 	looping:   bool,
+	// The model plays the frames kept from the last to the first.
+	reversed:  bool,
 	// The frames a second the model plays it at, over the file's own; 0 for
 	// those.
 	fps:       f32,
@@ -434,6 +436,9 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 	// with the clip.
 	name := clip.name != "" ? clip.name : source.clips[index].name
 	fitted := fit_clip(clip, own, source.skeleton, from)
+	if from.reversed {
+		fitted = domain.reverse_clip(fitted)
+	}
 	fitted.name = strings.clone(name)
 	return fitted, ""
 }
@@ -1331,7 +1336,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			info.frames, info.fps = take_length(s, file, a.take, info.fps)
 		}
 		append(&clips, info)
-		append(&clip_sources, Clip_Source{file = file, missing = file == "" ? a.source : "", note = a.note, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone, additive = a.additive, looping = a.looping, fps = max(a.fps, 0)})
+		append(&clip_sources, Clip_Source{file = file, missing = file == "" ? a.source : "", note = a.note, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone, additive = a.additive, looping = a.looping, reversed = a.reversed, fps = max(a.fps, 0)})
 	}
 	graph_skeleton := ""
 	for candidate in animation_graphs(s, source, doc) {

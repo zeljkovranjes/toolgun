@@ -337,11 +337,8 @@ clip_plays_once :: proc(clip: Clip) -> bool {
 	if clip.frames < 3 || n == 0 {
 		return false
 	}
-	name := strings.to_lower(clip.name, context.temp_allocator)
-	for word in ROUND_WORDS {
-		if strings.contains(name, word) {
-			return false
-		}
+	if named_round(clip.name) {
+		return false
 	}
 	speeds := make([]f32, clip.frames - 1, context.temp_allocator)
 	for &speed, f in speeds {
@@ -360,4 +357,45 @@ clip_plays_once :: proc(clip: Clip) -> bool {
 		return false
 	}
 	return fastest > ONCE_SPEED && fastest > ONCE_TIMES * usual || ends < ONCE_RESTS * usual || min(first, last) < ONCE_STOPS * usual && max(first, last) > usual
+}
+// Those that go round unless the name has one of a single move as well, and
+// begin a word of it: "eat" is in death too.
+@(private = "file")
+ROUND_BEGINNINGS :: []string{"danc", "eat", "swim", "fly", "flap", "glid", "hover", "float", "crawl", "climb", "march", "strafe", "sneak", "graz", "breath", "sleep"}
+@(private = "file")
+ONCE_BEGINNINGS :: []string{"attack", "kick", "punch", "knee", "bite", "hit", "shoot", "slash", "strike", "jump", "start", "stop", "begin", "end", "land", "take", "death", "die", "dying"}
+
+// Whether a name says its clip goes round.
+@(private = "file")
+named_round :: proc(name: string) -> bool {
+	small := make([]byte, len(name), context.temp_allocator)
+	for &c, i in small {
+		c = name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]
+	}
+	lower := string(small)
+	for word in ROUND_WORDS {
+		if strings.contains(lower, word) {
+			return true
+		}
+	}
+	round := false
+	letter :: proc(c: byte) -> bool {
+		return c >= 'a' && c <= 'z'
+	}
+	for i in 0 ..< len(lower) {
+		// A word begins behind what is no letter, and at a capital behind a small one.
+		if !letter(lower[i]) || i > 0 && letter(lower[i - 1]) && !(name[i] != lower[i] && name[i - 1] == lower[i - 1]) {
+			continue
+		}
+		for word in ONCE_BEGINNINGS {
+			if strings.has_prefix(lower[i:], word) {
+				return false
+			}
+		}
+		for word in ROUND_BEGINNINGS {
+			round ||= strings.has_prefix(lower[i:], word)
+		}
+	}
+	// A dance goes by its name however it is written: sambadancing.
+	return round || strings.contains(lower, "danc")
 }
