@@ -352,7 +352,7 @@ list_open :: proc(id: string, l: ^List, of: List_Of, selected: ^int = nil, most:
 	clay.ConfigureOpenElement({
 		layout = {sizing = {grow(), size}, layoutDirection = .TopToBottom},
 		border = v.focused && ui.keyed ? list_frame(true) : {},
-		clip = {vertical = true, horizontal = true, childOffset = clay.GetScrollOffset()},
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	})
 	if first > 0 {
 		if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(first) * row_tall)}}}) {}

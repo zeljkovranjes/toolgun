@@ -693,8 +693,12 @@ anim_check_seam :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, f
 anim_joins :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.allocator) -> []Anim_Finding {
 	found := make([dynamic]Anim_Finding, allocator)
 	limit := anim_limits(body.contract.limits).join * body.size
+	poses := make([]bool, len(takes), context.temp_allocator)
 	for take, i in takes {
-		if take.loops || anim_is_poses(body, take) || .Join in take.rule.ignore {
+		poses[i] = anim_is_poses(body, take)
+	}
+	for take, i in takes {
+		if take.loops || poses[i] || .Join in take.rule.ignore {
 			continue
 		}
 		for end in 0 ..< 2 {
@@ -706,7 +710,11 @@ anim_joins :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.all
 			pose := anim_pose_of(body, take, frame)
 			near, bone, which := max(f32), 0, -1
 			for other, k in takes {
-				if k == i || anim_is_poses(body, other) || (said != "" && !strings.equal_fold(other.clip.name, said)) {
+				// One that joins is enough.
+				if which >= 0 && near <= limit {
+					break
+				}
+				if k == i || poses[k] || (said != "" && !strings.equal_fold(other.clip.name, said)) {
 					continue
 				}
 				// A beginning joins an end, or a loop anywhere it may be left;
