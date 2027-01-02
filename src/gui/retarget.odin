@@ -949,16 +949,35 @@ retarget_frame :: proc() {
 	s.last_tick = now
 	extras_play(delta)
 	clip_editor_poll()
-	ui.inert = clip_editor_shown() || smartport_shown() || mocap_panel.open || actionmesh_panel.open
-	if !ui.inert {
-		ext := filepath.ext(ui.dropped)
-		if len(ui.drops) <= 1 && (strings.equal_fold(ext, ".hmotion") || strings.equal_fold(ext, ".mp4") || strings.equal_fold(ext, ".mov")) {
-			mocap_open()
-			ui.inert = true
-		} else {
-			extras_take_drops()
+	panel := clip_editor_shown() || smartport_shown() || mocap_panel.open || actionmesh_panel.open
+	if ext := filepath.ext(ui.dropped); !panel && len(ui.drops) <= 1 && (strings.equal_fold(ext, ".hmotion") || strings.equal_fold(ext, ".mp4") || strings.equal_fold(ext, ".mov")) {
+		mocap_open()
+		panel = true
+	} else if !panel {
+		extras_take_drops()
+	}
+	// The film or the capture covers the workspace. Do not rasterize a second,
+	// hidden animated view on every video frame.
+	filming := mocap_panel.open && !mocap_busy() && (field_text(&mocap_panel.input) != "" || ui.dropped != "")
+	if clay.UI(clay.ID("retarget-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.theme.background}) {
+		if !filming {
+			if _, go := under(panel); go {
+				retarget_body()
+			}
+			clip_editor(delta)
+			smartport_frame()
+		}
+		mocap_frame()
+		if !filming {
+			actionmesh_frame()
 		}
 	}
+}
+
+// The window without the panels that lie over it.
+@(private = "file")
+retarget_body :: proc() {
+	s := &app.retarget
 	if act(.Open) {
 		dialog_open_file(.Retarget_Source)
 	}
@@ -968,45 +987,29 @@ retarget_frame :: proc() {
 			focus_on(clay.ID("retarget-tree-filter"))
 		}
 	}
-
-	t := ui.theme
-	if clay.UI(clay.ID("retarget-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
-		// The clip editor covers the workspace. Do not rasterize a second,
-		// hidden animated view on every video frame.
-		if mocap_panel.open && !mocap_busy() && (field_text(&mocap_panel.input) != "" || ui.dropped != "") {
-			ui.inert = false
-			mocap_frame()
+	retarget_header()
+	if s.duo.on {
+		duo_body()
+	} else if stock_picker_shown() {
+		retarget_stock_browser()
+	} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+		if retarget_empty() {
+			if empty_view("retarget-drop", "Drop an animation", "FBX, glTF, GLB, BVH, VMDL, .skel or Source MDL, or a whole folder of them", .Retarget_Source, other = "Stock clips", other_note = "Free animations that come with s&box: walk, run, jump and more.") {
+				stock_picker_start()
+			}
 			return
 		}
-		retarget_header()
-		if s.duo.on {
-			duo_body()
-		} else if stock_picker_shown() {
-			retarget_stock_browser()
-		} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			if retarget_empty() {
-				if empty_view("retarget-drop", "Drop an animation", "FBX, glTF, GLB, BVH, VMDL, .skel or Source MDL, or a whole folder of them", .Retarget_Source, other = "Stock clips", other_note = "Free animations that come with s&box: walk, run, jump and more.") {
-					stock_picker_start()
-				}
-				return
-			}
-			if work_docks() {
-				work_tree_toggle()
-			}
-			if retarget_tree_docked() {
-				if clay.UI(clay.ID("retarget-outliner"))(list_panel(false)) {
-					retarget_tree()
-				}
-			}
-			retarget_center()
-			retarget_right()
-			picker_popups()
+		if work_docks() {
+			work_tree_toggle()
 		}
-		ui.inert = false
-		clip_editor(delta)
-		smartport_frame()
-		mocap_frame()
-		actionmesh_frame()
+		if retarget_tree_docked() {
+			if clay.UI(clay.ID("retarget-outliner"))(list_panel(false)) {
+				retarget_tree()
+			}
+		}
+		retarget_center()
+		retarget_right()
+		picker_popups()
 	}
 }
 
@@ -1037,7 +1040,14 @@ retarget_header :: proc() {
 		case s.writing != nil && !job_done(s.writing):
 			work_status("Saving…")
 		case s.preview != nil && !job_done(s.preview):
-			work_status(stock_picker_shown() ? "Shown on s&box's own body until yours is ready." : "Moving it onto the new body…")
+			switch {
+			case !stock_picker_shown():
+				work_status("Moving it onto the new body…")
+			case s.side == .Source:
+				work_status("Shown on s&box's own body until yours is ready.")
+			case:
+				work_status("Moving it onto your character…")
+			}
 		case s.preview != nil && !s.preview.ok:
 			work_status(s.preview.error, .Error)
 		case problem != "" && (rig_source(&s.rigs[.Source]) != nil || stock_picker_shown() || s.rigs[.Target].path != "" && !s.target_default):
@@ -1066,27 +1076,29 @@ retarget_get_menu :: proc() {
 	if !s.get_open {
 		return
 	}
-	if clay.UI(panel)(menu_panel(id)) {
-		if link("retarget-stock", "Stock clips") {
+	panel_look := menu_panel(id)
+	panel_look.layout.padding, panel_look.layout.childGap = pad(0, SPACE_1), 0
+	if clay.UI(panel)(panel_look) {
+		if menu_item("retarget-stock", "Stock clips") {
 			s.get_open = false
 			if !stock_picker_shown() {
 				stock_picker_start()
 			}
 		}
-		if link("retarget-mocap", "A video, by motion capture") {
+		if menu_item("retarget-mocap", "A video, by motion capture") {
 			s.get_open = false
 			mocap_open()
 		}
-		if link("retarget-actionmesh", "A video or words, by ActionMesh") {
+		if menu_item("retarget-actionmesh", "A video or words, by ActionMesh") {
 			s.get_open = false
 			actionmesh_open()
 		}
 		divider()
-		if link("retarget-duo-mode", "Two characters that touch") {
+		if menu_item("retarget-duo-mode", "Two characters that touch") {
 			s.get_open, s.duo.on = false, true
 			duo_start_ui()
 		}
-		if link("retarget-smart-port", "A whole animation setup of s&box") {
+		if menu_item("retarget-smart-port", "A whole animation setup of s&box") {
 			s.get_open = false
 			smartport_start()
 		}
@@ -1564,7 +1576,6 @@ output_panel :: proc() {
 	if ui.work.message == "" && blocked != "" {
 		work_status(blocked)
 	}
-	foot_state(s.preview != nil && !job_done(s.preview) || rig.loading != nil || onto.loading != nil)
 	if busy && s.writing.kind == .Retarget_Convert {
 		clips := 0
 		for from in s.writing.batch_request.sources {
@@ -1575,6 +1586,7 @@ output_panel :: proc() {
 		}
 		return
 	}
+	foot_state(s.preview != nil && !job_done(s.preview) || rig.loading != nil || onto.loading != nil)
 	problem := convert_problem()
 	if problem == NO_PROJECT {
 		project_ask_button("retarget-project")

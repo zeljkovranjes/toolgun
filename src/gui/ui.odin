@@ -99,6 +99,8 @@ Ui :: struct {
 	command_open:     u32,
 
 	pointer:     [2]f32,
+	// The pointer is outside the window, which the next frame takes in.
+	left:        bool,
 	down:        bool,
 	right_down:  bool,
 	pressed:     bool,
@@ -120,6 +122,8 @@ Ui :: struct {
 	focus:       u32,
 	order:       [dynamic]u32,
 	last_order:  [dynamic]u32,
+	// The rows of lists in this frame and the last, which no tooltip covers.
+	rows, last_rows: [dynamic]u32,
 	// Whether a text field has the focus this frame, and whether SDL's text input
 	// is on.
 	text_field:  bool,
@@ -180,6 +184,22 @@ ui: ^Ui
 
 // The event a job sends to wake the event loop.
 wake_event: u32
+
+// What is drawn while something lies over it shows, but takes no keys, clicks or
+// focus. This alone sets and ends that, so no way out of a frame can leave it on:
+//
+//   if _, go := under(modal); go { … }
+@(deferred_out = under_end)
+under :: proc(covered: bool) -> (was: bool, go: bool) {
+	was = ui.inert
+	ui.inert ||= covered
+	return was, true
+}
+
+@(private = "file")
+under_end :: proc(was, _: bool) {
+	ui.inert = was
+}
 
 // Takes a key press of this frame, once.
 key_pressed :: proc(key: sdl.Keycode, mod: sdl.Keymod = {}) -> bool {
@@ -261,6 +281,8 @@ focus_frame_begin :: proc() {
 	clear(&ui.motion)
 	ui.last_order, ui.order = ui.order, ui.last_order
 	clear(&ui.order)
+	ui.last_rows, ui.rows = ui.rows, ui.last_rows
+	clear(&ui.rows)
 	step := 0
 	if suggest_takes_tab() {
 		step = 0
@@ -289,6 +311,13 @@ focus_frame_begin :: proc() {
 @(private)
 focus_frame_end :: proc() {
 	if ui.focus == 0 {
+		return
+	}
+	// A press beside a text field leaves it. A menu's own field keeps the keys
+	// while something in the menu is clicked.
+	if ui.pressed && ui.text_field && !clay.PointerOver({id = ui.focus}) && !clay.PointerOver(clay.ID("menu")) {
+		ui.focus = 0
+		ui.again = true
 		return
 	}
 	for id in ui.order {

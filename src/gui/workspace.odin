@@ -328,6 +328,20 @@ menu_panel :: proc(opener: clay.ElementId, right := false) -> clay.ElementDeclar
 	}
 }
 
+// One thing to do in a menu, over its whole width.
+menu_item :: proc(id, text: string) -> (activated: bool) {
+	eid := clay.ID(id)
+	focused := focusable(eid)
+	activated = clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE))
+	row := list_row(eid, false)
+	row.layout.sizing.height = fixed(ROW_HEIGHT)
+	row.border = action_focus(focused)
+	if clay.UI(eid)(row) {
+		label(text, ui.theme.text, SIZE_SMALL, wrap = .None)
+	}
+	return
+}
+
 work_tree_toggle :: proc() {
 	ui.work.tree = true
 }
@@ -366,19 +380,21 @@ workspace_frame :: proc(delta: f32) {
 	ui.play_next = false
 	if clay.UI(clay.ID("workstation"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 		if ui.kind == .Main {
-			ui.inert = modal || app.self_update.open || finder_shown()
-			project_moving()
+			if _, go := under(modal || app.self_update.open || finder_shown()); go {
+				project_moving()
+			}
 		}
 		w.tree = false
-		ui.inert = finder_shown()
-		if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
-			window_content()
+		if _, go := under(finder_shown()); go {
+			if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+				window_content()
+			}
 		}
 		if ui.window != nil && w.message != "" && !w.said && w.level != .None {
-			ui.inert = modal
-			work_footer()
+			if _, go := under(modal); go {
+				work_footer()
+			}
 		}
-		ui.inert = false
 		finder_popup()
 	}
 	ui.again ||= tree != w.tree

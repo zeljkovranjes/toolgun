@@ -399,11 +399,11 @@ actionmesh_frame :: proc() {
 				if link("actionmesh-web-demo", "Open web demo", size = SIZE_SMALL) {
 					open_url(ACTIONMESH_DEMO_URL)
 				}
-				if !running && close_button("actionmesh-close") {
-					actionmesh_close()
-				}
 				if link("actionmesh-setup-guide", "Setup guide", size = SIZE_SMALL) {
 					open_url(ACTIONMESH_REPO_URL)
+				}
+				if !running && close_button("actionmesh-close") {
+					actionmesh_close()
 				}
 			}
 			if clay.UI(clay.ID("actionmesh-body"))({
