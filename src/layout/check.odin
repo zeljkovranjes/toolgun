@@ -342,6 +342,10 @@ check :: proc(w: ^Watch, window: clay.BoundingBox, controls: map[u32]bool, scale
 				}
 				continue
 			}
+			// A bar with its knob and marks is one picture.
+			if !a.control && !b.control && !a.is_text && !b.is_text && bar_of(w, i, scale) >= 0 && bar_of(w, i, scale) == bar_of(w, j, scale) {
+				continue
+			}
 			if meet(a.seen, b.seen, 1) {
 				say(&faults, .Over, "%s lies over %s", name_of(w, j), name_of(w, i))
 				continue
@@ -439,6 +443,17 @@ check :: proc(w: ^Watch, window: clay.BoundingBox, controls: map[u32]bool, scale
 @(private)
 family :: proc(name: string) -> string {
 	return strings.trim_right(name, "0123456789-")
+}
+
+// The bar a box is a part of: the nearest thing with a name, no higher than a row.
+@(private)
+bar_of :: proc(w: ^Watch, i: int, scale: f32) -> int {
+	for at := w.nodes[i].parent; at >= 0; at = w.nodes[at].parent {
+		if w.nodes[at].name != "" {
+			return w.nodes[at].box.height <= 25 * scale ? at : -1
+		}
+	}
+	return -1
 }
 
 // The panel a node is in: what fills the room behind it, or clips it.

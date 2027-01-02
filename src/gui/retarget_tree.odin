@@ -295,7 +295,7 @@ retarget_tree_row :: proc(rig: ^Retarget_Rig, name: string, i: int, list: clay.E
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 			font: Font = selected ? .Semibold : .Regular
-			width := work_dock_width() - indent - 56
+			width := (retarget_tree_docked() ? f32(LIST_WIDTH) : work_dock_width()) - indent - 60
 			label(elide(name, font, pxu(SIZE_SMALL), px(width), from_start = true), selected || role >= 0 ? t.text : t.text_muted, SIZE_SMALL, font, .None)
 		}
 		if in_tree && hovered(id) {

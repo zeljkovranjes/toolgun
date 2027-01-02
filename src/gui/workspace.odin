@@ -259,7 +259,8 @@ view_menu :: proc() -> (open: bool) {
 	w := &ui.work
 	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 	id, panel := clay.ID("view-menu"), clay.ID("view-menu-panel")
-	if w.view_open && (key_pressed(sdl.K_ESCAPE) || ui.pressed && !hovered(panel) && !hovered(id)) {
+	ui.menu_open ||= w.view_open
+	if w.view_open && (ui.menu_esc || ui.pressed && !hovered(panel) && !hovered(id)) {
 		w.view_open = false
 	}
 	if dropdown_button(id, "View") {

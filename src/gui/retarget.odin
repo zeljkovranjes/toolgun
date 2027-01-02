@@ -1054,7 +1054,8 @@ retarget_header :: proc() {
 retarget_get_menu :: proc() {
 	s := &app.retarget
 	id, panel := clay.ID("retarget-get"), clay.ID("retarget-get-panel")
-	if s.get_open && (key_pressed(sdl.K_ESCAPE) || ui.pressed && !hovered(panel) && !hovered(id)) {
+	ui.menu_open ||= s.get_open
+	if s.get_open && (ui.menu_esc || ui.pressed && !hovered(panel) && !hovered(id)) {
 		s.get_open = false
 	}
 	if dropdown_button(id, "From") {

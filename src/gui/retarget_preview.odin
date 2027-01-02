@@ -790,7 +790,7 @@ timeline :: proc(rig: ^Retarget_Rig) {
 
 // Each run of set flags as a bar over its frames' share of a bar width wide.
 @(private = "file")
-hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, height: f32) {
+hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, down: f32) {
 	frames := len(hit)
 	for f := 0; f < frames; {
 		if !hit[f] {
@@ -804,8 +804,8 @@ hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, height: f32) {
 		x := f32(first) / f32(frames) * width
 		w := max(f32(f - first) / f32(frames) * width, 2)
 		if clay.UI()({
-			layout = {sizing = {clay.SizingFixed(w), fixed(height)}},
-			floating = {attachTo = .Parent, offset = {x, 0}, attachment = {element = .LeftCenter, parent = .LeftCenter}, zIndex = 1},
+			layout = {sizing = {clay.SizingFixed(w), fixed(5)}},
+			floating = {attachTo = .Parent, offset = {x, px(down)}, attachment = {element = .LeftCenter, parent = .LeftCenter}, zIndex = 1},
 			backgroundColor = color,
 		}) {}
 	}
@@ -813,7 +813,7 @@ hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, height: f32) {
 
 // A bar that sets a fraction by clicking or dragging on it; marks (fractions)
 // tick it; hit_before and hit_after (a flag per frame) light the frames that
-// penetrate before steps 3-5 (faint) and after them (strong).
+// penetrate before steps 3-5 (faint, above it) and after them (strong, below).
 scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bool = nil, hit_after: []bool = nil) -> (value: f32, changed: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
@@ -837,8 +837,8 @@ scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bo
 	}
 	if clay.UI(eid)({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childAlignment = {y = .Center}}}) {
 		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.border, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-			hit_runs(hit_before, width, {t.error.r, t.error.g, t.error.b, 70}, 10)
-			hit_runs(hit_after, width, t.error, 14)
+			hit_runs(hit_before, width, {t.error.r, t.error.g, t.error.b, 110}, -5)
+			hit_runs(hit_after, width, t.error, 5)
 			for m in marks {
 				if clay.UI()({
 					layout = {sizing = {fixed(2), fixed(16)}},
@@ -1228,7 +1228,7 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 	p := s.preview_shown
 	report := &p.retarget_report
 	if report.check_before.hit != nil || report.check.hit != nil {
-		muted(fmt.tprintf("Skin inside skin: %s before it was put right (faint), %d after (strong).", presenters.plural(report.check_before.penetrating, "frame", "frames"), report.check.penetrating), SIZE_SMALL)
+		muted(fmt.tprintf("Skin inside skin: %s before it was put right (above), %d after (below).", presenters.plural(report.check_before.penetrating, "frame", "frames"), report.check.penetrating), SIZE_SMALL)
 	}
 	step := .Patch_Match in report.passes_run ? presenters.patch_text(report.patch_match) : presenters.baseline_text(report.baseline)
 	muted(fmt.tprintf("%s: made in %.1f ms; %s", p.title, p.map_ms, step), SIZE_SMALL)
