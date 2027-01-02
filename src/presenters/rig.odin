@@ -392,19 +392,19 @@ rig_stage_text :: proc(stage: domain.Rig_Stage, done, total: int) -> string {
 	case .Import:
 		return "Reading the file…"
 	case .Body:
-		return "Detecting the body points…"
+		return "Finding the points of the body…"
 	case .Hands:
-		return counted("Detecting the hands", done, total, "hand")
+		return counted("Finding the hands", done, total, "hand")
 	case .Skinning:
 		return counted("Skinning", done, total, "bone")
 	case .Heat:
-		return counted("Weighting by heat diffusion", done, total, "bone")
+		return counted("Weighting the skin", done, total, "bone")
 	case .Validation:
-		return counted("Bending the joints through stress poses", done, total, "pose")
+		return counted("Trying how it bends", done, total, "pose")
 	case .Repair:
-		return "Repairing the weights…"
+		return "Mending the weights…"
 	case .Proxy:
-		return "Simplifying the dense mesh…"
+		return "Making a light copy of the mesh…"
 	case .Transfer:
 		return "Carrying the weights to the full mesh…"
 	}

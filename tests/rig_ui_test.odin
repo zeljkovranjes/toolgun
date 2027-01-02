@@ -119,7 +119,7 @@ rig_roles_read_as_words :: proc(t: ^testing.T) {
 @(test)
 rig_stages_read_with_their_counts :: proc(t: ^testing.T) {
 	testing.expect_value(t, presenters.rig_stage_text(.Skinning, 14, 58), "Skinning: 14 of 58 bones")
-	testing.expect_value(t, presenters.rig_stage_text(.Validation, 1, 1), "Bending the joints through stress poses: 1 of 1 pose")
-	testing.expect_value(t, presenters.rig_stage_text(.Repair, 0, 0), "Repairing the weights…")
+	testing.expect_value(t, presenters.rig_stage_text(.Validation, 1, 1), "Trying how it bends: 1 of 1 pose")
+	testing.expect_value(t, presenters.rig_stage_text(.Repair, 0, 0), "Mending the weights…")
 	testing.expect_value(t, presenters.rig_stage_text(.Idle, 0, 0), "")
 }
