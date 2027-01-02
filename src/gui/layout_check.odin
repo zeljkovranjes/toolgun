@@ -50,15 +50,14 @@ Sweep_Foot :: enum {
 	Error,
 }
 
-@(private = "file")
-watch: layout.Watch
+layout_watch: layout.Watch
 
 layout_watch_start :: proc() {
 	if shot.layout != "" && ui.kind == shot.window {
-		watch.overlays = OVERLAYS[:]
-		watch.bars = BARS[:]
+		layout_watch.overlays = OVERLAYS[:]
+		layout_watch.bars = BARS[:]
 		context.allocator = windows[.Main].ctx.allocator
-		layout.watch_start(&watch)
+		layout.watch_start(&layout_watch)
 	}
 }
 
@@ -77,9 +76,8 @@ layout_controls :: proc() -> map[u32]bool {
 	return controls
 }
 
-@(private = "file")
 layout_faults :: proc(tip: u32 = 0) -> []layout.Fault {
-	return layout.check(&watch, {0, 0, ui.width, ui.height}, layout_controls(), ui.scale, tip)
+	return layout.check(&layout_watch, {0, 0, ui.width, ui.height}, layout_controls(), ui.scale, tip)
 }
 
 layout_report :: proc(took: time.Duration) {
@@ -92,13 +90,13 @@ layout_report :: proc(took: time.Duration) {
 	}
 	faults := layout_faults()
 	controls, texts := 0, 0
-	for n in watch.nodes {
+	for n in layout_watch.nodes {
 		if n.seen.width >= 1 && n.seen.height > n.box.height / 2 {
 			controls += n.control ? 1 : 0
 			texts += n.is_text && n.text != "" ? 1 : 0
 		}
 	}
-	fmt.printfln("LAYOUT %s %.0f controls %d texts %d colours %d ms %.2f", shot.layout, ui.width, controls, texts, len(watch.colours), time.duration_milliseconds(took))
+	fmt.printfln("LAYOUT %s %.0f controls %d texts %d colours %d ms %.2f", shot.layout, ui.width, controls, texts, len(layout_watch.colours), time.duration_milliseconds(took))
 	for f in faults {
 		fmt.printfln("BAD %s %.0f %v: %s", shot.layout, ui.width, f.kind, f.text)
 	}
@@ -237,7 +235,7 @@ layout_sweep :: proc() {
 
 @(private = "file")
 sweep_box :: proc(id: u32) -> (box: clay.BoundingBox, seen: bool) {
-	for n in watch.nodes {
+	for n in layout_watch.nodes {
 		if n.id == id {
 			return n.seen, n.seen.width > 4 && n.seen.height > 4
 		}
@@ -248,7 +246,7 @@ sweep_box :: proc(id: u32) -> (box: clay.BoundingBox, seen: bool) {
 // The overlays that are open, by where they are in the watch.
 @(private = "file")
 sweep_overlays :: proc() -> (count: int) {
-	for n, i in watch.nodes {
+	for n, i in layout_watch.nodes {
 		count += n.layer == i && !strings.contains(n.name, "tooltip") ? 1 : 0
 	}
 	return
@@ -273,7 +271,7 @@ sweep_scroll :: proc(name: string) {
 	_ = layout_faults()
 	panes := make([dynamic]u32)
 	defer delete(panes)
-	for n in watch.nodes {
+	for n in layout_watch.nodes {
 		if n.clip_y && n.id != 0 {
 			append(&panes, n.id)
 		}
@@ -304,12 +302,12 @@ sweep_scroll :: proc(name: string) {
 // Brings a control into sight where it was scrolled out of it.
 @(private = "file")
 sweep_reveal :: proc(id: u32) -> (box: clay.BoundingBox, seen: bool) {
-	for n in watch.nodes {
+	for n in layout_watch.nodes {
 		if n.id != id {
 			continue
 		}
-		for at := n.parent; at >= 0; at = watch.nodes[at].parent {
-			pane := &watch.nodes[at]
+		for at := n.parent; at >= 0; at = layout_watch.nodes[at].parent {
+			pane := &layout_watch.nodes[at]
 			if !pane.clip_y {
 				continue
 			}
@@ -359,7 +357,7 @@ sweep_menus :: proc(name: string) {
 			}
 			sweep_menus_seen += 1
 			long := ""
-			for n in watch.nodes {
+			for n in layout_watch.nodes {
 				if data := clay.GetScrollContainerData({id = n.id}); n.layer >= 0 && n.clip_y && data.found && data.contentDimensions.height > ui.height {
 					long = ", longer than the window"
 				}
@@ -391,7 +389,7 @@ sweep_menus :: proc(name: string) {
 sweep_free :: proc(not: clay.BoundingBox) -> [2]f32 {
 	for y := ui.height - 6; y > 0; y -= 14 {
 		next: for x := f32(6); x < ui.width; x += 22 {
-			for n, i in watch.nodes {
+			for n, i in layout_watch.nodes {
 				if (n.control || n.layer == i || n.drawn) && x >= n.seen.x - 2 && x <= n.seen.x + n.seen.width + 2 && y >= n.seen.y - 2 && y <= n.seen.y + n.seen.height + 2 {
 					continue next
 				}
@@ -416,7 +414,7 @@ sweep_tips :: proc(name: string) {
 		ui.pointer = {box.x + min(box.width / 2, 40), box.y + box.height / 2}
 		sweep_settle(3)
 		shown := false
-		for n in watch.nodes {
+		for n in layout_watch.nodes {
 			shown ||= n.name == "tooltip"
 		}
 		if ui.tip_asked && !shown {
