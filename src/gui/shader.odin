@@ -1000,7 +1000,7 @@ shader_side :: proc() {
 					s.chosen = true
 				}
 			}
-			if property_row("C# into") {
+			if property_row("Project") {
 				_ = suggest_field("shader-project", &s.project, .Folder, "The shader's project", needs = false)
 				if button("shader-project-choose", "…") {
 					dialog_open_folder(.Shader_Project, strings.trim_space(field_text(&s.project)))

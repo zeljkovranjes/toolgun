@@ -523,7 +523,6 @@ weapon_next_clip :: proc(clips: []weapon.Clip, name: string) {
 
 // The clip the preview plays: the one chosen, else the idle's, else the
 // fire's (a graph without idle rests on it, and the eye is framed on it).
-@(private = "file")
 weapon_view_clip_name :: proc(session: ^usecases.Weapon_Session) -> string {
 	if wv.clip != "" {
 		return wv.clip

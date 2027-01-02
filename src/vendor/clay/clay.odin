@@ -554,8 +554,14 @@ _CloseElement :: proc() {
 	}
 }
 
+// Where the ids of what scrolls up and down are noted, nil for nowhere.
+scrolling: ^[dynamic]u32
+
 ConfigureOpenElement :: proc(config: ElementDeclaration) -> bool {
 	_ConfigureOpenElement(config)
+	if scrolling != nil && config.clip.vertical {
+		append(scrolling, GetOpenElementId())
+	}
 	if watcher != nil {
 		told := config
 		watcher.configure(&told)

@@ -63,12 +63,16 @@ Custom_Draw :: union {
 
 @(private = "file")
 clips: [dynamic]sdl.Rect
+// The same as they were placed.
+@(private = "file")
+clipped: [dynamic]clay.BoundingBox
 
 // Draws a frame's render commands.
 render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 	context.allocator = windows[.Main].ctx.allocator
 	text_prepare(commands)
 	clear(&clips)
+	clear(&clipped)
 	for i in 0 ..< commands.length {
 		command := clay.RenderCommandArray_Get(commands, i)
 		box := command.boundingBox
@@ -105,9 +109,11 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 				}
 			}
 			append(&clips, rect)
+			append(&clipped, box)
 			_ = sdl.SetRenderClipRect(ui.renderer, &rect)
 		case .ScissorEnd:
 			if len(clips) > 0 {
+				scroll_bar_draw(pop(&clipped))
 				pop(&clips)
 			}
 			if len(clips) > 0 {

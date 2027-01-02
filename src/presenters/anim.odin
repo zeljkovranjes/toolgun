@@ -51,6 +51,20 @@ distance_text :: proc(mm: f32) -> string {
 	return fmt.tprintf("%v mm", math.round(mm * 10) / 10)
 }
 
+// A finding under the head of its kind: how much first, then where and when.
+anim_finding_short :: proc(f: domain.Anim_Finding, fps: f32) -> string {
+	amount := ""
+	switch f.kind {
+	case .Shake, .Jolt, .Slide, .Float, .Floor, .Through, .Seam:
+		amount = distance_text(f.value)
+	case .Flip, .Twist:
+		amount = fmt.tprintf("%.0f°", f.value)
+	case .Join, .Balance, .Fall:
+		return anim_finding_text(f, fps)
+	}
+	return fmt.tprintf("%s, %.2f s, %s", amount, f.frame / max(fps, 1), f.part)
+}
+
 // One finding in a line, without its clip.
 anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context.temp_allocator) -> string {
 	at := f.frame / max(fps, 1)

@@ -883,6 +883,11 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 	case .Projects_Folder:
 		projects_list(path)
 	case .Open_Project:
+		if asker, asked := app.project.asking.?; asked && asker == answer.owner {
+			app.project.asking, app.project.then = nil, asker
+			project_take(path)
+			break
+		}
 		// It is the main window's, whoever asked for it.
 		ui = &windows[.Main]
 		context = ui.ctx

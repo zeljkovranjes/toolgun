@@ -142,7 +142,7 @@ TOOLS := [Tool]Tool_Info {
 	},
 	.Anim_Check = {
 		name = "Animation check",
-		summary = "Finds shaking, sliding feet and floating in animations, and fixes them.",
+		summary = "Finds shaking, sliding feet, floating and clips that do not join. Puts the balance right.",
 		words = "sliding feet fix walk glitch",
 		key = "anim_check",
 		category = .Animation,

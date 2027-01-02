@@ -962,7 +962,7 @@ face_side :: proc(docked: bool) {
 						s.selected = clamp(s.selected + step, 0, len(shapes) - 1)
 					}
 				}
-				if disclosure("face-warnings-section", "To look at", &s.closed.warnings) {
+				if disclosure("face-warnings-section", "Warnings", &s.closed.warnings) {
 					face_warnings_panel()
 				}
 				if disclosure("face-markers-section", "Markers", &s.closed.markers) {

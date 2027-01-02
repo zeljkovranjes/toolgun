@@ -51,6 +51,12 @@ Ui :: struct {
 	keyed:            bool,
 	// Space was pressed after a click: that plays, whatever was clicked last.
 	play_asked:       bool,
+	// A list got the key: it plays in the next frame.
+	play_next:        bool,
+	// The places that scroll, and the one whose bar is dragged.
+	bars:             [dynamic]Scroll_Bar,
+	bar:              u32,
+	bar_at:           f32,
 	// The keys the tool listened for since it was opened: what F1 lists.
 	acts_asked:    bit_set[Act],
 	// The one drop-down of choices that is open, and how far it was scrolled.

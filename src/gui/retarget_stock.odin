@@ -208,6 +208,15 @@ stock_rows_make :: proc(c: ^usecases.Stock_Catalog) {
 	stock_picks()
 }
 
+// The rows that are ticked and not on the character yet.
+stock_ticked :: proc() -> (n: int) {
+	p := &stock_picker
+	for row, i in p.rows {
+		n += i < len(p.on) && p.on[i] && p.have[i] < len(row.clips) ? 1 : 0
+	}
+	return
+}
+
 // "Human" for the human's own graph, else the graph's name.
 @(private = "file")
 stock_source_name :: proc(a: usecases.Stock_Animation) -> string {

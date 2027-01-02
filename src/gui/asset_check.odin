@@ -747,18 +747,19 @@ asset_check_row :: proc(v: ^List_View, report: ^usecases.Asset_Check_Report, ent
 		if clay.UI()({layout = {sizing = {fixed(ASSET_CHECK_THUMB), fit()}}}) {}
 	}
 	glyph(f.severity == .Error ? .Error : f.severity == .Warning ? .Warning : .Info, SIZE_SMALL)
+	wide := asset_check_list_width() >= 560
 	over := int(entry) == v.selected || hovered(clay.ID("check-row", u32(entry) + 1))
 	if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 		place := f.line > 0 ? fmt.tprintf("%s:%d", f.file, f.line) : f.file
-		room := px(asset_check_list_width() - ASSET_CHECK_THUMB - (over ? 180 : 80))
+		room := px(asset_check_list_width() - ASSET_CHECK_THUMB - (over ? 180 : wide && f.fix.kind != .None ? 130 : 80))
 		label(elide(place, .Regular, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Regular, .None)
 		label(elide(f.reason, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
 	}
-	if over {
+	if over || wide && f.fix.kind != .None {
 		if f.fix.kind != .None && button("check-fix", "Fix…", enabled = asset_check_can_fix() && len(s.confirm) == 0, index = u32(i)) {
 			asset_check_ask({i})
 		}
-		if link("check-copy", "Copy", u32(i), size = SIZE_SMALL) {
+		if over && link("check-copy", "Copy", u32(i), size = SIZE_SMALL) {
 			copy_text(presenters.asset_finding_line(f))
 		}
 	}

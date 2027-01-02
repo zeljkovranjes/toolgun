@@ -479,7 +479,7 @@ send_panel :: proc() {
 			if s.shown != nil && disclosure("send-animation-fold", "Animation", &s.closed[.Animation], remember = false) {
 				send_animation_panel()
 			}
-			if s.root != "" && disclosure("send-character-fold", "Onto whom", &s.closed[.Character], remember = false) {
+			if s.root != "" && disclosure("send-character-fold", "Character", &s.closed[.Character], remember = false) {
 				movie_picker(&s.link)
 				if folder, _ := movie_characters_panel(&s.link, nil, s.folder, "Sending…", said = s.asked != "" ? s.live.message : text); folder != "" {
 					send_choose(folder)

@@ -849,9 +849,11 @@ sway_main :: proc() {
 				s.camera.angle = View_Angle(angle)
 			}
 			sway_soft_strip()
+			layer_key(.See_Mesh, &s.camera.show_mesh)
+			layer_key(.See_Bones, &s.camera.show_bones)
 			if view_menu() {
-				_ = check("sway-show-mesh", "Mesh", &s.camera.show_mesh)
-				_ = check("sway-show-bones", "Skeleton", &s.camera.show_bones)
+				_ = layer_check("sway-show-mesh", "Mesh", .See_Mesh, &s.camera.show_mesh)
+				_ = layer_check("sway-show-bones", "Bones", .See_Bones, &s.camera.show_bones)
 			}
 			if view_reset_asked() {
 				keep := s.camera

@@ -3,6 +3,7 @@ package usecases
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 
 import "../domain"
 import "../formats/bvh"
@@ -221,6 +222,9 @@ Conversion_Request :: struct {
 	animation_only: bool,
 	overwrite: bool,
 	dry_run:   bool,
+	// Counts the clips done. Stopped, what was done by then is kept where each
+	// clip is a file of its own; else nothing is written.
+	progress:  ^Progress,
 }
 
 Conversion_Written :: struct {
@@ -331,6 +335,14 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 				// A BVH holds one motion: each clip is a file.
 				path = strings.concatenate({to[:len(to) - len(".bvh")], "_", convert_file_name(clip.name), ".bvh"}, context.temp_allocator)
 			}
+			if request.progress != nil {
+				if progress_cancelled(request.progress) {
+					append(&notes, fmt.aprintf("Stopped: %d of the %d clips are saved.", i, len(clips)))
+					list = list[:i]
+					break
+				}
+				sync.atomic_store(&request.progress.count, i)
+			}
 			list[i] = {path, transmute([]byte)bvh.write(converted.skeleton, clip, context.temp_allocator)}
 		}
 		if len(clips) > 1 {
@@ -346,6 +358,9 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 		for m in missing {
 			append(&left, fmt.aprintf("The texture %s: it was not found.", m))
 		}
+	}
+	if format != .BVH && request.progress != nil && progress_cancelled(request.progress) {
+		return {}, strings.clone("Stopped. Nothing was written.")
 	}
 	files := make([]string, len(outputs))
 	for o, i in outputs {

@@ -145,6 +145,8 @@ rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 			n.text = strings.clone(presenters.rig_role_label(n.role))
 			n.search = strings.to_lower(fmt.tprintf("%s %s %s %s", n.text, n.role, name, presenters.ROLE_GROUP_NAMES[n.group]))
 		}
+		// Bones of no part of the body, as s&box's own helpers, are folded away.
+		n.closed = rig != nil && n.role == ""
 		n.next = nodes[n.parent].first
 		nodes[n.parent].first = i
 	}

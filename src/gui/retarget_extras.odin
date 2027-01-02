@@ -397,7 +397,11 @@ extras_play_controls :: proc(clip: ^domain.Clip) {
 		tooltip("One frame (, and .)", .Regular)
 	}
 	speed := e.speed
-	if choice_menu(&e.speed_menu, "retarget-speed", &e.speed_open, PLAY_SPEED_NAMES[:], &speed, 72) {
+	if workspace_width() - work_dock_width() - (work_docks() ? LIST_WIDTH : 0) >= 660 {
+		if segmented("retarget-speed", PLAY_SPEED_NAMES[:], &speed) {
+			e.speed = speed
+		}
+	} else if choice_menu(&e.speed_menu, "retarget-speed", &e.speed_open, PLAY_SPEED_NAMES[:], &speed, 72) {
 		e.speed = speed
 	}
 }

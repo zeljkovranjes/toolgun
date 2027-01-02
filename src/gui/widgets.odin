@@ -745,7 +745,7 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width:
 			if focused {
 				offset = caret_scroll(s, f.cursor, .Regular, room)
 			} else {
-				s = elide(s, .Regular, pxu(SIZE_BODY), room, from_start = true)
+				s = path ? elide_middle(s, .Regular, pxu(SIZE_BODY), room) : elide(s, .Regular, pxu(SIZE_BODY), room, from_start = true)
 			}
 		}
 	}

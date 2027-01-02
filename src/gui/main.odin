@@ -570,14 +570,17 @@ lay_out :: proc(w: ^Ui, delta: f32) -> (commands: clay.ClayArray(clay.RenderComm
 	clay.SetPointerState(w.pointer, w.down)
 	clay.UpdateScrollContainers(false, {w.wheel.x, w.wheel.y} * px(WHEEL_STEP) / CLAY_WHEEL_GAIN, delta)
 
+	scroll_bars_drag()
 	focus_frame_begin()
 	w.text_field = false
 	clear(&w.openers)
 	clear(&w.openers_off)
 	layout_watch_start()
+	scroll_bars_begin()
 	clay.BeginLayout()
 	workspace_frame(delta)
 	commands = clay.EndLayout(delta)
+	scroll_bars_end()
 	layout_watch_stop(commands)
 	focus_frame_end()
 	pointer_shape_show()

@@ -360,7 +360,8 @@ workspace_frame :: proc(delta: f32) {
 	if !modal {
 		finder_keys()
 	}
-	ui.play_asked = !modal && !ui.keyed && !ui.text_input && w.editing == 0 && key_pressed(sdl.K_SPACE)
+	ui.play_asked = ui.play_next || !modal && !ui.keyed && !ui.text_input && w.editing == 0 && key_pressed(sdl.K_SPACE)
+	ui.play_next = false
 	if clay.UI(clay.ID("workstation"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 		if ui.kind == .Main {
 			ui.inert = modal || app.self_update.open || finder_shown()
@@ -371,7 +372,7 @@ workspace_frame :: proc(delta: f32) {
 		if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 			window_content()
 		}
-		if ui.window != nil && w.message != "" && !w.said {
+		if ui.window != nil && w.message != "" && !w.said && w.level != .None {
 			ui.inert = modal
 			work_footer()
 		}
@@ -465,7 +466,7 @@ status_text :: proc(id: string, s: string, font: Font) {
 
 // A tool without a file: what to drop, what it reads and the button that opens
 // one, in the middle of its view.
-empty_view :: proc(id, title, reads: string, ask: Dialog, folder := false) {
+empty_view :: proc(id, title, reads: string, ask: Dialog, folder := false, other := "", other_note := "") -> (asked: bool) {
 	t := ui.theme
 	if clay.UI(clay.ID(id))({
 		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
@@ -485,7 +486,13 @@ empty_view :: proc(id, title, reads: string, ask: Dialog, folder := false) {
 			}
 		}
 		act_tip(open, .Open)
+		if other != "" {
+			if clay.UI()({layout = {sizing = {fit(), fixed(SPACE_2)}}}) {}
+			asked = button(id, other, index = 2)
+			label(other_note, t.text_muted, SIZE_SMALL)
+		}
 	}
+	return
 }
 
 // A line in the middle of a view that has nothing to show yet.

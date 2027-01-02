@@ -386,7 +386,7 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 		}
 		if !slot.self {
 			if row() {
-				_ = suggest_field(fmt.tprintf("duo-target-%s", name), &slot.target, .Model, "Onto whom", needs = false)
+				_ = suggest_field(fmt.tprintf("duo-target-%s", name), &slot.target, .Model, "Character", needs = false)
 				if button(fmt.tprintf("duo-open-target-%s", name), "…", index = index + 2) {
 					d.asking = &slot.target
 					dialog_open_file(.Retarget_Duo_File)

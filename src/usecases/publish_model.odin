@@ -689,6 +689,16 @@ publish_send_model :: proc(s: Services, account: ^Publish_Account, plan: ^Publis
 		}
 		result.created = !pkg.exists
 	}
+	if request.told != .Nothing {
+		switch {
+		case lookup_error != "":
+			return result, fmt.aprintf("Nothing was sent: %s", lookup_error)
+		case request.told == .Makes_New && pkg.exists:
+			return result, fmt.aprintf("Nothing was sent: %s is taken by now. Look at it again.", full)
+		case request.told == .Updates && !pkg.exists:
+			return result, fmt.aprintf("Nothing was sent: there is no %s to update any more. Look at it again.", full)
+		}
+	}
 	publish_rename_thumbnail(plan, request)
 	if lookup_error == "" && pkg.exists {
 		live, _, live_error := publish_live_files(s, account, request.org, request.ident, context.temp_allocator)

@@ -160,6 +160,7 @@ converter_job_run :: proc(job: ^Job, s: usecases.Services) {
 			}
 		}
 	case .Converter_Write:
+		c.request.progress = &job.progress
 		c.written, job.error = usecases.convert_write(s, &job.reads[0].converter.session, c.request)
 	}
 	job.ok = job.error == ""
@@ -402,7 +403,6 @@ converter_main :: proc() {
 		body_id := clay.ID("converter-body")
 		if clay.UI(body_id)({
 			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_3), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			converter_contents(session)
 			if len(session.clips) > 0 && disclosure("converter-clips-section", "Clips", &s.closed.clips) {
@@ -499,7 +499,14 @@ converter_side :: proc() {
 			converter_result_banner()
 			_ = save_place("converter-output", &s.output, .Converter_Output)
 			foot_state(busy = s.writing != nil)
-			if main_button("converter-write", "Convert", enabled = converter_blocked() == "" && s.writing == nil) {
+			clips := converter_clip_count()
+			if s.writing != nil {
+				if foot_work("converter-stop", "Converting", usecases.progress_count(&s.writing.progress), s.format == .BVH ? clips : 0) {
+					usecases.progress_cancel(&s.writing.progress)
+				}
+				return
+			}
+			if main_button("converter-write", clips > 1 ? fmt.tprintf("Convert %d clips", clips) : "Convert", enabled = converter_blocked() == "" && s.writing == nil) {
 				converter_write_start()
 			}
 		}

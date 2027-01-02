@@ -673,7 +673,7 @@ weapon_blocked :: proc() -> string {
 	case !s.shown.ok:
 		return "The weapon could not be read."
 	case weapon_project() == "":
-		return "Choose a project to save it in."
+		return NO_PROJECT
 	}
 	if _, _, _, ok := weapon_eye_values(); !ok {
 		return "One of the eye numbers is not a number (the view is 30 to 130 wide)."
@@ -934,6 +934,13 @@ weapon_pages :: proc() {
 		if side_foot() {
 			weapon_page_export()
 			foot_state(busy = s.baking != nil || s.opening != nil || s.stocking != nil)
+			if weapon_blocked() == NO_PROJECT {
+				project_ask_button("weapon-project-ask")
+				return
+			}
+			if weapon_blocked() == "" && s.baking == nil && project_goes_on() {
+				weapon_bake_start()
+			}
 			if main_button("weapon-bake", "Save weapon", enabled = weapon_blocked() == "" && s.baking == nil) {
 				weapon_bake_start()
 			}
@@ -962,6 +969,10 @@ weapon_page_weapon :: proc() {
 	if property_row("Held by") {
 		names := WEAPON_CHARACTERS
 		_ = choices("weapon-character", names[:], &s.character)
+	}
+	if session != nil && !session.setup.scale_manual && abs(session.setup.scale - 1) > .02 {
+		length := weapon.analysis_length(session.analysis) / max(session.analysis.scale, 1e-6)
+		muted(fmt.tprintf("It was %.0f in long and is made %.1f in. Size changes it.", length, length * session.setup.scale), SIZE_SMALL)
 	}
 	if property_row("Kind") {
 		names := WEAPON_KINDS
@@ -1333,6 +1344,15 @@ weapon_clip_browser :: proc(session: ^usecases.Weapon_Session, docked: bool) {
 		return
 	}
 	of := List_Of{count = len(clips), version = u64(uintptr(raw_data(clips))), data = raw_data(clips), name = proc(data: rawptr, i: int) -> string {return weapon.clip_label(([^]weapon.Clip)(data)[i].name)}, one = "clip", many = "clips"}
+	// The mark is on the one that plays.
+	if playing := weapon_view_clip_name(session); playing != "" {
+		for c, i in clips {
+			if c.name == playing {
+				s.clip_selected = i
+				break
+			}
+		}
+	}
 	if v, open := list_open("weapon-clip", &s.clips, of, &s.clip_selected, docked ? nil : 8); open {
 		for i in v.rows {
 			if list_entry(&v, i) {

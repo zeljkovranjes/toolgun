@@ -37,6 +37,12 @@ Project_State :: struct {
 	refused:   [Window]string,
 	// The model last worked on while no project is open.
 	last_model: domain.Project_Model,
+	// Closed by the user: not taken again for a model that lies in it.
+	left:      string,
+	// Taken for the model it holds: the s&box editor stays as it is.
+	quiet:     bool,
+	// The window whose save asked for a project, and goes on once it is open.
+	asking, then: Maybe(Window),
 	// Its models, for every tool's list.
 	index:     Model_Index,
 }
@@ -85,7 +91,9 @@ project_poll :: proc() {
 			} else {
 				other := directory != s.directory && !app.services.files.same(directory, s.directory)
 				if other {
-					project_move_editor(directory)
+					if !s.quiet {
+						project_move_editor(directory)
+					}
 					s.directory = strings.clone(directory, ui.ctx.allocator)
 				}
 				if other || s.path != s.file {
@@ -103,7 +111,7 @@ project_poll :: proc() {
 			// It says there why it could not be opened.
 			go(.Project)
 		}
-		s.switched = false
+		s.switched, s.quiet = false, false
 		ui.again = true
 	}
 	if job_done(s.opening) {
@@ -173,6 +181,7 @@ project_move_editor :: proc(directory: string) {
 // No project is open any more. The tools keep the one they have.
 project_close :: proc() {
 	s := &app.project
+	s.left = strings.clone(s.file, windows[.Main].ctx.allocator)
 	job_drop(&s.shown)
 	job_drop(&s.loading)
 	job_drop(&s.opening)
@@ -182,6 +191,38 @@ project_close :: proc() {
 		go(.Home)
 	}
 	ui.again = true
+}
+
+// Opens a project for a tool, without its page and without the s&box editor.
+project_take :: proc(path: string) {
+	from, kept := ui, context
+	ui = &windows[.Main]
+	context = ui.ctx
+	app.project.quiet = true
+	project_load(path)
+	ui.again = true
+	ui = from
+	context = kept
+}
+
+// Why a save is off that needs a project.
+NO_PROJECT :: "It is saved into an s&box project, and none is open."
+
+// The blue button while a save has no project to go to. It goes on by itself
+// once one is chosen: project_goes_on.
+project_ask_button :: proc(id: string) {
+	if main_button(id, "Choose a project…", enabled = app.project.loading == nil) {
+		app.project.asking = ui.kind
+		dialog_open_file(.Open_Project)
+	}
+}
+
+project_goes_on :: proc() -> bool {
+	if app.project.then == nil || app.project.then.? != ui.kind || app.project.loading != nil {
+		return false
+	}
+	app.project.then = nil
+	return project_directory() != ""
 }
 
 project_folder_name :: proc(path: string) -> string {
@@ -257,6 +298,11 @@ project_model :: proc(reads: []string, bones: bool) -> string {
 // A model this window opened: the other tools start with it from now on.
 project_model_opened :: proc(path: string, bones: bool) {
 	project := project_directory()
+	if project == "" && app.project.loading == nil {
+		if file, _, found := usecases.find_project(app.services, filepath.dir(path), context.temp_allocator); found && file != app.project.left {
+			project_take(file)
+		}
+	}
 	model := domain.Project_Model{path, !bones}
 	if shot.path != "" || !domain.project_model_fits(model, domain.MODEL_FILES[:], false) || project != "" && !usecases.project_holds(app.services, project, path) {
 		return

@@ -27,6 +27,9 @@ Act :: enum {
 	Delete,
 	Reset_View,
 	Frame,
+	See_Mesh,
+	See_Bones,
+	See_Shapes,
 	Copy_Command,
 	Close,
 }
@@ -63,6 +66,9 @@ ACTS := [Act]Act_Info {
 	.Delete = {"Take away what is chosen", {{sdl.K_DELETE, {}}, {sdl.K_BACKSPACE, {}}, {}}, false},
 	.Reset_View = {"See the whole model again", {{sdl.K_HOME, CTRL}, {sdl.K_HOME, {}}, {}}, false},
 	.Frame = {"Look at what is chosen", {0 = {sdl.K_F, {}}}, false},
+	.See_Mesh = {"Show or hide the mesh", {0 = {sdl.K_M, {}}}, false},
+	.See_Bones = {"Show or hide the bones", {0 = {sdl.K_B, {}}}, false},
+	.See_Shapes = {"Show or hide the shapes", {0 = {sdl.K_S, {}}}, false},
 	.Copy_Command = {"Copy the command that does the same", {0 = {sdl.K_C, CTRL + SHIFT}}, true},
 	.Close = {"Close what is open, or cancel", {0 = {sdl.K_ESCAPE, {}}}, true},
 }
@@ -108,6 +114,20 @@ act_key :: proc(a: Act) -> string {
 	}
 	append(&parts, name)
 	return strings.concatenate(parts[:], context.temp_allocator)
+}
+
+// The key that shows or hides a layer of the view; its row in the View menu is
+// layer_check.
+layer_key :: proc(a: Act, on: ^bool) -> (changed: bool) {
+	if act(a) {
+		on^ = !on^
+		changed, ui.again = true, true
+	}
+	return
+}
+
+layer_check :: proc(id, name: string, a: Act, on: ^bool, index: u32 = 0) -> bool {
+	return check(id, fmt_tprint(name, "  (", act_key(a), ")"), on, index = index)
 }
 
 // Says what a control does and its key, while the pointer rests on it.

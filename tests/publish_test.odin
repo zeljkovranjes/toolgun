@@ -13,6 +13,7 @@ import "../src/adapters"
 import "../src/domain"
 import "../src/formats/vmdl"
 import "../src/formats/dotnet"
+import "../src/presenters"
 import "../src/usecases"
 
 @(test)
@@ -645,6 +646,22 @@ publishing_runs_the_whole_exchange :: proc(t: ^testing.T) {
 	testing.expect_value(t, plan.files[0].state, usecases.Publish_File_State.Already_There)
 	testing.expect_value(t, fake.publishes, 1)
 
+	// What the button said is what happens, or nothing is sent.
+	for c in ([?]struct {
+			told:   usecases.Publish_Told,
+			exists: bool,
+			sent:   int,
+		}{{.Makes_New, false, 1}, {.Makes_New, true, 0}, {.Updates, true, 1}, {.Updates, false, 0}}) {
+		fake = {exists = c.exists}
+		account = connected(engine)
+		plan = make_plan(file(small, "models/egg.vmdl_c"), file(texture, "models/egg.vtex_c"))
+		bound := request
+		bound.told = c.told
+		_, error = usecases.publish_model(s, &account, &plan, bound)
+		testing.expectf(t, fake.publishes == c.sent && fake.prepares == c.sent, "%v, exists %v: %d prepared, %d published", c.told, c.exists, fake.prepares, fake.publishes)
+		testing.expectf(t, (error == "") == (c.sent == 1), "%v, exists %v: %s", c.told, c.exists, error)
+	}
+
 	// A new package, as sbox.game made it on the real first publish: the
 	// first manifest wants every file (none comes from other packages), and
 	// the lookup answers 404 until then.
@@ -806,4 +823,20 @@ publishing_runs_the_whole_exchange :: proc(t: ^testing.T) {
 	_, error = usecases.publish_model(s, &account, &plan, other)
 	testing.expect(t, strings.contains(error, "not in the team 'elsewhere'"), error)
 	testing.expect_value(t, fake.prepares, 0)
+}
+
+@(test)
+the_publish_button_says_what_it_does :: proc(t: ^testing.T) {
+	pkg := usecases.Publish_Package{exists = true, title = "Dude", type = "model"}
+	text, told, blocked := presenters.publish_button(.Looking, {}, "Dude", "dude")
+	testing.expect_value(t, blocked, "Looking whether dude is taken…")
+	testing.expect_value(t, told, usecases.Publish_Told.Nothing)
+	_, told, blocked = presenters.publish_button(.Failed, {}, "Dude", "dude")
+	testing.expect(t, blocked != "" && told == .Nothing)
+	text, told, blocked = presenters.publish_button(.Known, {}, "Dude", "dude")
+	testing.expect_value(t, text, "Publish Dude")
+	testing.expect(t, blocked == "" && told == .Makes_New)
+	text, told, blocked = presenters.publish_button(.Known, pkg, "My dude", "dude")
+	testing.expect_value(t, text, "Update Dude for everyone")
+	testing.expect(t, blocked == "" && told == .Updates)
 }

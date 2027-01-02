@@ -985,7 +985,9 @@ retarget_frame :: proc() {
 			retarget_stock_browser()
 		} else if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			if retarget_empty() {
-				empty_view("retarget-drop", "Drop an animation", "FBX, glTF, GLB, BVH, VMDL, .skel or Source MDL, or a whole folder of them", .Retarget_Source)
+				if empty_view("retarget-drop", "Drop an animation", "FBX, glTF, GLB, BVH, VMDL, .skel or Source MDL, or a whole folder of them", .Retarget_Source, other = "Stock clips", other_note = "Free animations that come with s&box: walk, run, jump and more.") {
+					stock_picker_start()
+				}
 				return
 			}
 			if work_docks() {
@@ -1185,11 +1187,11 @@ retarget_stock_browser :: proc() {
 				if stock_has_character() {
 					output_panel()
 				} else {
-					muted("Whom should they go on?", SIZE_SMALL)
+					muted("Which character?", SIZE_SMALL)
 					if main_button("stock-open-character", "Open your character…", enabled = app.retarget.rigs[.Target].loading == nil) {
 						dialog_open_file(.Retarget_Target)
 					}
-					if rig_source(&app.retarget.rigs[.Target]) != nil && link("stock-own-body", fmt_tprint("Use s&box's own, ", filepath.stem(app.retarget.rigs[.Target].path)), size = SIZE_SMALL) {
+					if rig_source(&app.retarget.rigs[.Target]) != nil && link("stock-own-body", fmt_tprint("Use the s&box ", filepath.stem(app.retarget.rigs[.Target].path)), size = SIZE_SMALL) {
 						app.retarget.target_default = false
 					}
 				}
@@ -1201,11 +1203,11 @@ retarget_stock_browser :: proc() {
 @(private = "file")
 retarget_files :: proc() {
 	s := &app.retarget
-	if disclosure("retarget-source-group", "Clips", &s.files_closed[0]) {
+	if disclosure("retarget-source-group", "Animation", &s.files_closed[0]) {
 		source_panel()
 		batch_panel()
 	}
-	if disclosure("retarget-target-group", "Onto whom", &s.files_closed[1]) {
+	if disclosure("retarget-target-group", "Character", &s.files_closed[1]) {
 		target_panel()
 	}
 	rig := &s.rigs[.Source]
@@ -1574,6 +1576,13 @@ output_panel :: proc() {
 		return
 	}
 	problem := convert_problem()
+	if problem == NO_PROJECT {
+		project_ask_button("retarget-project")
+		return
+	}
+	if problem == "" && project_goes_on() {
+		convert_start()
+	}
 	can_plain := plain && !busy && rigs_ready() && blocked == "" && (s.output_mode == .Existing || path != "")
 	switch {
 	case s.rigger_target && len(picked) == 0 && s.output_mode == .New_File && !stock_picker_shown():
@@ -1599,7 +1608,14 @@ output_panel :: proc() {
 convert_text :: proc(count: int) -> string {
 	switch {
 	case stock_picker_shown():
-		return count > 0 ? fmt.tprintf("Add %d to my character", count) : "Add to my character"
+		rows := stock_ticked()
+		switch {
+		case count == 0:
+			return "Add to my character"
+		case rows == count:
+			return fmt.tprintf("Add %d to my character", count)
+		}
+		return fmt.tprintf("Add %d (%d clips) to my character", rows, count)
 	case count > 0:
 		return fmt.tprintf("Convert %s", presenters.plural(count, "clip", "clips"))
 	}
@@ -1818,7 +1834,7 @@ output_vmdl_path :: proc() -> (path, problem: string) {
 	if filepath.is_abs(folder) || project_directory() != "" {
 		path, _ = filepath.join({project_folder(folder), file}, context.temp_allocator)
 	} else if s.copy_for == "" {
-		return "", "Open a project, or give an absolute folder."
+		return "", NO_PROJECT
 	}
 	if s.copy_for != "" {
 		// Cheap feedback as the user types. The conversion job verifies
@@ -1872,7 +1888,7 @@ retarget_right :: proc() {
 	if side_panel("retarget-right") {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(SPACE_3), right = pxu(SPACE_3), top = pxu(SPACE_2)}}}) {
 			tabs := [?]Retarget_Tab{.Files, .Mapping, .Options, .Clips, .Export}
-			names := [?]string{"Files", "Bones", "Fit", "Clips", "Extras"}
+			names := [?]string{"Files", "Bones", "Fit", "Timing", "Extras"}
 			at := 0
 			for tab, i in tabs {
 				if tab == s.tab || tab == .Mapping && s.tab == .Body {
@@ -1911,7 +1927,7 @@ TAB_NAMES := [Retarget_Tab]string {
 	.Mapping = "Map",
 	.Body    = "Body",
 	.Options = "Options",
-	.Clips   = "Clips",
+	.Clips   = "Timing",
 	.Export  = "Export",
 	.Files   = "Files",
 }
@@ -1927,7 +1943,7 @@ convert_problem :: proc() -> string {
 	case !rigs_ready():
 		return "Still reading."
 	case s.rigger_target && (source == nil || len(source.clips) == 0):
-		return "Choose From, then s&box's own animations. Or save the character without any."
+		return "Choose From, then Stock clips. Or save the character without any."
 	case source == nil:
 		return stock_picker_shown() ? "Tick the animations you want." : "Open an animation."
 	case rig_source(onto) == nil:

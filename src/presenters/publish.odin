@@ -77,6 +77,29 @@ publish_package_text :: proc(pkg: usecases.Publish_Package, team, ident: string)
 	return fmt.tprintf("Updates %s", pkg.title != "" ? pkg.title : ident), false
 }
 
+// The address the button is about: still looked up, not to be had, or known.
+Publish_Looked :: enum {
+	Looking,
+	Failed,
+	Known,
+}
+
+// What the button says it will do, what that is, and why it is off.
+publish_button :: proc(looked: Publish_Looked, pkg: usecases.Publish_Package, title, ident: string) -> (text: string, told: usecases.Publish_Told, blocked: string) {
+	name := title != "" ? title : ident
+	switch looked {
+	case .Looking:
+		return fmt.tprintf("Publish %s", name), .Nothing, fmt.tprintf("Looking whether %s is taken…", ident)
+	case .Failed:
+		return fmt.tprintf("Publish %s", name), .Nothing, fmt.tprintf("Could not look whether %s is taken.", ident)
+	case .Known:
+		if pkg.exists {
+			return fmt.tprintf("Update %s for everyone", pkg.title != "" ? pkg.title : name), .Updates, ""
+		}
+	}
+	return fmt.tprintf("Publish %s", name), .Makes_New, ""
+}
+
 // How far sending is: the file going out, the files and bytes sent of those
 // to send, and the share sent from 0 to 1000 (-1 before anything is known).
 // Files sbox.game has already are not sent and do not count.

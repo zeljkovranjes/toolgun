@@ -48,7 +48,7 @@ Anim_Acts :: struct {
 }
 
 @(private = "file")
-ACT_NAMES := [Anim_Act]string{.None = "", .Weight = "Fix weight", .Film = "Film", .Sounds = "Sounds"}
+ACT_NAMES := [Anim_Act]string{.None = "", .Weight = "Fix balance", .Film = "Film", .Sounds = "Sounds"}
 
 @(private = "file")
 ACT_TITLES := [Anim_Act]string{.None = "", .Weight = "Fix the weight", .Film = "Make a film", .Sounds = "Steps and sounds"}

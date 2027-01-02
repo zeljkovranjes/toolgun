@@ -855,10 +855,16 @@ ragdoll_main :: proc() {
 			if segmented("ragdoll-angle", PREVIEW_ANGLES[:], &angle) {
 				s.camera.angle = View_Angle(angle)
 			}
-			if view_menu() {
-				for name, show in RAGDOLL_SHOW_NAMES {
+			RAGDOLL_LAYERS := [Ragdoll_Show]Maybe(Act){.Mesh = .See_Mesh, .Shapes = .See_Shapes, .Joints = .See_Bones, .Hitboxes = nil}
+			menu := view_menu()
+			for name, show in RAGDOLL_SHOW_NAMES {
+				key, has_key := RAGDOLL_LAYERS[show].?
+				asked := has_key && act(key)
+				if menu || asked {
 					on := show in s.show
-					if !check("ragdoll-show", name, &on, index = u32(show)) {
+					if asked {
+						on = !on
+					} else if has_key ? !layer_check("ragdoll-show", name, key, &on, index = u32(show)) : !check("ragdoll-show", name, &on, index = u32(show)) {
 						continue
 					}
 					if on {

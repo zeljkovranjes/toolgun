@@ -153,6 +153,16 @@ Publish_Model_Request :: struct {
 	note:      string,
 	// CC0, CC_BY, CC_BYSA or CC_BYNCND; empty leaves the package's as it is.
 	license:   string,
+	// What the user was told it does. When sbox.game says something else by
+	// then, nothing is sent.
+	told:      Publish_Told,
+}
+
+// What publishing to an address does.
+Publish_Told :: enum {
+	Nothing,
+	Makes_New,
+	Updates,
 }
 
 Publish_File_State :: enum {

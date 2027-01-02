@@ -352,6 +352,7 @@ project_chip :: proc() {
 	from := ui
 	switch picked {
 	case len(paths):
+		app.project.asking = nil
 		dialog_open_file(.Open_Project)
 	case len(paths) + 1:
 		show_main(.Project)

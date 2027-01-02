@@ -106,6 +106,9 @@ Publish_State :: struct {
 	note:         Field,
 	licence:      int,
 	licence_menu: bool,
+	// The update the button was pressed for once: it goes to everyone, so it is
+	// pressed twice.
+	sure:         string,
 	// What the address holds: the lookup under way, its address, the last done.
 	lookup:       ^Job,
 	lookup_key:   string,
@@ -682,6 +685,16 @@ publish_found :: proc() -> ^Job {
 	return job
 }
 
+// What the button does, as the address was found.
+publish_says :: proc() -> (text: string, told: usecases.Publish_Told, blocked: string) {
+	s := &app.publish
+	looked, found := presenters.Publish_Looked.Looking, usecases.Publish_Package{}
+	if job := publish_found(); job != nil {
+		looked, found = job.ok ? .Known : .Failed, job.publish.found
+	}
+	return presenters.publish_button(looked, found, strings.trim_space(field_text(&s.title)), strings.trim_space(field_text(&s.ident)))
+}
+
 // Why Publish cannot be pressed; "" when it can.
 publish_blocked :: proc() -> string {
 	s := &app.publish
@@ -704,10 +717,11 @@ publish_blocked :: proc() -> string {
 	if problem := usecases.publish_ident_problem(strings.trim_space(field_text(&s.ident))); problem != "" {
 		return problem
 	}
-	if job := publish_found(); job != nil && job.ok {
-		if text, problem := presenters.publish_package_text(job.publish.found, publish_team_ident(), job.publish.ident); problem {
-			return text
-		}
+	if _, _, blocked := publish_says(); blocked != "" {
+		return blocked
+	}
+	if text, problem := presenters.publish_package_text(publish_found().publish.found, publish_team_ident(), strings.trim_space(field_text(&s.ident))); problem {
+		return text
 	}
 	if s.picture != "" && job_done(s.picture_job) && !s.picture_job.ok {
 		return s.picture_job.error
@@ -719,6 +733,11 @@ publish_blocked :: proc() -> string {
 publish_press :: proc() {
 	s := &app.publish
 	if s.sending != nil || publish_blocked() != "" {
+		return
+	}
+	text, told, _ := publish_says()
+	if told == .Updates && s.sure != text {
+		s.sure = publish_text(text)
 		return
 	}
 	check := publish_check()
@@ -769,6 +788,8 @@ publish_start :: proc(question: Publish_Question, add: bool) {
 		note      = job_text(job, strings.trim_space(field_text(&s.note))),
 		license   = presenters.PUBLISH_LICENCES[s.licence].value,
 	}
+	_, j.request.told, _ = publish_says()
+	s.sure = ""
 	if s.picture == "" {
 		j.pixels, j.side = publish_picture_pixels(job_allocator(job)), PICTURE_SIDE
 		if j.pixels == nil {
@@ -1194,7 +1215,7 @@ publish_picture_section :: proc() {
 publish_extras_section :: proc() {
 	s := &app.publish
 	if property_row("What is new") {
-		_ = field("publish-note", &s.note, "Nothing said")
+		_ = field("publish-note", &s.note, "Optional")
 	}
 	if property_row("Licence") {
 		names := make([]string, len(presenters.PUBLISH_LICENCES), context.temp_allocator)
@@ -1280,9 +1301,13 @@ publish_action :: proc(blocked: string) {
 		return
 	}
 	foot_state(busy = false)
-	text := "Publish new model"
-	if job := publish_found(); job != nil && job.ok && job.publish.found.exists {
-		text = fmt.tprintf("Update %s for everyone", job.publish.found.title != "" ? job.publish.found.title : job.publish.ident)
+	text, told, _ := publish_says()
+	if told == .Updates && s.sure == text && blocked == "" {
+		severity(.Warning, "Everyone who uses it gets this one. Press again to send it.", SIZE_SMALL)
+	}
+	if job := publish_found(); job != nil && !job.ok && link("publish-look-again", "Try again", size = SIZE_SMALL) {
+		job_drop(&s.looked)
+		s.lookup_key = ""
 	}
 	if main_button("publish-go", elide_middle(text, .Semibold, pxu(SIZE_BODY), px(work_dock_width() - 4 * SPACE_3)), enabled = blocked == "") {
 		publish_press()

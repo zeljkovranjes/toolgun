@@ -363,6 +363,8 @@ import_frame :: proc(w: ^Import_Workspace, view: Import_View) {
 				act_tip(clay.ID(id), .Again, "With the settings as they are now")
 			}
 		}
+		// Before the foot that shows it.
+		import_status(w, view)
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			if loaded && !ui.hide_tree && work_docks() {
 				browser_folders(b, view.catalog, true)
@@ -375,7 +377,6 @@ import_frame :: proc(w: ^Import_Workspace, view: Import_View) {
 		if act(.Copy_Command) {
 			copy_text(command)
 		}
-		import_status(w, view)
 	}
 }
 
@@ -1114,7 +1115,7 @@ import_inspector :: proc(w: ^Import_Workspace, view: Import_View) {
 				}
 			}
 			if view.presets != nil {
-				_ = check(browser_id(b, "presets"), "Remember its people for the Retargeter", view.presets, hint = "Saves how the skeletons of its characters are named, so their animations fit at once.")
+				_ = check(browser_id(b, "presets"), "Remember its skeletons for the Retargeter", view.presets, hint = "Saves how the skeletons of its characters are named, so their animations fit at once.")
 			}
 			foot_state(busy = w.importing != nil)
 			count := b.selected > 0 ? b.selected : b.eligible

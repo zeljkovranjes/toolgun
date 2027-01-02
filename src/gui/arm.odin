@@ -666,7 +666,7 @@ arm_blocked :: proc(only := -1) -> string {
 	if arm_project() == "" {
 		switch {
 		case s.output_mode == .New:
-			return "Choose the project the arms go in."
+			return NO_PROJECT
 		case s.existing == "":
 			return "Choose the model the clips are added to."
 		}
@@ -944,11 +944,16 @@ arm_side :: proc(api: bool) {
 		if side_foot() {
 			arm_output_panel()
 			foot_state(busy = s.converting != nil)
+			if s.converting == nil && arm_blocked() == "" && project_goes_on() {
+				arm_convert_start()
+			}
 			if s.converting != nil {
 				if button("arm-cancel", "Cancel") {
 					arm_convert_cancel()
 				}
 				act_tip(clay.ID("arm-cancel"), .Close)
+			} else if arm_blocked() == NO_PROJECT {
+				project_ask_button("arm-project-ask")
 			} else if on := arm_ticked(); main_button("arm-convert", on > 0 ? fmt.tprintf("Convert %s", presenters.plural(on, "clip", "clips")) : "Convert", enabled = arm_blocked() == "") {
 				arm_convert_start()
 			}

@@ -476,13 +476,17 @@ rigger_view_header :: proc(width: f32) {
 		if segmented("rigger-angle", RIGGER_ANGLES[:], &angle) {
 			s.camera.angle = View_Angle(angle)
 		}
+		layer_key(.See_Mesh, &s.camera.show_mesh)
+		if s.wizard.rig != nil {
+			layer_key(.See_Bones, &s.camera.show_bones)
+		}
 		if view_menu() {
-			_ = check("rigger-show-mesh", "Mesh", &s.camera.show_mesh)
+			_ = layer_check("rigger-show-mesh", "Mesh", .See_Mesh, &s.camera.show_mesh)
 			if !showing_pose() {
 				_ = check("rigger-show-points", "Points", &rigger_show_points)
 			}
 			if s.wizard.rig != nil {
-				_ = check("rigger-show-bones", "Bones", &s.camera.show_bones)
+				_ = layer_check("rigger-show-bones", "Bones", .See_Bones, &s.camera.show_bones)
 			}
 			line, floor := !s.view.hide_line, !s.view.hide_floor
 			if s.wizard.creature == .None && check("rigger-line", "Middle line", &line) {

@@ -279,7 +279,10 @@ list_open :: proc(id: string, l: ^List, of: List_Of, selected: ^int = nil, most:
 			at = list_step(l, len(l.shown), -1)
 		case of.tick != nil && key_pressed(sdl.K_A, CTRL):
 			list_ticks_set(&v, true)
-		case of.tick != nil && at >= 0 && (key_pressed(sdl.K_SPACE) || ui.play_asked):
+		case .Play in ui.acts_asked && key_pressed(sdl.K_SPACE):
+			// Space plays wherever something plays.
+			ui.play_next = true
+		case of.tick != nil && at >= 0 && .Play not_in ui.acts_asked && (key_pressed(sdl.K_SPACE) || ui.play_asked):
 			ui.play_asked = false
 			on := of.tick(of.data, at)
 			on^ = !on^
@@ -423,10 +426,15 @@ list_entry :: proc(v: ^List_View, entry: i32, marked := false) -> bool {
 					v.ticks = true
 				}
 			}
-			label(elide_middle(g.name, .Semibold, pxu(SIZE_SMALL), max(l.room, px(60))), t.text, SIZE_SMALL, .Semibold, .None)
-			label(fmt.tprintf("%d", g.count), t.text_muted, SIZE_SMALL, wrap = .None)
+			name := clay.ID(fmt_tprint(v.id, "-head"), u32(-1 - entry))
+			count := fmt.tprintf("%d", g.count)
+			room := element_width(name) - px(SPACE_2) - text_width(count, .Regular, pxu(SIZE_SMALL))
+			ui.again ||= room <= 0
+			if clay.UI(name)({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2)}, clip = {horizontal = true}}) {
+				label(room > 0 ? elide_middle(g.name, .Semibold, pxu(SIZE_SMALL), room) : "", t.text, SIZE_SMALL, .Semibold, .None)
+				label(count, t.text_muted, SIZE_SMALL, wrap = .None)
+			}
 			if v.head != nil {
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				v.head(v.data, int(g.first))
 			}
 		}

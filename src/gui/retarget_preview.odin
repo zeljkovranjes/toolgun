@@ -524,9 +524,11 @@ retarget_center :: proc() {
 					side_switch("retarget-preview-side")
 				}
 			}
+			layer_key(.See_Mesh, &camera.show_mesh)
+			layer_key(.See_Bones, &camera.show_bones)
 			if view_menu() {
-				_ = check("retarget-show-mesh", "Mesh", &camera.show_mesh)
-				_ = check("retarget-show-bones", "Bones", &camera.show_bones)
+				_ = layer_check("retarget-show-mesh", "Mesh", .See_Mesh, &camera.show_mesh)
+				_ = layer_check("retarget-show-bones", "Bones", .See_Bones, &camera.show_bones)
 				_ = check("retarget-skin-contact", "Skin pressed in where it touches", &camera.skin_contact)
 			}
 			if view_reset_asked() {
@@ -790,7 +792,7 @@ timeline :: proc(rig: ^Retarget_Rig) {
 
 // Each run of set flags as a bar over its frames' share of a bar width wide.
 @(private = "file")
-hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, down: f32) {
+hit_runs :: proc(hit: []bool, width: f32, color: clay.Color) {
 	frames := len(hit)
 	for f := 0; f < frames; {
 		if !hit[f] {
@@ -805,16 +807,16 @@ hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, down: f32) {
 		w := max(f32(f - first) / f32(frames) * width, 2)
 		if clay.UI()({
 			layout = {sizing = {clay.SizingFixed(w), fixed(5)}},
-			floating = {attachTo = .Parent, offset = {x, px(down)}, attachment = {element = .LeftCenter, parent = .LeftCenter}, zIndex = 1},
+			floating = {attachTo = .Parent, offset = {x, px(5)}, attachment = {element = .LeftCenter, parent = .LeftCenter}, zIndex = 1},
 			backgroundColor = color,
 		}) {}
 	}
 }
 
 // A bar that sets a fraction by clicking or dragging on it; marks (fractions)
-// tick it; hit_before and hit_after (a flag per frame) light the frames that
-// penetrate before steps 3-5 (faint, above it) and after them (strong, below).
-scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bool = nil, hit_after: []bool = nil) -> (value: f32, changed: bool) {
+// tick it; hit_after (a flag per frame) marks the frames in which skin is still
+// inside skin.
+scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_after: []bool = nil) -> (value: f32, changed: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
 	if ui.pressed && hovered(eid) {
@@ -837,8 +839,7 @@ scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bo
 	}
 	if clay.UI(eid)({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childAlignment = {y = .Center}}}) {
 		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.border, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-			hit_runs(hit_before, width, {t.error.r, t.error.g, t.error.b, 110}, -5)
-			hit_runs(hit_after, width, t.error, 5)
+			hit_runs(hit_after, width, t.error)
 			for m in marks {
 				if clay.UI()({
 					layout = {sizing = {fixed(2), fixed(16)}},
@@ -1211,7 +1212,7 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 		duration := clip_duration(clip)
 		fraction := duration > 0 ? clamp(rig.time / duration, 0, 1) : 0
 		report := &s.preview_shown.retarget_report
-		if f, scrubbed := scrubber("retarget-target-scrub", fraction, hit_before = report.check_before.hit, hit_after = report.check.hit); scrubbed {
+		if f, scrubbed := scrubber("retarget-target-scrub", fraction, hit_after = report.check.hit); scrubbed {
 			rig.time = f * duration
 			rig.playing = false
 		}
@@ -1228,7 +1229,7 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 	p := s.preview_shown
 	report := &p.retarget_report
 	if report.check_before.hit != nil || report.check.hit != nil {
-		muted(fmt.tprintf("Skin inside skin: %s before it was put right (above), %d after (below).", presenters.plural(report.check_before.penetrating, "frame", "frames"), report.check.penetrating), SIZE_SMALL)
+		muted(fmt.tprintf("Skin inside skin: %s before it was put right, %d after (marked in the bar).", presenters.plural(report.check_before.penetrating, "frame", "frames"), report.check.penetrating), SIZE_SMALL)
 	}
 	step := .Patch_Match in report.passes_run ? presenters.patch_text(report.patch_match) : presenters.baseline_text(report.baseline)
 	muted(fmt.tprintf("%s: made in %.1f ms; %s", p.title, p.map_ms, step), SIZE_SMALL)

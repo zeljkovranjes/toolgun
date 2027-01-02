@@ -185,7 +185,7 @@ anim_problems_panel :: proc() {
 				room := px(LIST_WIDTH - 2 * SPACE_3 - 32)
 				name := anim_session().source.clips[s.finds[i].clip].name
 				label(elide_middle(name[cut:], .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
-				label(elide(presenters.anim_finding_text(f, anim_row_fps(s.finds[i].clip)), .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
+				label(elide(presenters.anim_finding_short(f, anim_row_fps(s.finds[i].clip)), .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
 	}
@@ -211,6 +211,17 @@ anim_find_show :: proc(f: Anim_Find) {
 }
 
 // The next thing that is wrong, in this clip or in one after it.
+anim_next_text :: proc() -> string {
+	s := &app.anim_check
+	anim_finds_make()
+	for f, i in s.finds {
+		if f.clip == s.clip && f.index == s.finding {
+			return fmt.tprintf("Next problem (%d of %d)", i + 1, len(s.finds))
+		}
+	}
+	return fmt.tprintf("Show the problems (%d)", len(s.finds))
+}
+
 anim_next_problem :: proc() {
 	s := &app.anim_check
 	anim_finds_make()
@@ -267,7 +278,12 @@ anim_side :: proc(docked: bool) {
 			anim_clips_panel()
 		} else if side_scroll("anim-settings") {
 			if !docked {
-				name := s.clip >= 0 ? fmt.tprintf("%s (%d)", anim_session().source.clips[s.clip].name, len(s.order)) : fmt.tprint(len(s.order))
+				name := fmt.tprint(len(s.order))
+				for clip, i in s.order {
+					if clip == s.clip {
+						name = fmt.tprintf("%s, %d of %d", anim_session().source.clips[clip].name, i + 1, len(s.order))
+					}
+				}
 				if step := side_page_row("anim-clips-page", "Clips", name); step != 0 {
 					for clip, i in s.order {
 						if clip == s.clip {
@@ -302,7 +318,7 @@ anim_side :: proc(docked: bool) {
 				for c in s.counts {
 					wrong += c.faults + c.warnings
 				}
-				if wrong > 0 && s.acts.open == .None && main_button("anim-next", "Next problem", enabled = s.checking == nil) {
+				if wrong > 0 && s.acts.open == .None && main_button("anim-next", anim_next_text(), enabled = s.checking == nil) {
 					anim_next_problem()
 				}
 			}
@@ -437,7 +453,7 @@ anim_finding_row :: proc(f: domain.Anim_Finding, index: int, fps, inset: f32) {
 			if chosen {
 				label(break_long_words(text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
 			} else {
-				label(elide(text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
+				label(elide(presenters.anim_finding_short(f, fps), .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
 			}
 		}
 	}

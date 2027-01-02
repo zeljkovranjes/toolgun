@@ -872,6 +872,16 @@ rigger_work_done :: proc(done: ^Job) {
 	rigger_advance()
 }
 
+// A finished skeleton shows how the skin bends: that is what there is to check.
+@(private = "file")
+rigger_show_bent :: proc() {
+	s := &app.rigger
+	if s.pose == .Original && shot.path == "" || s.pose == .Original && rigger_shot_until() == "" {
+		s.pose = rigger_is_creature() ? .Test_Pose : .T_Pose
+		rigger_view_changed()
+	}
+}
+
 // Starts the next job towards the goal, or ends the chain there.
 @(private = "file")
 rigger_advance :: proc() {
@@ -885,6 +895,7 @@ rigger_advance :: proc() {
 		reached = s.goal == .Body ? w.step == .Body : w.rig != nil
 		if w.rig != nil && s.goal == .Rig {
 			s.open = .Rig
+			rigger_show_bent()
 		}
 		if reached {
 			s.goal = .None
@@ -906,6 +917,7 @@ rigger_advance :: proc() {
 		reached = w.rig != nil
 		if reached {
 			s.open = .Rig
+			rigger_show_bent()
 		}
 	}
 	if reached {
@@ -2408,7 +2420,7 @@ check_page :: proc() {
 	if disclosure("rigger-files-section", "Files and physics", &s.closed.files) {
 		save_step()
 	}
-	if disclosure("rigger-parts-section", "Hang a part on another bone", &s.closed.parts) {
+	if disclosure("rigger-parts-section", "Attach a part to another bone", &s.closed.parts) {
 		rigger_attachment_editor()
 	}
 	if disclosure("rigger-bone-section", "Bend a bone", &s.closed.bone) {
@@ -2536,7 +2548,7 @@ rigger_look_at :: proc(role: string) {
 }
 
 @(private = "file")
-POSE_NAMES := [?]string{"Original", "T pose", "A 30°", "A 45°"}
+POSE_NAMES := [?]string{"Original", "T pose", "Arms 30°", "Arms 45°"}
 @(private = "file")
 CREATURE_POSE_NAMES := [?]string{"Original", "Test pose"}
 
