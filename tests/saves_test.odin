@@ -5,11 +5,13 @@ import "core:math"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
 import "../src/adapters"
 import "../src/domain"
+import "../src/formats/model"
 import "../src/usecases"
 
 // Every file of a folder by its path, without the copies saves keep.
@@ -209,4 +211,21 @@ convert_keeps_what_it_replaces :: proc(t: ^testing.T) {
 	testing.expect_value(t, error, "")
 	copies, _ := filepath.glob(strings.concatenate({other, ".*.bak"}), context.allocator)
 	testing.expect(t, len(copies) == 1 && read_text(copies[0]) == "my other", "the other file is lost")
+
+	// A file for each clip: those that are there are asked about, and kept.
+	session.clips = slice.clone([]model.Clip{session.clips[0], session.clips[0]})
+	session.clips[0].name, session.clips[1].name = "walk", "run"
+	each := join(root, "each.gltf")
+	taken, side := join(root, "each_run.gltf"), join(root, "each_walk.bin")
+	put_file(t, taken, "my run")
+	put_file(t, side, "my walk")
+	result, error = usecases.convert_write(s, &session, {to = each, split_clips = true})
+	testing.expect(t, error != "" && len(result.existing) == 2, error)
+	testing.expect(t, !os.exists(join(root, "each_walk.gltf")), "it began all the same")
+	result, error = usecases.convert_write(s, &session, {to = each, split_clips = true, replace = result.existing})
+	testing.expect_value(t, error, "")
+	for pair in ([2][2]string{{taken, "my run"}, {side, "my walk"}}) {
+		copies, _ = filepath.glob(strings.concatenate({pair[0], ".*.bak"}), context.allocator)
+		testing.expectf(t, len(copies) == 1 && read_text(copies[0]) == pair[1] && read_text(pair[0]) != pair[1], "%s is not kept", pair[0])
+	}
 }
