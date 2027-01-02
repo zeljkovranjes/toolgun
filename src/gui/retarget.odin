@@ -1702,7 +1702,7 @@ output_result :: proc() {
 		return
 	}
 	if !s.writing.ok {
-		if result_notice("retarget-result", false, s.writing.error) {
+		if result_notice("retarget-result", false, s.writing.error, saved = &s.writing.saved) {
 			job_drop(&s.writing)
 		}
 		return

@@ -458,10 +458,11 @@ result_notice :: proc(id: string, ok: bool, text: string, file := "", notes: []s
 				if link(id, "Copy path", 3, SIZE_SMALL) {
 					copy_text(file)
 				}
-				if saved != nil && usecases.saved_over(saved) && link(id, "Put the old one back", 5, SIZE_SMALL) {
-					closed ||= usecases.save_put_back(app.services, saved)
-					sync.atomic_store(&app.project.index.wrote, true)
-				}
+			}
+			// One that failed halfway has written over some of them, too.
+			if saved != nil && usecases.saved_over(saved) && link(id, "Put the old one back", 5, SIZE_SMALL) {
+				closed ||= usecases.save_put_back(app.services, saved)
+				sync.atomic_store(&app.project.index.wrote, true)
 			}
 		}
 		if saved != nil && saved.problem != "" {
