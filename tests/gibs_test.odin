@@ -529,6 +529,111 @@ gibs_model_is_written_and_replaced :: proc(t: ^testing.T) {
 	testing.expect_value(t, read_text(join(models, "other.vmdl")), "mine")
 }
 
+// Only the pieces: nothing of the model, its settings or the project changes,
+// a second run takes the place of the first, and a break the model has is left
+// its own pieces.
+@(test)
+gibs_pieces_only_writes_nothing_else :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	models := join(folder, "Assets", "models", "props")
+	path := join(models, "crate.vmdl")
+	obj := join(folder, "source", "box.obj")
+	for place in ([2]string{join(models, "crate"), join(folder, "source", "box")}) {
+		put_file(t, strings.concatenate({place, ".obj"}), BREAK_OBJ)
+		put_file(t, join(filepath.dir(place), "crate.mtl"), "newmtl wood_planks\nKd 0.6 0.4 0.2\n")
+	}
+	put_file(t, join(folder, "game.sbproj"), "{}")
+	put_file(t, path, BREAK_MODEL)
+	s := adapters.os_services()
+	write :: proc(t: ^testing.T, s: usecases.Services, source: string, count: int, request: usecases.Gibs_Request) -> usecases.Gibs_Written {
+		request := request
+		request.pieces_only = true
+		session, open_error := usecases.gibs_open(s, source, "")
+		testing.expect_value(t, open_error, "")
+		settings := session.settings
+		settings.cut.count = count
+		result := usecases.gibs_build(session, settings)
+		written, error := usecases.gibs_write(s, session, settings, result, request, "")
+		testing.expect_value(t, error, "")
+		testing.expect_value(t, len(written.pieces), len(result.bodies))
+		// Each one opens by itself with its materials, its collision and its mass.
+		for piece in written.pieces {
+			if request.dry_run {
+				continue
+			}
+			text := read_text(piece)
+			own, _ := vmdl.break_read(text)
+			testing.expectf(t, own.has_shapes && own.mass > 0, "%s has no body", piece)
+			opened, problem := usecases.lod_open(s, piece, "")
+			testing.expectf(t, problem == "" && opened.triangles > 0, "%s: %s", piece, problem)
+			root := piece[:strings.index(piece, "Assets") + len("Assets")]
+			doc, _ := vmdl.read(text, {})
+			testing.expectf(t, len(doc.material_remaps) > 0, "%s has no materials", piece)
+			for remap in doc.material_remaps {
+				if strings.contains(remap.to, "/gibs/") {
+					testing.expectf(t, os.exists(join(root, remap.to)), "%s is not written", remap.to)
+				}
+			}
+		}
+		return written
+	}
+	count :: proc(folder, suffix: string) -> (n: int) {
+		for name in break_files(folder) {
+			n += strings.has_suffix(name, suffix) ? 1 : 0
+		}
+		return
+	}
+
+	before := break_files(models)
+	dry := write(t, s, path, 9, {dry_run = true})
+	testing.expect(t, !dry.written && !os.exists(join(models, "gibs")), "a dry run writes")
+	first := write(t, s, path, 9, {})
+	again := write(t, s, path, 9, {})
+	testing.expect(t, first.written && len(again.removed) == 0)
+	testing.expect_value(t, again.pieces[0], first.pieces[0])
+	fewer := write(t, s, path, 4, {})
+	testing.expect(t, len(fewer.removed) > 0)
+	testing.expect_value(t, count(join(models, "gibs"), ".vmdl"), len(fewer.pieces))
+	testing.expect_value(t, count(join(models, "gibs"), ".dmx"), len(fewer.pieces))
+	testing.expect_value(t, read_text(path), BREAK_MODEL)
+	after := break_files(models)
+	testing.expectf(t, len(after) == len(before) + 1 && slice.contains(after, "gibs"), "beside the model: %v, was %v", after, before)
+	testing.expect_value(t, len(break_files(folder)), 3)
+
+	// A piece is a model as any other.
+	inner := write(t, s, fewer.pieces[0], 3, {})
+	testing.expect(t, len(inner.pieces) > 1)
+	testing.expect_value(t, count(join(models, "gibs"), ".vmdl"), len(fewer.pieces))
+
+	// A mesh file's materials come along, the model it names does not.
+	box := join(folder, "Assets", "models", "box", "box.vmdl")
+	made := write(t, s, obj, 5, {to = box})
+	testing.expect_value(t, len(write(t, s, obj, 5, {to = box}).removed), 0)
+	testing.expect(t, strings.contains(read_text(join(filepath.dir(box), "gibs", "box", "materials", "wood_planks.vmat")), "Written by toolgun"))
+	testing.expect_value(t, len(break_files(filepath.dir(box))), 1)
+	write(t, s, obj, 5, {to = box, keep_settings = true})
+	_, _, found := usecases.gibs_saved(s, box)
+	testing.expect(t, found, "the settings asked for are not kept")
+
+	// A break in the model keeps its pieces beside them, and they theirs.
+	session, _ := usecases.gibs_open(s, path, "")
+	session.settings.cut.count = 5
+	_, error := usecases.gibs_write(s, session, session.settings, usecases.gibs_build(session, session.settings), {no_backup = true}, "")
+	testing.expect_value(t, error, "")
+	broken, _ := vmdl.break_read(read_text(path))
+	kept := read_text(join(folder, "Assets", broken.pieces[0].model))
+	text := read_text(path)
+	write(t, s, path, 3, {})
+	testing.expect_value(t, read_text(path), text)
+	testing.expect_value(t, read_text(join(folder, "Assets", broken.pieces[0].model)), kept)
+	_ = made
+}
+
 @(private = "file")
 BREAK_MODEL :: `<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:modeldoc30:version{8c2d7a91-9c42-4bf0-883a-5a3b1762d4f1} -->
 {

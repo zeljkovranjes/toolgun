@@ -430,11 +430,19 @@ Gibs_Request :: struct {
 	to:        string,
 	dry_run:   bool,
 	no_backup: bool,
+	// Only the pieces, each a model of its own, and the materials they need:
+	// nothing in the model or the project tells of them. to then names a model
+	// they are called after and lie beside, which is not written.
+	pieces_only:   bool,
+	// The settings file is written with them all the same.
+	keep_settings: bool,
 }
 
 Gibs_Written :: struct {
 	model_file: string,
 	prefab:     string,
+	// Each piece's own model; none for a character, whose parts are one model.
+	pieces:     []string,
 	files:      []Output_File,
 	// Files of the last time that are gone.
 	removed:    []string,
@@ -462,7 +470,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	from := s.files.absolute_path(source.path, allocator)
 	into := request.to == "" || source.kind == .VMDL && s.files.absolute_path(request.to, context.temp_allocator) == from
 	if into && source.kind != .VMDL {
-		return {}, fmt.aprintf("%s is no s&box model: name the .vmdl to make of it", filepath.base(from))
+		return {}, fmt.aprintf(request.pieces_only ? "%s is no s&box model: name the .vmdl its pieces are called after (--to)" : "%s is no s&box model: name the .vmdl to make of it", filepath.base(from))
 	}
 	out := into ? from : s.files.absolute_path(request.to, allocator)
 	if !strings.has_suffix(strings.to_lower(out, context.temp_allocator), ".vmdl") {
@@ -480,7 +488,15 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	// What stands there now.
 	exists := s.files.kind(out) != .Missing
 	_, record, ours := gibs_saved(s, out)
-	if exists && !into && !(ours && record.source == from) {
+	kept := record
+	// What a character comes apart through is more than its pieces.
+	whole_body := result.character && !request.pieces_only
+	pieces_note := fmt.tprintf("A piece of %s, written by toolgun gibs --pieces-only.", stem)
+	if request.pieces_only {
+		// Nothing was noted of the last time: its pieces say so themselves.
+		// Those of a break the model has are not theirs to replace.
+		record = {files = gibs_loose_files(s, folder, pieces_note)}
+	} else if exists && !into && !(ours && record.source == from) {
 		return {}, fmt.aprintf("%s exists and was not made from %s: choose a new name, or open it to write into it", out, filepath.base(from))
 	}
 
@@ -489,11 +505,31 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	text := ""
 	names := make([]string, len(source.materials) + len(result.slots), context.temp_allocator)
 	unassigned: []string
-	if source.kind != .VMDL {
-		mesh_folder := join({folder, stem}, context.temp_allocator)
-		planned := plan_materials(s, source, mesh_folder, sbox_path({layout.prefix, stem}, context.temp_allocator), keep_colors = true, names_only = true)
+	planned: Planned_Materials
+	drawn: Retarget_Source
+	if source.kind != .VMDL && request.pieces_only {
+		// The session has no pictures; the materials are made of them.
+		if drawn, error = retarget_open(s, source.path, engine_path = engine_path, static_meshes = true); error != "" {
+			return
+		}
+		own := strings.concatenate({"gibs/", stem}, context.temp_allocator)
+		planned = plan_materials(s, drawn, join({folder, own}), sbox_path({layout.prefix, own}), keep_colors = true)
 		copy(names, planned.names)
 		unassigned = planned.unassigned
+		for f in planned.files {
+			if f.kind != .Material {
+				continue
+			}
+			if there, ok := s.files.read_file(f.path, context.temp_allocator); ok && !strings.contains(string(there), "Written by toolgun") {
+				return {}, fmt.aprintf("%s exists and is not from Gibs: rename it, or choose a new model name", f.path)
+			}
+		}
+		append(&notes, ..planned.notes)
+	} else if source.kind != .VMDL {
+		mesh_folder := join({folder, stem}, context.temp_allocator)
+		slots := plan_materials(s, source, mesh_folder, sbox_path({layout.prefix, stem}, context.temp_allocator), keep_colors = true, names_only = true)
+		copy(names, slots.names)
+		unassigned = slots.unassigned
 		if !exists {
 			export, export_error := retarget_export(s, source.path, out, {dry_run = request.dry_run, static_meshes = true, no_clips = !gibs_has_limbs(session)}, engine_path)
 			if export_error != "" {
@@ -519,9 +555,9 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 			names[i] = m.name
 		}
 	}
-	base_file := exists ? out : from
+	base_file := exists && !request.pieces_only ? out : from
 	fresh := source.kind != .VMDL && !exists
-	if !(fresh && request.dry_run) {
+	if !(fresh && request.dry_run) && !(request.pieces_only && source.kind != .VMDL) {
 		data, ok := s.files.read_file(fresh ? out : base_file, context.temp_allocator)
 		if !ok {
 			return {}, fmt.aprintf("cannot read %s", fresh ? out : base_file)
@@ -538,7 +574,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 			return {}, read_error
 		}
 	}
-	if !ours && len(before.pieces) + before.embedded > 0 {
+	if !ours && !request.pieces_only && len(before.pieces) + before.embedded > 0 {
 		append(&notes, fmt.aprintf("the model's own %d break piece%s replaced; their files stay", len(before.pieces) + before.embedded, len(before.pieces) + before.embedded == 1 ? " is" : "s are"))
 	}
 
@@ -566,20 +602,19 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		prefix = suffix == 1 ? strings.concatenate({stem, "_break_gib"}, context.temp_allocator) : fmt.tprintf("%s_break%d_gib", stem, suffix)
 	}
 	list := make([dynamic]string)
-	Pending :: struct {
-		name: string,
-		data: []byte,
-	}
-	pending := make([dynamic]Pending, context.temp_allocator)
-	put :: proc(list: ^[dynamic]string, pending: ^[dynamic]Pending, files: ^[dynamic]Output_File, folder, name: string, data: []byte, kind: Output_File_Kind, note := "") {
+	pending := make([dynamic]Gibs_Pending, context.temp_allocator)
+	put :: proc(list: ^[dynamic]string, pending: ^[dynamic]Gibs_Pending, files: ^[dynamic]Output_File, folder, name: string, data: []byte, kind: Output_File_Kind, note := "") {
 		append(list, strings.clone(name))
-		append(pending, Pending{name, data})
+		append(pending, Gibs_Pending{name, data})
 		append(files, Output_File{path = join({folder, name}), kind = kind, note = note})
 	}
 
 	// The inside of each style cut, as a face set's name and the material it
 	// stands for.
 	remaps := make([dynamic]vmdl.Material_Remap, context.temp_allocator)
+	append(&remaps, ..planned.remaps)
+	// Pieces alone never share the inside of a break the model has.
+	inside := request.pieces_only ? prefix : stem
 	for slot, i in result.slots {
 		if slot.from == "outside" {
 			continue
@@ -607,7 +642,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 				}
 				look.metal, look.rough = 0, 0.7
 			}
-			base := strings.concatenate({"gibs/materials/", stem, "_inside_", label}, context.temp_allocator)
+			base := strings.concatenate({"gibs/materials/", inside, "_inside_", label}, context.temp_allocator)
 			put(&list, &pending, &files, folder, strings.concatenate({base, "_color.png"}), texture.encode_png(color, allocator = context.temp_allocator, rgb = true), .Texture)
 			put(&list, &pending, &files, folder, strings.concatenate({base, "_normal.png"}), texture.encode_png(normal, allocator = context.temp_allocator, rgb = true), .Texture)
 			put(&list, &pending, &files, folder, strings.concatenate({base, ".vmat"}), transmute([]byte)gibs_inside_text(sbox_path({layout.prefix, base}, context.temp_allocator), look), .Material, "the inside")
@@ -615,7 +650,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		} else {
 			label = fmt.tprintf("own%d", i + 1)
 		}
-		name := fmt.tprintf("%s_inside_%s.vmat", stem, label)
+		name := fmt.tprintf("%s_inside_%s.vmat", inside, label)
 		names[len(source.materials) + i] = name
 		append(&remaps, vmdl.Material_Remap{from = name, to = target})
 	}
@@ -667,8 +702,9 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		names:    []string,
 		groups:   kv3.Value,
 		remaps:   []vmdl.Material_Remap,
+		note:     string,
 	}
-	w := Writing{session, result, settings, sbox_path({layout.prefix, "gibs"}, context.temp_allocator), names, groups, remaps[:]}
+	w := Writing{session, result, settings, sbox_path({layout.prefix, "gibs"}, context.temp_allocator), names, groups, remaps[:], request.pieces_only ? pieces_note : ""}
 	piece_files :: proc(w: ^Writing, name: string, index: int, p: domain.Fracture_Piece, b: Gibs_Body, inner: []vmdl.Break_Piece, fallback: string) -> (dmx_data, vmdl_data: []byte) {
 		mesh := gibs_piece_mesh(w.session, w.result, index, p)
 		mesh.name = name
@@ -684,6 +720,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 			physics   = domain.collision_modeldoc(b.shapes, 1, name, context.temp_allocator),
 			mass      = b.mass,
 			pieces    = inner,
+			note      = w.note,
 		}
 		if len(inner) > 0 {
 			m.data = vmdl.Prop_Data {
@@ -701,7 +738,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		fallback = name != "" ? name : fallback
 	}
 	component := ""
-	if result.character {
+	if whole_body {
 		if len(source.physics.hitboxes) == 0 {
 			append(&notes, "the model has no hitboxes: a shot takes off the limb nearest to where it lands. For exact hits, write hitboxes into it with Ragdoll and hitboxes")
 		}
@@ -727,9 +764,10 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 			component = ""
 		}
 	}
-	broken := make([]vmdl.Break_Piece, result.character ? 0 : len(result.bodies), context.temp_allocator)
+	broken := make([]vmdl.Break_Piece, whole_body ? 0 : len(result.bodies), context.temp_allocator)
+	own_models := make([]string, len(broken))
 	for b, i in result.bodies {
-		if result.character {
+		if whole_body {
 			break
 		}
 		p := result.cut.pieces[i]
@@ -743,9 +781,51 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 		}
 		name := piece_name(prefix, i, -1)
 		broken[i] = {sbox_path({w.at, strings.concatenate({name, ".vmdl"}, context.temp_allocator)}, context.temp_allocator), settings.fade, b.local}
+		own_models[i] = join({folder, strings.concatenate({"gibs/", name, ".vmdl"}, context.temp_allocator)})
 		mesh_data, model_data := piece_files(&w, name, i, p, b, inner, fallback)
 		put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".dmx"}), mesh_data, .Mesh)
 		put(&list, &pending, &files, folder, strings.concatenate({"gibs/", name, ".vmdl"}), model_data, .Model, fmt.aprintf("%.3g kg%s", b.mass, len(inner) > 0 ? fmt.tprintf(", breaks into %d", len(inner)) : ""))
+	}
+
+	written.pieces = own_models
+	if request.pieces_only {
+		removed := make([dynamic]string)
+		for name in record.files {
+			if !slice.contains(list[:], name) {
+				append(&removed, join({folder, name}))
+			}
+		}
+		append(&files, ..planned.files)
+		record_path := gibs_record_path(out)
+		if request.keep_settings {
+			append(&files, Output_File{path = record_path, kind = .Model, note = "the settings"})
+		}
+		if strings.to_lower(filepath.base(layout.root), context.temp_allocator) != "assets" {
+			append(&notes, fmt.aprintf("%s is not in a project's Assets folder: s&box finds the pieces' meshes only once the folder is in one, at the same path", join({folder, "gibs"}, context.temp_allocator)))
+		}
+		written.files, written.notes, written.removed, written.unchanged = files[:], notes[:], removed[:], true
+		if request.dry_run {
+			return
+		}
+		if source.kind != .VMDL {
+			if error = write_materials(s, drawn, planned, &written.files, &written.notes); error != "" {
+				return
+			}
+		}
+		if error = gibs_put(s, folder, pending[:]); error != "" {
+			return
+		}
+		gibs_remove(s, removed[:])
+		if request.keep_settings {
+			if !ours {
+				kept.source = source.kind == .VMDL ? "" : from
+			}
+			if !write_bytes(s, record_path, transmute([]byte)gibs_record_text(settings, kept)) {
+				return written, fmt.aprintf("cannot write %s", record_path)
+			}
+		}
+		written.written = true
+		return
 	}
 
 	// The prop's collision, when it is this tool's to make, with a surface
@@ -825,7 +905,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 			doc, _ := vmdl.read(text, {load_prefab, &content}, context.temp_allocator)
 			mask = doc.body_groups
 		}
-		append(&pending, Pending{prefab_name, transmute([]byte)gibs_prefab(asset, filepath.stem(out), settings, mask)})
+		append(&pending, Gibs_Pending{prefab_name, transmute([]byte)gibs_prefab(asset, filepath.stem(out), settings, mask)})
 		append(&files, Output_File{path = join({folder, prefab_name}), kind = .Model, note = "a Prop with the model"})
 		written.prefab = join({folder, prefab_name})
 	}
@@ -867,15 +947,8 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	if backup != "" && !s.files.copy_file(out, backup) {
 		return written, fmt.aprintf("cannot back %s up to %s; the model is unchanged", out, backup)
 	}
-	for p in pending {
-		path := join({folder, p.name}, context.temp_allocator)
-		// Left alone when it is the same: s&box compiles what is written.
-		if now, ok := s.files.read_file(path, context.temp_allocator); ok && string(now) == string(p.data) {
-			continue
-		}
-		if !write_bytes(s, path, p.data) {
-			return written, fmt.aprintf("cannot write %s", path)
-		}
+	if error = gibs_put(s, folder, pending[:]); error != "" {
+		return
 	}
 	if component != "" && !write_bytes(s, component, GIBS_COMPONENT) {
 		return written, fmt.aprintf("cannot write %s", component)
@@ -883,14 +956,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	if !written.unchanged && !write_bytes(s, out, transmute([]byte)spliced) {
 		return written, fmt.aprintf("cannot write %s", out)
 	}
-	for path in removed {
-		for suffix in ([3]string{"", "_c", ".meta"}) {
-			file := strings.concatenate({path, suffix}, context.temp_allocator)
-			if s.files.kind(file) == .File {
-				_ = s.files.remove_all(file)
-			}
-		}
-	}
+	gibs_remove(s, removed[:])
 	keep := Gibs_Record {
 		source    = source.kind == .VMDL ? (into ? record.source : from) : from,
 		files     = list[:],
@@ -902,6 +968,76 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 	}
 	written.written = true
 	return
+}
+
+// A file to write, by its name beside the model.
+@(private = "file")
+Gibs_Pending :: struct {
+	name: string,
+	data: []byte,
+}
+
+@(private = "file")
+gibs_put :: proc(s: Services, folder: string, pending: []Gibs_Pending) -> (error: string) {
+	for p in pending {
+		path := join({folder, p.name}, context.temp_allocator)
+		// Left alone when it is the same: s&box compiles what is written.
+		if now, ok := s.files.read_file(path, context.temp_allocator); ok && string(now) == string(p.data) {
+			continue
+		}
+		if !write_bytes(s, path, p.data) {
+			return fmt.aprintf("cannot write %s", path)
+		}
+	}
+	return ""
+}
+
+// Files of the last time, with what s&box made of them.
+@(private = "file")
+gibs_remove :: proc(s: Services, paths: []string) {
+	for path in paths {
+		for suffix in ([3]string{"", "_c", ".meta"}) {
+			file := strings.concatenate({path, suffix}, context.temp_allocator)
+			if s.files.kind(file) == .File {
+				_ = s.files.remove_all(file)
+			}
+		}
+	}
+}
+
+// The files an earlier --pieces-only left beside a model: the pieces that carry
+// its note, their meshes and their insides.
+@(private = "file")
+gibs_loose_files :: proc(s: Services, folder, note: string) -> []string {
+	out := make([dynamic]string)
+	prefixes := make([dynamic]string, context.temp_allocator)
+	entries, _ := s.files.list_directory(join({folder, "gibs"}, context.temp_allocator), context.temp_allocator)
+	for e in entries {
+		if e.kind != .File || !strings.has_suffix(e.name, ".vmdl") {
+			continue
+		}
+		text, ok := s.files.read_file(join({folder, "gibs", e.name}, context.temp_allocator), context.temp_allocator)
+		if !ok || !strings.contains(string(text), note) {
+			continue
+		}
+		name := strings.trim_suffix(e.name, ".vmdl")
+		append(&out, strings.concatenate({"gibs/", name, ".vmdl"}), strings.concatenate({"gibs/", name, ".dmx"}))
+		if at := strings.last_index(name, "_gib_"); at >= 0 {
+			prefix := strings.concatenate({name[:at], "_gib_inside_"}, context.temp_allocator)
+			if !slice.contains(prefixes[:], prefix) {
+				append(&prefixes, prefix)
+			}
+		}
+	}
+	insides, _ := s.files.list_directory(join({folder, "gibs", "materials"}, context.temp_allocator), context.temp_allocator)
+	for e in insides {
+		for prefix in prefixes {
+			if e.kind == .File && strings.has_prefix(e.name, prefix) && (strings.has_suffix(e.name, ".vmat") || strings.has_suffix(e.name, ".png")) {
+				append(&out, strings.concatenate({"gibs/materials/", e.name}))
+			}
+		}
+	}
+	return out[:]
 }
 
 @(private = "file")

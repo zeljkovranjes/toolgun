@@ -12,7 +12,8 @@ import "../presenters"
 import "../usecases"
 
 // toolgun gibs MODEL [--to NEW.vmdl] [--preset NAME] [--SETTING VALUE ...]
-// [--reset] [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]: cuts
+// [--pieces-only [--keep-settings]] [--reset] [--no-backup] [--dry-run]
+// [--json] [--timing] [--engine DIR]: cuts
 // a model into pieces it breaks into in s&box, and writes them and its health
 // into its VMDL (backed up first) or a new one. The settings are those of
 // usecases.GIBS_KEYS.
@@ -21,7 +22,7 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 	append(&allowed, "to", "preset", "engine", "limbs")
 	keys := usecases.GIBS_KEYS
 	append(&allowed, ..keys[:])
-	parsed, error, ok := parse_arguments(args, allowed[:], 1, {"reset", "no-backup", "dry-run", "json", "timing"})
+	parsed, error, ok := parse_arguments(args, allowed[:], 1, {"reset", "no-backup", "dry-run", "json", "timing", "pieces-only", "keep-settings"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -32,6 +33,11 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 	request.to = parsed.flags["to"]
 	_, request.dry_run = parsed.flags["dry-run"]
 	_, request.no_backup = parsed.flags["no-backup"]
+	_, request.pieces_only = parsed.flags["pieces-only"]
+	_, request.keep_settings = parsed.flags["keep-settings"]
+	if request.keep_settings && !request.pieces_only {
+		return usage_error("--keep-settings goes with --pieces-only: without it the settings are always kept")
+	}
 	_, reset := parsed.flags["reset"]
 	_, as_json := parsed.flags["json"]
 	_, timing := parsed.flags["timing"]
@@ -118,7 +124,7 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 	total := time.duration_seconds(time.tick_since(start))
 
 	if as_json {
-		fmt.println(presenters.gibs_json(session, settings, result, written, total))
+		fmt.println(presenters.gibs_json(session, settings, result, written, total, request.pieces_only))
 	} else {
 		fmt.printfln("model      %s", session.source.path)
 		fmt.printfln("mesh       %d triangles in %s, %s across", session.triangles, presenters.plural(result.cut.parts, "part", "parts"), presenters.gibs_inches(result.cut.diagonal))

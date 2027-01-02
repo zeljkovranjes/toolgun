@@ -245,6 +245,8 @@ Piece_Model :: struct {
 	mass:      f32,
 	data:      Maybe(Prop_Data),
 	pieces:    []Break_Piece,
+	// Said on its mesh, as ModelDoc shows a node's note; "" for none.
+	note:      string,
 }
 
 write_piece_model :: proc(m: Piece_Model, allocator := context.allocator) -> string {
@@ -261,7 +263,7 @@ write_piece_model :: proc(m: Piece_Model, allocator := context.allocator) -> str
 	open_object(&w, "")
 	str_member(&w, "_class", "RenderMeshList")
 	open_array(&w, "children")
-	model_mesh(&w, m.mesh_file, m.name, false)
+	model_mesh(&w, m.mesh_file, m.name, false, m.note)
 	close_array(&w)
 	close_object(&w, true)
 	material_groups(&w, m.materials, m.remaps)
