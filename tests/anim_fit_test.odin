@@ -320,7 +320,7 @@ fit_reads_contacts :: proc(t: ^testing.T) {
 	testing.expect(t, error == "" && c.kind == .Rung && abs(c.height - .3) < 1e-6 && abs(c.first - .15) < 1e-6)
 	c, error = domain.fit_contact_from("hand-left=ledge@1:40in")
 	testing.expect(t, error == "" && c.from == 1 && abs(c.height - 1.016) < 1e-5)
-	for bad in ([?]string{"hands", "hands=rail", "hands=wall@1", "hands=rail@high", "feet=rung@0", "=rail@1"}) {
+	for bad in ([?]string{"hands", "hands=rail", "hands=wall@1", "hands=rail@high", "feet=rung@0", "=rail@1", "feet=floor@nan", "hands=rail@inf", "hands=rail@1:-infcm", "feet=rung@.3+nan", "hands=rail@1e39"}) {
 		_, error = domain.fit_contact_from(bad)
 		testing.expectf(t, error != "", "%s is no contact", bad)
 	}
