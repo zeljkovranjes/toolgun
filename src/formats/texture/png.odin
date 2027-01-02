@@ -1,6 +1,7 @@
 package texture
 
 import "core:hash"
+import "core:strings"
 
 import "../model"
 
@@ -297,4 +298,32 @@ deflate_into :: proc(out: ^[dynamic]byte, data: []byte, chain: int) {
 	if b.count > 0 {
 		put_bits(&b, 0, 8 - b.count)
 	}
+}
+
+// A PNG with only the chunks its pixels need; nil for what is no whole PNG.
+@(private)
+png_pixels_only :: proc(data: []byte) -> []byte {
+	SIGNATURE :: "\x89PNG\r\n\x1a\n"
+	if !strings.has_prefix(string(data), SIGNATURE) {
+		return nil
+	}
+	out := make([dynamic]byte, 0, len(data), context.temp_allocator)
+	append(&out, SIGNATURE)
+	for at := len(SIGNATURE); at + 12 <= len(data); {
+		size := int(data[at]) << 24 | int(data[at + 1]) << 16 | int(data[at + 2]) << 8 | int(data[at + 3])
+		end := at + 12 + size
+		if end > len(data) {
+			return nil
+		}
+		kind := string(data[at + 4:at + 8])
+		switch kind {
+		case "IHDR", "PLTE", "tRNS", "IDAT", "IEND":
+			append(&out, ..data[at:end])
+		}
+		if kind == "IEND" {
+			return out[:]
+		}
+		at = end
+	}
+	return nil
 }

@@ -21,6 +21,13 @@ decode :: proc(data: []byte, name: string, limit := PREVIEW_SIZE, allocator := c
 		channels, depth = 4, 8
 	} else {
 		img, err := image.load_from_bytes(data, {.alpha_add_if_missing}, context.temp_allocator)
+		if err != nil {
+			// The reader refuses a picture for a remark in the wrong place:
+			// Blender puts one behind the pixels.
+			if bare := png_pixels_only(data); bare != nil {
+				img, err = image.load_from_bytes(bare, {.alpha_add_if_missing}, context.temp_allocator)
+			}
+		}
 		if err != nil || img == nil || img.width <= 0 || img.height <= 0 {
 			return {}, false
 		}
