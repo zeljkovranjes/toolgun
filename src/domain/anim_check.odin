@@ -532,7 +532,7 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 	}
 }
 
-@(private = "file")
+@(private)
 anim_part_name :: proc(body: Anim_Body, part: int) -> string {
 	if part == 0 {
 		return "trunk"

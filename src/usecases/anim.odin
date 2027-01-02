@@ -18,6 +18,8 @@ Anim_Session :: struct {
 	ragdoll:  domain.Ragdoll,
 	mapping:  domain.Bone_Mapping,
 	body:     domain.Anim_Body,
+	// How many of source's clips, its last, came from other files.
+	added:    int,
 	// Where the contract is, or would be; found says it is there.
 	contract: string,
 	found:    bool,
@@ -47,11 +49,13 @@ anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path
 	// The skeleton's unit as the ragdoll took it: a VMDL's and a DMX's do not
 	// say.
 	session.source.skeleton.unit_meters = opened.unit_meters
+	own := len(session.source.clips)
 	for file in clip_files {
 		if clip_error := anim_add_clips(s, &session.source, file, &notes); clip_error != "" {
 			return {}, clip_error
 		}
 	}
+	session.added = len(session.source.clips) - own
 	session.contract = contract_path
 	if session.contract == "" {
 		session.contract = fmt.aprintf("%s/%s%s", filepath.dir(path), filepath.stem(path), ANIM_CONTRACT_EXTENSION)

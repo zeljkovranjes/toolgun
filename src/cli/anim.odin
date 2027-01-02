@@ -11,11 +11,13 @@ import "../usecases"
 
 anim_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
-		return usage_error("anim needs a command: check")
+		return usage_error("anim needs a command: check or duo")
 	}
 	switch args[0] {
 	case "check":
 		return anim_check_command(s, args[1:])
+	case "duo":
+		return anim_duo_command(s, args[1:])
 	}
 	return usage_error(fmt.tprintf("unknown anim command '%s'", args[0]))
 }
