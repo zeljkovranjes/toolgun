@@ -50,24 +50,24 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 	a := anim_arguments(s, parsed)
 	session, open_error := usecases.anim_open(s, a.files[0], a.files[1:], parsed.flags["contract"], a.engine)
 	if open_error != "" {
-		return failure(open_error)
+		return could_not_run(open_error)
 	}
 	loads := make([dynamic]domain.Anim_Load)
 	for text in parsed.repeated["load"] {
 		load, load_error := usecases.anim_load(session, text)
 		if load_error != "" {
-			return failure(load_error)
+			return could_not_run(load_error)
 		}
 		append(&loads, load)
 	}
 	reader: usecases.Anim_Reader
 	if problem := anim_read_start(s, &reader, session, a, fix ? usecases.ANIM_BALANCED : ""); problem != "" {
-		return failure(problem)
+		return could_not_run(problem)
 	}
 	defer usecases.anim_reader_end(&reader)
 	body := session.body
 	if has_picture && !s.files.make_directory(picture) {
-		return failure(fmt.tprintf("cannot make the folder %s", picture))
+		return could_not_run(fmt.tprintf("cannot make the folder %s", picture))
 	}
 
 	kept := context.allocator
@@ -98,7 +98,7 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 				name = fmt.aprintf("%s_2.png", strings.trim_suffix(name, ".png"), allocator = kept)
 			}
 			if !s.files.write_file(name, texture.encode_png(image, rgb = true)) {
-				return failure(fmt.tprintf("cannot write %s", name))
+				return could_not_run(fmt.tprintf("cannot write %s", name))
 			}
 			append(&pictures, name)
 		}
@@ -174,7 +174,7 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 		write_error: string
 		written, said, write_error = usecases.anim_write_clips(s, session, made[:], to, usecases.ANIM_BALANCED, overwrite, a.engine)
 		if write_error != "" {
-			return failure(write_error)
+			return could_not_run(write_error)
 		}
 	}
 	// Out of balance is a warning at most.

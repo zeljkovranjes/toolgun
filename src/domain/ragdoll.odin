@@ -1446,7 +1446,6 @@ shape_holds :: proc(b: Ragdoll_Body, p: [3]f32, height: f32) -> bool {
 	return false
 }
 
-@(private)
 ragdoll_segment_distance :: proc(p, a, b: [3]f32) -> f32 {
 	ab := b - a
 	l2 := linalg.dot(ab, ab)

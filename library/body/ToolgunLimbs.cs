@@ -61,7 +61,14 @@ public static class ToolgunLimbs
 	{
 		var path = model?.ResourcePath;
 		if ( string.IsNullOrEmpty( path ) || !path.EndsWith( ".vmdl", StringComparison.OrdinalIgnoreCase ) ) return new();
-		var list = FileSystem.Mounted.ReadJsonOrDefault<Listed>( path[..^5] + ".limbs.json", null );
+		// The list's name is in lower case whatever the model's is; its folder may not be.
+		var file = path[..^5].ToLowerInvariant() + ".limbs.json";
+		if ( !FileSystem.Mounted.FileExists( file ) )
+		{
+			var name = path.Replace( '\\', '/' ).LastIndexOf( '/' ) + 1;
+			file = path[..name] + file[name..];
+		}
+		var list = FileSystem.Mounted.ReadJsonOrDefault<Listed>( file, null );
 		return list is { Version: Version } ? list.Limbs : new();
 	}
 

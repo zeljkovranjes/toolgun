@@ -361,6 +361,42 @@ reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
 	if warning == "" {
 		return
 	}
+	rig_import_warn(character, warning)
+}
+
+// A unit the file does not state is one the body's size allows, as it is for
+// whatever else opens the file (body_unit). A note says what it was taken for.
+rig_settle_unit :: proc(character: ^Rig_Character, file: string) {
+	was := character.source_unit_cm / 100
+	if character.source_unit_stated || was <= 0 {
+		return
+	}
+	extent := rig_character_maximum(character) - rig_character_minimum(character)
+	size := max(extent.x, extent.y, extent.z) / character.source_unit_cm
+	unit := body_unit({unit_meters = was}, size)
+	if unit == was {
+		return
+	}
+	factor := unit / was
+	for &b in character.existing_bones {
+		b.position *= factor
+	}
+	for m in character.meshes {
+		for &p in m.vertices {
+			p *= factor
+		}
+		for morph in m.morphs {
+			for &d in morph.deltas {
+				d *= factor
+			}
+		}
+	}
+	character.source_unit_cm *= factor
+	rig_import_warn(character, unit_note(file, size, was, unit))
+}
+
+@(private = "file")
+rig_import_warn :: proc(character: ^Rig_Character, warning: string) {
 	warnings := make([]string, len(character.import_warnings) + 1)
 	copy(warnings, character.import_warnings)
 	warnings[len(warnings) - 1] = warning
@@ -590,10 +626,7 @@ center_distant_character :: proc(character: ^Rig_Character) {
 		center = torso
 	}
 	center_character(character, center)
-	warnings := make([]string, len(character.import_warnings) + 1)
-	copy(warnings, character.import_warnings)
-	warnings[len(warnings) - 1] = "The character stood far from the origin and was moved over it."
-	character.import_warnings = warnings
+	rig_import_warn(character, "The character stood far from the origin and was moved over it.")
 }
 
 // How far (in heights) a character may stand from the origin before it is

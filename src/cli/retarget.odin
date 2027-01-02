@@ -408,7 +408,7 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 // the --patch-* numbers.
 retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	own, reach := take_reach_flags(args)
-	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "penetration", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"})
+	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "penetration", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"}, others = reach_flags())
 	if !ok {
 		return usage_error(error)
 	}

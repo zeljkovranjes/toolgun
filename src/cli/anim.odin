@@ -24,7 +24,7 @@ anim_command :: proc(s: usecases.Services, args: []string) -> int {
 	case "weight":
 		return anim_weight_command(s, args[1:])
 	}
-	return usage_error(fmt.tprintf("unknown anim command '%s'", args[0]))
+	return unknown_command(args[0])
 }
 
 // toolgun anim check MODEL [CLIPS...] [--clips A,B] [--contract FILE]
@@ -49,11 +49,11 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	a := anim_arguments(s, parsed)
 	session, open_error := usecases.anim_open(s, a.files[0], a.files[1:], parsed.flags["contract"], a.engine, new_contract = save)
 	if open_error != "" {
-		return failure(open_error)
+		return could_not_run(open_error)
 	}
 	reader: usecases.Anim_Reader
 	if problem := anim_read_start(s, &reader, session, a); problem != "" {
-		return failure(problem)
+		return could_not_run(problem)
 	}
 	defer usecases.anim_reader_end(&reader)
 	checked, proofs := usecases.anim_check_clips(&reader, prove)
@@ -62,7 +62,7 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	if save {
 		if save_error := usecases.anim_contract_save(s, session, checked, a.engine); save_error != "" {
-			return failure(save_error)
+			return could_not_run(save_error)
 		}
 	}
 	faults, warnings, blind := 0, 0, 0
@@ -192,7 +192,7 @@ anim_none_read :: proc(a: Anim_Arguments, session: usecases.Anim_Session, reader
 			fmt.eprintfln("note: %s", n)
 		}
 	}
-	return failure(fmt.tprintf("%s has no clips to %s%s", filepath.base(len(a.files) == 2 ? a.files[1] : a.files[0]), what, len(reader.unread) > 0 ? " that can be read" : ""))
+	return could_not_run(fmt.tprintf("%s has no clips to %s%s", filepath.base(len(a.files) == 2 ? a.files[1] : a.files[0]), what, len(reader.unread) > 0 ? " that can be read" : ""))
 }
 
 // The exit code of a command that has said what it found: a clip that was asked
@@ -205,7 +205,7 @@ anim_read_all :: proc(a: Anim_Arguments, session: usecases.Anim_Session, reader:
 	for index, i in reader.unread {
 		names[i] = session.source.clips[index].name
 	}
-	return failure(fmt.tprintf("%s could not be read", strings.join(names, ", ", context.temp_allocator)))
+	return could_not_run(fmt.tprintf("%s could not be read", strings.join(names, ", ", context.temp_allocator)))
 }
 
 anim_notes_json :: proc(lists: [3][]string) -> jsondoc.Array {

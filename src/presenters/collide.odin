@@ -39,6 +39,24 @@ collide_fit_text :: proc(session: usecases.Lod_Session, result: usecases.Lod_Res
 	return strings.to_string(b)
 }
 
+// That a model's collision is within the limit as it is, and was left alone.
+collide_fits_text :: proc(session: usecases.Lod_Session, now: domain.Collision_Measures, allocator := context.temp_allocator) -> string {
+	unit := f64(session.unit_meters)
+	return fmt.aprintf("%s follows the mesh already: %s, %s (%s allowed). Nothing was written; --force makes new hulls all the same.", filepath.base(session.source.path), plural(len(session.collision.shapes), "shape", "shapes"), collide_measure_text(now.before, now.within, unit), cm_text(now.within, unit), allocator = allocator)
+}
+
+collide_fits_json :: proc(session: usecases.Lod_Session, now: domain.Collision_Measures, allocator := context.temp_allocator) -> string {
+	context.allocator = allocator
+	cm := f64(session.unit_meters) * 100
+	o := make(jsondoc.Object)
+	jsondoc.set(&o, "model", session.source.path)
+	jsondoc.set(&o, "written", false)
+	jsondoc.set(&o, "unchanged", true)
+	jsondoc.set(&o, "within_cm", jsondoc.Number(fmt.tprintf("%.6g", now.within * cm)))
+	jsondoc.set(&o, "before", collide_measure_json(now.before, now.within, cm))
+	return jsondoc.to_string(o, allocator)
+}
+
 // Model, shapes, how far off, the limit and the worst place, in the order the
 // check gives them. Paths are shown from root.
 collide_rows :: proc(report: usecases.Collide_Report, root: string, allocator := context.temp_allocator) -> [][]string {

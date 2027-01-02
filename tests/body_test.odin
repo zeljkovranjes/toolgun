@@ -196,6 +196,64 @@ body_limbs_have_plain_names :: proc(t: ^testing.T) {
 	}
 }
 
+// A chest that lacks a leg is the body's still: the neck goes on from it, and
+// the other legs are what they were.
+@(test)
+body_goes_on_past_a_missing_leg :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for pairs in 2 ..= 4 {
+		for row in 0 ..< pairs {
+			for side in ([2]f32{1, -1}) {
+				bones := make([dynamic]domain.Bone)
+				places := make([dynamic][3]f32)
+				bone :: proc(bones: ^[dynamic]domain.Bone, places: ^[dynamic][3]f32, name: string, parent: int, at: [3]f32) -> int {
+					append(bones, domain.Bone{name = strings.clone(name), parent = parent, rest = {parent >= 0 ? at - places[parent] : at, 1, {1, 1, 1}}})
+					append(places, at)
+					return len(bones) - 1
+				}
+				// Rows of legs from the back to the front, a trunk bone over each.
+				over := make([]int, pairs)
+				at := -1
+				for &b, i in over {
+					at = bone(&bones, &places, i == 0 ? "hips" : i == pairs - 1 ? "chest" : fmt.tprintf("spine_%d", i), at, {f32(i) * 12, 0, 20})
+					b = at
+				}
+				neck := bone(&bones, &places, "neck", at, places[at] + {6, 0, 4})
+				bone(&bones, &places, "head", neck, places[neck] + {4, 0, 3})
+				for b, i in over {
+					for s in ([2]f32{1, -1}) {
+						if i == row && s == side {
+							continue
+						}
+						tag := s > 0 ? "L" : "R"
+						hip := places[b] + {0, s * 4, -2}
+						thigh := bone(&bones, &places, fmt.tprintf("thigh_%d_%s", i + 1, tag), b, hip)
+						shin := bone(&bones, &places, fmt.tprintf("shin_%d_%s", i + 1, tag), thigh, hip - {-1, 0, 8})
+						bone(&bones, &places, fmt.tprintf("foot_%d_%s", i + 1, tag), shin, hip - {0, 0, 16})
+					}
+				}
+				skeleton := domain.Skeleton{bones = bones[:], up_axis = .Z, unit_meters = domain.INCH_METERS}
+				limbs, error := creature_limbs(skeleton, {})
+				testing.expect_value(t, error, "")
+				heads, legs := 0, 0
+				for limb in limbs {
+					#partial switch limb.kind {
+					case .Head:
+						heads += 1
+						testing.expect_value(t, bones[limb.chain[0]].name, "head")
+					case .Leg:
+						legs += 1
+						testing.expectf(t, strings.has_prefix(bones[limb.chain[0]].name, "thigh"), "%d pairs, %d gone: %s begins at %s", pairs, row, limb.name, bones[limb.chain[0]].name)
+					case:
+						testing.expectf(t, false, "%d pairs, %d gone: %s is %v", pairs, row, limb.name, limb.kind)
+					}
+				}
+				testing.expectf(t, heads == 1 && legs == pairs * 2 - 1, "%d pairs, %d gone: %d heads, %d legs", pairs, row, heads, legs)
+			}
+		}
+	}
+}
+
 @(test)
 body_limbs_are_corrected_by_the_user :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
@@ -330,12 +388,90 @@ body_is_made_whole_and_again_the_same :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, strings.contains(read_text(join(root, "Code", "Toolgun", "ToolgunLimbs.cs")), "class ToolgunLimbs"))
 
+		// Every tool gives the model the same weight.
+		looked, look_error := usecases.anim_open(s, path, nil, "", "")
+		testing.expect_value(t, look_error, "")
+		testing.expectf(t, abs(looked.body.kilos - made.kilos) < .01 * made.kilos, "%d pairs: %v kg, and %v to the check", pairs, made.kilos, looked.body.kilos)
+
 		first := snapshot(root)
 		made, error = usecases.body_make(s, path, {sway = pairs == 2}, "")
 		testing.expect_value(t, error, "")
 		testing.expect(t, made.unchanged)
 		expect_same(t, first, snapshot(root), "a second run")
 	}
+}
+
+// What somebody changed in Gibs stays when the body is made again, a limb
+// without a cut gets one, and a limb called something else renames its own.
+@(test)
+body_keeps_the_cuts_somebody_drew :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	s := adapters.os_services()
+	root, path := creature_project(t, 2, tail = true)
+	defer os.remove_all(root)
+	_, error := usecases.body_make(s, path, {}, "")
+	testing.expect_value(t, error, "")
+	record := join(root, "Assets", "models", "thing.breakable.json")
+	session: usecases.Gibs_Session
+	session, error = usecases.gibs_open(s, path, "")
+	testing.expect_value(t, error, "")
+	cuts := make([dynamic]domain.Fracture_Slice)
+	moved: [3]f32
+	for cut in session.settings.cut.slices {
+		cut := cut
+		switch cut.name {
+		case "front-left leg":
+			cut.name = "own name"
+			cut.at.z -= 1
+			moved = cut.at
+		case "back-left leg":
+			// Drawn by hand, a cut names no bone.
+			cut.name, cut.bone = "by hand", ""
+		case "back-right leg":
+			continue
+		}
+		append(&cuts, cut)
+	}
+	was := usecases.gibs_get(session.settings, "slices")
+	session.settings.cut.slices = cuts[:]
+	text, _ := strings.replace_all(read_text(record), was, usecases.gibs_get(session.settings, "slices"))
+	put_file(t, record, text)
+	put_file(t, join(root, "Assets", "models", "thing.anim.json"), `{"limbs": {"rear_1": {"name": "whip"}}}`)
+
+	made: usecases.Body_Result
+	made, error = usecases.body_make(s, path, {}, "")
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, len(made.limbs), 6)
+	for limb in made.limbs {
+		want := limb.name
+		switch limb.name {
+		case "front-left leg":
+			want = "own name"
+		case "back-left leg":
+			want = "by hand"
+		case "tail":
+			want = "whip"
+		}
+		testing.expectf(t, limb.piece == want, "%s comes off as %q, not %q", limb.name, limb.piece, want)
+	}
+	kept := false
+	for f in made.files {
+		kept ||= f.kind == .Backup && read_text(f.path) == text
+	}
+	testing.expect(t, kept, "the cuts were not backed up")
+	session, error = usecases.gibs_open(s, path, "")
+	testing.expect_value(t, len(session.settings.cut.slices), 6)
+	for cut in session.settings.cut.slices {
+		if cut.name == "own name" {
+			testing.expect_value(t, cut.at, moved)
+		}
+	}
+	made, error = usecases.body_make(s, path, {}, "")
+	testing.expect_value(t, error, "")
+	testing.expect(t, made.unchanged, "a third run changed something")
 }
 
 @(test)

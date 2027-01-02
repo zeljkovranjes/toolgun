@@ -7,6 +7,7 @@ package usecases
 
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -86,23 +87,37 @@ BODY_CLIPS :: 24
 @(private = "file")
 BODY_POSES :: 24
 
-// The limbs of a model under the names it gives them, corrected by what the
-// user says beside it (NAME.anim.json).
-body_limbs_of :: proc(s: Services, source: Retarget_Source, mapping: domain.Bone_Mapping, allocator := context.allocator) -> (limbs: []domain.Named_Limb, error: string) {
+// What the user says of a model beside it (NAME.anim.json); nothing without one.
+@(private)
+body_said :: proc(s: Services, source: Retarget_Source, allocator := context.allocator) -> (contract: domain.Anim_Contract, error: string) {
 	path := anim_contract_path(source.path, context.temp_allocator)
-	contract: domain.Anim_Contract
 	if data, ok := s.files.read_file(path, context.temp_allocator); ok {
 		if contract, error = anim_contract_read(string(data), allocator); error != "" {
-			return nil, fmt.aprintf("%s: %s", filepath.base(path), error, allocator = allocator)
+			error = fmt.aprintf("%s: %s", filepath.base(path), error, allocator = allocator)
 		}
 	}
+	return
+}
+
+// The limbs of a model under the names it gives them, corrected by what the
+// user says.
+@(private)
+body_limbs_said :: proc(source: Retarget_Source, mapping: domain.Bone_Mapping, contract: domain.Anim_Contract, allocator := context.allocator) -> (limbs: []domain.Named_Limb, error: string) {
 	profile := retarget_profile(source, mapping, allocator)
 	domain.anim_limb_jobs(source.skeleton, &profile, contract)
 	limbs, error = domain.body_limbs(source.skeleton, source.meshes, profile, mapping, contract.limbs, allocator)
 	if error != "" {
-		return nil, fmt.aprintf("%s: %s", filepath.base(path), error, allocator = allocator)
+		return nil, fmt.aprintf("%s: %s", filepath.base(anim_contract_path(source.path, context.temp_allocator)), error, allocator = allocator)
 	}
 	return
+}
+
+body_limbs_of :: proc(s: Services, source: Retarget_Source, mapping: domain.Bone_Mapping, allocator := context.allocator) -> (limbs: []domain.Named_Limb, error: string) {
+	contract: domain.Anim_Contract
+	if contract, error = body_said(s, source, allocator); error != "" {
+		return
+	}
+	return body_limbs_said(source, mapping, contract, allocator)
 }
 
 body_make :: proc(services: Services, path: string, request: Body_Request, engine_path: string, allocator := context.allocator) -> (result: Body_Result, error: string) {
@@ -124,19 +139,19 @@ body_make :: proc(services: Services, path: string, request: Body_Request, engin
 		}
 	} else {
 		if into && !is_model {
-			return {}, fmt.aprintf("%s is no s&box model: name the .vmdl to make of it", filepath.base(from))
+			return {}, fmt.aprintf("%s is no s&box model: add --to NEW.vmdl for the model to make of it", filepath.base(from))
 		}
 		if at, error = body_target(s, from, into ? from : request.to, is_model, engine_path, &notes); error != "" {
 			return {}, error
 		}
 	}
 	result.model_file = at
-	result.limbs_file = strings.concatenate({at[:len(at) - len(filepath.ext(at))], LIMBS_FILE})
+	result.limbs_file = limbs_path(at)
 
 	if !request.limbs_only {
 		step := time.tick_now()
 		kept: vmdl.Sway
-		if kept, error = body_ragdoll(s, at, request, engine_path, &result, &notes); error != "" {
+		if kept, error = body_ragdoll(s, at, filepath.base(from), request, engine_path, &result, &notes); error != "" {
 			return {}, error
 		}
 		result.seconds[0] = time.duration_seconds(time.tick_since(step))
@@ -174,6 +189,9 @@ body_make :: proc(services: Services, path: string, request: Body_Request, engin
 		return {}, error
 	}
 	if !request.limbs_only {
+		if doubt := body_doubt(result); doubt != "" {
+			append(&notes, doubt)
+		}
 		for limb in result.limbs {
 			if len(limb.bodies) == 0 {
 				append(&notes, fmt.aprintf("%s has no body of its own: it moves with what it is on", limb.name))
@@ -190,10 +208,15 @@ body_make :: proc(services: Services, path: string, request: Body_Request, engin
 
 	written, removed := files_changed()
 	files := make([dynamic]Output_File)
-	backup := ""
-	if slice.contains(written, at) && services.files.kind(at) == .File && !request.no_backup {
-		backup = backup_path(services, at, backup_stamp())
-		append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(at)})
+	// The model, and the cuts somebody may have drawn in it.
+	backups := make([dynamic][2]string, context.temp_allocator)
+	stamp := backup_stamp()
+	for f in ([2]string{at, gibs_record_path(at)}) {
+		if slice.contains(written, f) && services.files.kind(f) == .File && !request.no_backup {
+			backup := backup_path(services, f, stamp)
+			append(&backups, [2]string{f, backup})
+			append(&files, Output_File{path = backup, kind = .Backup, note = filepath.base(f)})
+		}
 	}
 	for f in written {
 		kind := Output_File_Kind.Model
@@ -217,8 +240,10 @@ body_make :: proc(services: Services, path: string, request: Body_Request, engin
 	}
 	result.notes = kept_notes[:]
 	if !request.dry_run {
-		if backup != "" && !services.files.copy_file(at, backup) {
-			return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", at, backup)
+		for b in backups {
+			if !services.files.copy_file(b[0], b[1]) {
+				return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", b[0], b[1])
+			}
 		}
 		if problem := files_commit(); problem != "" {
 			return result, fmt.aprintf("cannot write %s; the model is unchanged", problem)
@@ -296,19 +321,80 @@ body_target :: proc(s: Services, from, to: string, is_model: bool, engine_path: 
 // without one.
 @(private = "file")
 body_made_of :: proc(s: Services, at: string) -> string {
-	list := strings.concatenate({at[:len(at) - len(filepath.ext(at))], LIMBS_FILE}, context.temp_allocator)
-	data, _ := s.files.read_file(list, context.temp_allocator)
-	value, _, _ := jsondoc.parse(string(data))
-	doc, _ := value.(jsondoc.Object)
-	made, _ := jsondoc.get(doc, "made_of")
+	made, _ := jsondoc.get(limbs_listed(s, at), "made_of")
 	return made.(string) or_else ""
+}
+
+// Where a model's limbs are listed: in lower case, as s&box asks for files.
+@(private = "file")
+limbs_path :: proc(at: string, allocator := context.allocator) -> string {
+	return join({filepath.dir(at), strings.concatenate({strings.to_lower(filepath.stem(at), context.temp_allocator), LIMBS_FILE}, context.temp_allocator)}, allocator)
+}
+
+// The list beside a model, empty without one.
+@(private = "file")
+limbs_listed :: proc(s: Services, at: string) -> jsondoc.Object {
+	data, _ := s.files.read_file(limbs_path(at, context.temp_allocator), context.temp_allocator)
+	value, _, _ := jsondoc.parse(string(data))
+	return value.(jsondoc.Object) or_else nil
+}
+
+// Whether the mesh moves with the bones: an unbound one hangs on a single bone,
+// or on none.
+@(private = "file")
+body_bound :: proc(source: Retarget_Source) -> bool {
+	if len(source.skeleton.bones) < 2 {
+		return true
+	}
+	first := -1
+	for m in source.meshes {
+		if len(m.joints) != len(m.positions) || len(m.weights) != len(m.positions) {
+			continue
+		}
+		for weights, v in m.weights {
+			for w, k in weights {
+				if w <= 0 {
+					continue
+				}
+				bone := int(m.joints[v][k])
+				if first >= 0 && bone != first {
+					return true
+				}
+				first = bone
+			}
+		}
+	}
+	return false
+}
+
+// What the limbs look like when the model lies on its side or its bones were
+// read wrong, "" when nothing does: most of the weight in one of them, or every
+// leg on one side.
+@(private = "file")
+body_doubt :: proc(result: Body_Result) -> string {
+	ASK :: "Does the model stand on its feet, as it was drawn? If it does, name its limbs in NAME.anim.json (toolgun body --help)"
+	legs, sides := 0, bit_set[domain.Side]{}
+	for limb in result.limbs {
+		leg := limb.role == domain.LIMB_KIND_NAMES[.Leg]
+		if (leg || limb.role == domain.LIMB_KIND_NAMES[.Arm]) && limb.kilos > .5 * result.kilos {
+			return fmt.aprintf("the %s has %.0f of %.0f kg: the body itself seems to be taken for a limb. %s", limb.name, limb.kilos, result.kilos, ASK)
+		}
+		if leg {
+			legs += 1
+			sides += {limb.side}
+		}
+	}
+	if legs > 1 && (sides == {.Left} || sides == {.Right}) {
+		return fmt.aprintf("all %d legs are on its %s side. %s", legs, sides == {.Left} ? "left" : "right", ASK)
+	}
+	return ""
 }
 
 // Writes the ragdoll. The sway the model had is taken out first when it is to
 // be made again, and handed back: its bones are then the ragdoll's until they
 // sway, as on a model that never did.
 @(private = "file")
-body_ragdoll :: proc(s: Services, at: string, request: Body_Request, engine_path: string, result: ^Body_Result, notes: ^[dynamic]string) -> (kept: vmdl.Sway, error: string) {
+body_ragdoll :: proc(s: Services, at, made_of: string, request: Body_Request, engine_path: string, result: ^Body_Result, notes: ^[dynamic]string) -> (kept: vmdl.Sway, error: string) {
 	if request.sway {
 		data, ok := s.files.read_file(at, context.temp_allocator)
 		if !ok {
@@ -328,6 +414,9 @@ body_ragdoll :: proc(s: Services, at: string, request: Body_Request, engine_path
 	session: Ragdoll_Session
 	if session, error = ragdoll_open(s, at, engine_path, request.reference); error != "" {
 		return
+	}
+	if !body_bound(session.source) {
+		return {}, fmt.aprintf("%s has %d bones but no skin: none of them moves the mesh. Bind it first: toolgun rig FILE --profile existing --to NEW.vmdl", made_of, len(session.source.skeleton.bones))
 	}
 	append(notes, ..session.notes)
 	options := request.ragdoll
@@ -381,7 +470,7 @@ body_gibs :: proc(s: Services, at, engine_path: string, result: ^Body_Result, no
 		return
 	}
 	append(notes, ..session.notes)
-	slices := session.limbs[0]
+	slices := session.saved && len(session.settings.cut.slices) > 0 ? body_cuts(s, session, at, notes) : session.limbs[0]
 	if len(slices) == 0 {
 		append(notes, strings.clone("it has no limb to cut off: no pieces were made"))
 		return
@@ -402,6 +491,62 @@ body_gibs :: proc(s: Services, at, engine_path: string, result: ^Body_Result, no
 	append(notes, ..written.notes)
 	result.pieces = len(built.bodies)
 	return
+}
+
+// The cuts kept beside the model, drawn or changed in Gibs as they may be, and
+// one for each limb that has none. A limb the user called something else since
+// then gives its cut the new name.
+@(private = "file")
+body_cuts :: proc(s: Services, session: Gibs_Session, at: string, notes: ^[dynamic]string) -> []domain.Fracture_Slice {
+	cuts := slice.clone_to_dynamic(session.settings.cut.slices)
+	own := len(cuts)
+	limbs := make([]int, own, context.temp_allocator)
+	for cut, i in cuts {
+		limbs[i] = gibs_limb_of_cut(session, cut)
+	}
+	renamed :: proc(listed: jsondoc.Object, bone, name: string) -> bool {
+		list, _ := jsondoc.get(listed, "limbs")
+		for v in list.(jsondoc.Array) or_else nil {
+			o, _ := v.(jsondoc.Object)
+			of, _ := jsondoc.get(o, "bone")
+			was, _ := jsondoc.get(o, "name")
+			if (of.(string) or_else "") == bone {
+				return (was.(string) or_else name) != name
+			}
+		}
+		return false
+	}
+	listed := limbs_listed(s, at)
+	added := make([dynamic]string, context.temp_allocator)
+	changed := own != len(session.limbs[0])
+	for fresh in session.limbs[0] {
+		limb := gibs_limb_of_cut(session, fresh)
+		has := false
+		for &cut, i in cuts[:own] {
+			if limbs[i] != limb || limb < 0 && cut.bone != fresh.bone {
+				continue
+			}
+			has = true
+			if limb >= 0 && cut.bone == fresh.bone {
+				named := session.named[limb]
+				if renamed(listed, vmdl.bone_name(session.source.skeleton.bones[named.chain[0]].name, context.temp_allocator), named.name) {
+					cut.name = fresh.name
+				}
+			}
+			changed ||= cut.name != fresh.name || linalg.length(cut.at - fresh.at) > .01
+		}
+		if !has {
+			append(&cuts, fresh)
+			append(&added, fresh.name)
+		}
+	}
+	switch {
+	case len(added) > 0:
+		append(notes, fmt.aprintf("the %d cuts kept from before stay, and new ones take off %s", own, strings.join(added[:], ", ", context.temp_allocator)))
+	case changed:
+		append(notes, fmt.aprintf("its cuts are the %d kept from Gibs: toolgun gibs MODEL --reset makes them anew", own))
+	}
+	return cuts[:]
 }
 
 @(private = "file")

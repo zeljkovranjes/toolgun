@@ -84,8 +84,17 @@ anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path
 	if len(opened.source.meshes) == 0 {
 		append(&notes, strings.clone("no skin: only the bones are looked at"))
 	} else {
+		// The weight its own ragdoll has, else what toolgun body would give it.
+		options := domain.Ragdoll_Options {
+			no_hitboxes = true,
+		}
+		for m in opened.source.physics.markups {
+			options.total_mass += m.mass
+		}
 		fit_error: string
-		session.ragdoll, _, fit_error = ragdoll_fit(opened, {no_hitboxes = true})
+		if options.limbs, fit_error = body_limbs_said(opened.source, opened.mapping, contract); fit_error == "" {
+			session.ragdoll, _, fit_error = ragdoll_fit(opened, options)
+		}
 		if fit_error != "" {
 			append(&notes, fmt.aprintf("no weights: %s", fit_error))
 		}
