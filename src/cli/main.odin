@@ -460,7 +460,7 @@ the edge as it did. A climb that loops goes faster or slower, to end on a rung. 
 limb that cannot reach is named with how much it is short, and that clip, or one with
 a new fault, is not made without --force. New clips are NAME_fitted, in a new file
 beside the model (--to: .dmx, .fbx, .glb, .gltf, .bvh), or in the model itself with
---to MODEL.vmdl, backed up first.
+--to MODEL.vmdl, backed up first, in place of those it made there before.
 
 arm retargets first-person hand and arm animation (the Arm Retargeter, a port of
 sbox-humanoid-hand-retargeter) from an FBX's takes or a weapon model's sequences onto
@@ -501,16 +501,19 @@ anim check looks through a model's clips for what an eye would stop at: bones th
 tremble or jolt, feet that slide, float or twist while they stand, skin under the
 floor, limbs in each other or in the body (between frames too), loops that do not
 meet, and clips that begin or end in no other clip's pose. CLIPS are files or
-folders with more clips for the same skeleton. Limits follow the model's own size.
+folders with more clips for the same skeleton: then those are checked and not the
+model's own. Limits follow the model's own size.
 A small fault is a warning, a clear one fails: exit 1 (--fail-on warning: both,
 never: neither).
---save-contract writes NAME.anim.json beside the model with the feet, hands and
-clips as found. Correct it there: "feet" and "hands" (bones), "weight_kg",
+--save-contract writes NAME.anim.json beside the model (or the --contract file) with
+the feet, hands and clips as found; what the file says already stays as it is, and only
+what it lacks is added. Correct it there: "feet" and "hands" (bones), "weight_kg",
 "inside" (pairs of parts that may touch), "limits" (shake_mm, jolt_mm, slide_mm,
 float_mm, twist_deg, floor_mm, through_mm, seam_mm, join_mm: a limit you set is
 exact) and per clip "loops", "starts" and "ends" (the clip it joins, or free),
 "uneven" (it stands on stairs or a ledge) and "ignore". "limbs" has each limb by its
-first bone, with the "name" and "role" that body and gibs go by. It is read on every check.
+first bone, with the "name" and "role" that body and gibs go by. It is read on every check,
+and what it names that the model does not have is noted.
 --prove spoils the clips in memory, one fault at a time, and fails when one is not
 found.
 
@@ -524,8 +527,10 @@ found where they are near it and go along with it; --contact hand-right=hand-lef
 says so for the whole clip (b:hand-left=trunk for B's hand on A), which two bodies of
 different sizes need. --fix brings hands back onto the other's surface and parts the
 bodies, smoothly, with the feet where they stand, into NAME_mended files beside the
-models (--to-a, --to-b; a model's own .vmdl adds the clip there, backed up first).
-What cannot be mended is named and left, and the exit is 1.
+models (--to-a, --to-b; a model's own .vmdl adds the clip there, backed up first, or
+puts it in place of the one it made there before). Of two clips of different lengths the
+longer keeps its end as drawn. What cannot be mended is named and left, and the exit is
+1, as it is when a mended body has a fault of its own it had not.
 
 ragdoll fits physics bodies, joints and hitboxes to a rigged model (a VMDL, FBX,
 glTF/GLB or DMX) so it can ragdoll and take damage. Each body is a capsule (a box
@@ -578,7 +583,8 @@ Each foot stays where it is put until it lifts, and the body goes over the feet 
 stand. --gait auto takes the gait for the speed; too fast for the legs, it says how fast
 they go. --step-height, --stride, --bob and --lean are times what it does by itself
 (1), --turn walks a curve to the left (or right, below 0). --as clip (the default) adds
-a looping animation with footsteps to a .vmdl, which is backed up first, or writes --to
+a looping animation with footsteps to a .vmdl, which is backed up first (again, it takes
+the place of the one made before, never of a clip of yours), or writes --to
 a new .vmdl, or a clip alone as .fbx, .glb, .gltf, .bvh or .dmx. It walks in place;
 --root-motion extract moves it and has ModelDoc take the motion out, as a curve always
 does, and keep leaves it in. --as live writes NAME.walk beside the .vmdl and adds the
@@ -847,14 +853,15 @@ High. --materials points the project's .vmat files at the tiered shader.
 
 anim film makes pictures of a model's clips (all, or those --clips names) without
 an editor, a window or a graphics card: CLIPS are files or folders with more of
-them. Each clip gets an mp4 (from the front and the side at real time, a loop three
+them, which are filmed then and not the model's own. Each clip gets an mp4 (from the front and the side at real time, a loop three
 times, then --slow times slower), a sheet of stills with the time on each, and a GIF.
 Neither mp4 nor GIF is over --max-mb megabytes: to be that small an mp4 gives up
 quality, then size, a GIF colours, then frames, then size, and it says so. When
 nothing fits it says that and exits 1. The planks lie still, so a foot that slides is seen to. The
 camera goes along with a clip that travels and shows how far it went. --marks draws
 what anim check finds: a ring at the bone and the finding, while it lasts. The mp4
-needs ffmpeg: toolgun mocap ffmpeg brings it, or put your own on the PATH.
+needs ffmpeg: toolgun mocap ffmpeg brings it, or put your own on the PATH. When a
+film that --only names is not made the exit is 1.
 
 anim events finds when a clip is heard: steps (a foot comes down), land (the body
 comes down after nothing touched) and hit (a part that moves fast is stopped: a
@@ -885,9 +892,12 @@ in NAME.anim.json) or a fall is more than 3 m/s2 off (fall_mps2). A clip that ne
 the ground is left out, and so is one whose ignore has both balance and fall. All it finds
 are warnings: it exits 1 for them only with --fail-on warning. --fix moves the trunk as little
 as it can until the weight is carried, over the whole clip at once: feet and hands on the
-ground stay, and a loop stays one. It writes new clips and changes none: to
+ground stay, a loop stays one, and where clips join each other their poses stay. A clip
+with nothing wrong is left alone. One that would get a fault anim check did not find in it
+is mended less, or left as it is with the fault named. It writes new clips and changes none: to
 NAME_balanced beside the model, or --to a new .fbx, .glb, .gltf, .bvh or .dmx (one for each
-clip). --to the .vmdl weighed adds them to it as CLIP_balanced, after a backup. A pose that
+clip). --to the .vmdl weighed adds them to it as CLIP_balanced, after a backup, in place of
+those it made before. A pose that
 nothing near it could hold is left and named. --strength takes part of the change, --load
 adds a weight in the right hand or on a BONE, and --picture draws the path of the weight,
 what stands and what is lacking, a PNG for each clip.

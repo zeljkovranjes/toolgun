@@ -37,74 +37,68 @@ retarget_fit_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, dry_run := parsed.flags["dry-run"]
 	_, force := parsed.flags["force"]
 	_, overwrite := parsed.flags["overwrite"]
-	_, as_json := parsed.flags["json"]
-	files := make([]string, len(parsed.positional))
-	for p, i in parsed.positional {
-		files[i] = strings.clone(p)
-	}
-	// What the flags hold is in the temporary allocator, emptied between clips.
-	to := strings.clone(parsed.flags["to"])
-	engine := strings.clone(engine_for(s, parsed))
-	session, open_error := usecases.anim_open(s, files[0], files[1:], strings.clone(parsed.flags["contract"]), engine)
+	to := parsed.flags["to"]
+	a := anim_arguments(s, parsed)
+	session, open_error := usecases.anim_open(s, a.files[0], a.files[1:], parsed.flags["contract"], a.engine)
 	if open_error != "" {
 		return failure(open_error)
 	}
-	only: []string
-	if names, has := parsed.flags["clips"]; has {
-		only = strings.split(strings.clone(names), ",")
-	} else if clips := session.source.clips; session.added > 0 {
-		// The clips of the files named are meant, not the model's own.
-		only = make([]string, session.added)
-		for clip, i in clips[len(clips) - session.added:] {
-			only[i] = clip.name
+	reader: usecases.Anim_Reader
+	if problem := anim_read_start(s, &reader, session, a, FITTED); problem != "" {
+		return failure(problem)
+	}
+	defer usecases.anim_reader_end(&reader)
+	// A height is meant for some clips of a model and not for all.
+	if len(a.only) == 0 && !session.more && len(reader.clips) > 1 {
+		names := make([]string, len(reader.clips), context.temp_allocator)
+		for index, i in reader.clips {
+			names[i] = session.source.clips[index].name
 		}
-	} else if len(clips) > 1 {
-		return failure(fmt.tprintf("%s has %d clips: say which to fit with --clips", filepath.base(files[0]), len(clips)))
-	}
-	takes, notes, take_error := usecases.anim_takes(s, session, only)
-	if take_error != "" {
-		return failure(take_error)
-	}
-	if len(takes) == 0 {
-		return failure(fmt.tprintf("%s has no clip to fit", filepath.base(files[0])))
+		return failure(fmt.tprintf("%s has %d clips: name those to fit with --clips A,B. It has %s", filepath.base(a.files[0]), len(names), strings.join(names, ", ", context.temp_allocator)))
 	}
 
-	list: jsondoc.Array
+	kept := context.allocator
+	list := make(jsondoc.Array)
 	lines := strings.builder_make()
 	made := make([dynamic]domain.Clip)
-	bad := 0
-	for take in takes {
+	bad, count := 0, 0
+	for take, index in usecases.anim_next(&reader) {
+		context.allocator, context.temp_allocator = reader.room, reader.room
+		count += 1
 		result := domain.anim_fit(session.body, take, contacts[:])
 		good := domain.fit_good(result)
 		bad += int(!good)
 		if result.problem == "" && (good || force) {
-			append(&made, result.clip)
+			append(&made, domain.clone_clip(result.clip, kept))
 		}
-		if as_json {
-			append(&list, presenters.anim_fit_json(result, take.clip.name, take.clip.fps))
+		if a.json {
+			about := presenters.anim_fit_json(result, take.clip.name, take.clip.fps)
+			if file := usecases.anim_clip_file(session, index); file != "" {
+				jsondoc.set(&about, "file", file)
+			}
+			append(&list, jsondoc.clone(about, kept))
 		} else {
 			fmt.sbprintfln(&lines, "%s %s (%.2f s%s)%s", good ? "ok  " : "FAIL", take.clip.name, f32(take.clip.frames - 1) / take.clip.fps, take.loops ? ", loops" : "", good || result.problem != "" ? "" : force ? ": made all the same" : ": not made")
 			fmt.sbprint(&lines, presenters.anim_fit_text(result, take.clip.fps, context.temp_allocator))
 		}
-		// The JSON's numbers live there until it is printed.
-		if !as_json {
-			free_all(context.temp_allocator)
-		}
+	}
+	if count == 0 {
+		return anim_none_read(a, session, reader, "fit")
 	}
 
 	written, said: []string
 	if !dry_run && len(made) > 0 {
 		if to == "" {
-			to = usecases.anim_made_path(files[0], FITTED)
+			to = usecases.anim_made_path(a.files[0], FITTED)
 		}
 		write_error: string
-		written, said, write_error = usecases.anim_write_clips(s, session, made[:], to, FITTED, overwrite, engine)
+		written, said, write_error = usecases.anim_write_clips(s, session, made[:], to, FITTED, overwrite, a.engine)
 		if write_error != "" {
 			return failure(write_error)
 		}
 	}
 	code := bad > 0 && !force ? EXIT_FAILURE : EXIT_OK
-	if as_json {
+	if a.json {
 		strings_of :: proc(list: []string) -> (out: jsondoc.Array) {
 			for text in list {
 				append(&out, text)
@@ -112,22 +106,18 @@ retarget_fit_command :: proc(s: usecases.Services, args: []string) -> int {
 			return
 		}
 		doc: jsondoc.Object
-		jsondoc.set(&doc, "model", files[0])
+		jsondoc.set(&doc, "model", a.files[0])
 		jsondoc.set(&doc, "clips", list)
 		jsondoc.set(&doc, "files", strings_of(written))
-		jsondoc.set(&doc, "notes", strings_of(said))
+		jsondoc.set(&doc, "notes", anim_notes_json({session.notes, reader.notes[:], said}))
 		fmt.println(jsondoc.to_string(doc))
-		return code
+		return anim_read_all(a, session, reader, code)
 	}
 	fmt.print(strings.to_string(lines))
-	for n in ([3][]string{session.notes, notes, said}) {
-		for text in n {
-			fmt.printfln("note: %s", text)
-		}
-	}
+	anim_notes_print({session.notes, reader.notes[:], said})
 	for f in written {
 		fmt.printfln("wrote %s", f)
 	}
-	fmt.printfln("%d clips, %d fitted%s", len(takes), len(made), dry_run ? " (dry run: nothing written)" : "")
-	return code
+	fmt.printfln("%d clips, %d fitted%s", count, len(made), dry_run ? " (dry run: nothing written)" : "")
+	return anim_read_all(a, session, reader, code)
 }

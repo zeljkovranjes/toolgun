@@ -14,7 +14,7 @@ anim_load :: proc(session: Anim_Session, text: string, allocator := context.allo
 	kilos, _, name := strings.partition(text, "@")
 	ok: bool
 	load.kilos, ok = strconv.parse_f32(strings.trim_suffix(strings.trim_space(kilos), "kg"))
-	if !ok || load.kilos <= 0 {
+	if !ok || !(load.kilos > 0 && load.kilos <= 1e6) {
 		return {}, fmt.aprintf("--load is a weight in kilograms, as 5 or 5@hand_R, not %s", text)
 	}
 	load.bone = -1
@@ -34,7 +34,11 @@ anim_load :: proc(session: Anim_Session, text: string, allocator := context.allo
 			}
 		}
 		if load.bone < 0 {
-			return {}, fmt.aprintf("no bone named %s", name)
+			names := make([]string, len(body.skeleton.bones), context.temp_allocator)
+			for bone, i in body.skeleton.bones {
+				names[i] = bone.name
+			}
+			return {}, fmt.aprintf("no bone named %s: the model has %s", name, strings.join(names, ", ", context.temp_allocator))
 		}
 	}
 	load.at = domain.anim_palm(body, load.bone)

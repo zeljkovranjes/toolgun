@@ -57,6 +57,7 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 				value, ok = domain.length_from(part)
 			} else {
 				value, ok = strconv.parse_f32(strings.trim_space(part))
+				ok &&= value - value == 0
 			}
 			if !ok {
 				return usage_error(fmt.tprintf("--offset: %s is no number", part))
@@ -80,6 +81,17 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 	}
 	engine := engine_for(s, parsed)
+	goes: [domain.Duo_Side]string
+	for side in domain.Duo_Side {
+		if goes[side] = to[side]; goes[side] == "" {
+			// One model for both has two files.
+			goes[side] = usecases.anim_made_path(models[side], models[.A] == models[.B] ? fmt.tprintf("%s_%s", MENDED, side == .A ? "a" : "b") : MENDED)
+		}
+	}
+	// A model takes both clips; any other file holds one of them.
+	if s.files.absolute_path(goes[.A], context.temp_allocator) == s.files.absolute_path(goes[.B], context.temp_allocator) && !strings.equal_fold(filepath.ext(goes[.A]), ".vmdl") {
+		return usage_error("--to-a and --to-b are one file: each of the two needs its own")
+	}
 	session, open_error := usecases.anim_duo_open(s, models, clips, {.A = parsed.flags["contract-a"], .B = parsed.flags["contract-b"]}, offset, said[:], engine)
 	if open_error != "" {
 		return failure(open_error)
@@ -97,12 +109,7 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 			if !mended.changed {
 				break
 			}
-			path := to[side]
-			if path == "" {
-				// One model for both has two files.
-				path = usecases.anim_made_path(models[side], models[.A] == models[.B] ? fmt.tprintf("%s_%s", MENDED, side == .A ? "a" : "b") : MENDED)
-			}
-			files, said_there, write_error := usecases.anim_write_clips(s, session.sides[side], {mended.clips[side]}, path, MENDED, overwrite, engine)
+			files, said_there, write_error := usecases.anim_write_clips(s, session.sides[side], {mended.clips[side]}, goes[side], MENDED, overwrite, engine)
 			if write_error != "" {
 				return failure(write_error)
 			}
@@ -113,6 +120,13 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 		found = domain.pair_check(pair, {.A = pair.sides[.A].take.clip, .B = pair.sides[.B].take.clip})
 	}
 	code := len(found) > 0 ? EXIT_FAILURE : EXIT_OK
+	for list in mended.worse {
+		for f in list {
+			if f.severity == .Fault {
+				code = EXIT_FAILURE
+			}
+		}
+	}
 
 	if as_json {
 		strings_of :: proc(list: []string) -> (out: jsondoc.Array) {

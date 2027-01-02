@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
@@ -105,6 +106,10 @@ Clip_Source :: struct {
 	// The frames a second the model plays it at, over the file's own; 0 for
 	// those.
 	fps:       f32,
+	// What the model calls a file that is not there; "" for one that is.
+	missing:   string,
+	// ModelDoc's note on it, which says so when Toolgun made it.
+	note:      string,
 	// Below the roots the clip's own local translations, as ModelDoc compiles
 	// a model's AnimFiles, instead of moves from its file's rest.
 	absolute:  bool,
@@ -236,15 +241,117 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 	return source, ""
 }
 
+// Files that stay open while clips are read from them, so that one that holds
+// many is read and parsed once. clip_files_close ends it; it may not be copied
+// before that.
+Clip_Files :: struct {
+	open:  [CLIP_FILES_OPEN]Clip_File,
+	count: int,
+}
+
+@(private = "file")
+CLIP_FILES_OPEN :: 4
+
+// Beside the one being read, files stay open up to so many bytes: parsed they
+// take several times that.
+@(private = "file")
+CLIP_FILES_MOST :: 32 << 20
+
+@(private)
+Clip_File :: struct {
+	path:   string,
+	format: string,
+	data:   []byte,
+	// What it holds is in, all of it.
+	arena:  virtual.Arena,
+	// When it was wanted last.
+	used:   int,
+	fbx:    ^fbx.Takes,
+	gltf:   ^gltf.Takes,
+	dmx:    dmx.Takes,
+}
+
+clip_files_close :: proc(files: ^Clip_Files) {
+	for &file in files.open {
+		if file.path != "" {
+			virtual.arena_destroy(&file.arena)
+		}
+	}
+	files^ = {}
+}
+
+@(private = "file")
+clip_file_open :: proc(s: Services, files: ^Clip_Files, path: string) -> (file: ^Clip_File, error: string) {
+	files.count += 1
+	for &old in files.open {
+		if old.path == path {
+			old.used = files.count
+			return &old, ""
+		}
+	}
+	// The one that was wanted longest ago makes way, and all when they are large.
+	file = &files.open[0]
+	size := 0
+	for &old in files.open {
+		size += len(old.data)
+		if old.used < file.used {
+			file = &old
+		}
+	}
+	for &old in files.open {
+		if old.path != "" && (&old == file || size > CLIP_FILES_MOST) {
+			virtual.arena_destroy(&old.arena)
+			old = {}
+		}
+	}
+	outside := context.allocator
+	if virtual.arena_init_growing(&file.arena) != nil {
+		return nil, "out of memory"
+	}
+	opened := false
+	defer if !opened {
+		virtual.arena_destroy(&file.arena)
+		file^ = {}
+	}
+	context.allocator = virtual.arena_allocator(&file.arena)
+	context.temp_allocator = context.allocator
+	read: bool
+	if file.data, read = s.files.read_file(path, context.allocator); !read {
+		return nil, fmt.aprintf("cannot read %s", path, allocator = outside)
+	}
+	file.format = format_of(path, file.data)
+	switch file.format {
+	case ".fbx":
+		file.fbx, error = fbx.open_takes(file.data)
+	case ".glb", ".gltf", ".vrm":
+		folder := Folder_Loader{s, filepath.dir(path)}
+		file.gltf, error = gltf.open_takes(file.data, {load_relative, &folder})
+	case ".dmx":
+		file.dmx, error = dmx.open_takes(file.data)
+	}
+	if error != "" {
+		return nil, strings.clone(error, outside)
+	}
+	file.path, file.used, opened = strings.clone(path), files.count, true
+	return file, ""
+}
+
 // Decodes one clip of a source onto its skeleton: bones the clip does not move
 // hold their rest. own_rate keeps the frame rate a glTF animation's keys are at
-// in place of the one glTF clips are read with.
-retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, allocator := context.allocator, own_rate := false) -> (clip: domain.Clip, error: string) {
+// in place of the one glTF clips are read with. files is for several clips in a
+// row.
+retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, allocator := context.allocator, own_rate := false, files: ^Clip_Files = nil) -> (clip: domain.Clip, error: string) {
 	context.allocator = allocator
+	one: Clip_Files
+	defer clip_files_close(&one)
+	files := files == nil ? &one : files
 	if index < 0 || index >= len(source.clip_sources) {
 		return {}, "no such clip"
 	}
 	from := source.clip_sources[index]
+	if from.missing != "" {
+		return {}, fmt.aprintf("cannot find %s", from.missing)
+	}
 	if strings.equal_fold(filepath.ext(from.anim), ".anim_c") {
 		return ag2_retarget_clip(s, source, index, from.anim, allocator)
 	}
@@ -266,26 +373,25 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 		}
 		from.take, from.start, from.end = anim.take, anim.start, anim.end
 	}
-	file := from.file != "" ? from.file : source.path
-	data, ok := s.files.read_file(file, context.temp_allocator)
-	if !ok {
-		return {}, fmt.aprintf("cannot read %s", file)
+	path := from.file != "" ? from.file : source.path
+	file: ^Clip_File
+	if file, error = clip_file_open(s, files, path); error != "" {
+		return {}, error
 	}
+	data := file.data
 	own: model.Skeleton
-	switch format_of(file, data) {
+	switch file.format {
 	case ".fbx":
-		clip, own, error = fbx.read_clip(data, from.take)
+		clip, own, error = fbx.read_take(file.fbx, from.take)
 		if error == "" && own.up_axis != source.skeleton.up_axis {
-			axes, _ := fbx.read_axes(data)
-			turn_fbx_clip(&clip, &own, source.skeleton, axes)
+			turn_fbx_clip(&clip, &own, source.skeleton, file.fbx.axes)
 		}
 	case ".glb", ".gltf", ".vrm":
-		folder := Folder_Loader{s, filepath.dir(file)}
-		clip, own, error = gltf.read_clip(data, {load_relative, &folder}, from.take, own_rate = own_rate)
+		clip, own, error = gltf.read_take(file.gltf, from.take, own_rate = own_rate)
 	case ".bvh":
 		clip, own, error = bvh.read_clip(string(data))
 	case ".dmx":
-		clip, own, error = dmx.read_clip(data, from.take)
+		clip, own, error = dmx.read_take(file.dmx, from.take)
 		if error == "" {
 			match_dmx_bones(own, source.skeleton)
 			align_roots(&clip, own, source.skeleton, from.scale)
@@ -297,7 +403,7 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 	case ".cba":
 		clip, own, error = ant.read_clip(data, read_companion(s, source.companion), from.take)
 	case:
-		return {}, fmt.aprintf("%s: animations in this format are not read yet", filepath.base(file))
+		return {}, fmt.aprintf("%s: animations in this format are not read yet", filepath.base(path))
 	}
 	if error != "" {
 		return {}, error
@@ -1049,7 +1155,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			info.frames, info.fps = take_length(s, file, a.take, info.fps)
 		}
 		append(&clips, info)
-		append(&clip_sources, Clip_Source{file = file, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone, additive = a.additive, looping = a.looping, fps = max(a.fps, 0)})
+		append(&clip_sources, Clip_Source{file = file, missing = file == "" ? a.source : "", note = a.note, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone, additive = a.additive, looping = a.looping, fps = max(a.fps, 0)})
 	}
 	graph_skeleton := ""
 	for candidate in animation_graphs(s, source, doc) {

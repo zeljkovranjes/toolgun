@@ -2,7 +2,6 @@ package main
 
 import "base:runtime"
 import "core:fmt"
-import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
@@ -59,7 +58,7 @@ anim_film_command :: proc(s: usecases.Services, args: []string) -> int {
 	for name in strings.split(has_views ? names : "front,side", ",") {
 		known := false
 		for word, view in FILM_VIEWS {
-			if word == name {
+			if word == strings.trim_space(name) {
 				append(&views, view)
 				known = true
 			}
@@ -69,12 +68,14 @@ anim_film_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 	}
 	request.views = views[:]
-	if list, has := parsed.flags["only"]; has {
+	// All it can make without a word; what was named it has to.
+	list, named := parsed.flags["only"]
+	if named {
 		request.outputs = {}
 		for name in strings.split(list, ",") {
 			known := false
 			for word, output in FILM_OUTPUTS {
-				if word == name {
+				if word == strings.trim_space(name) {
 					request.outputs += {output}
 					known = true
 				}
@@ -114,17 +115,12 @@ anim_film_command :: proc(s: usecases.Services, args: []string) -> int {
 	if open_error != "" {
 		return failure(open_error)
 	}
-	wanted := make([dynamic]string)
-	for name in a.only {
-		append(&wanted, name)
-	}
-	if len(a.only) == 0 {
-		for c in session.source.clips {
-			append(&wanted, c.name)
-		}
+	wanted, chosen_error := usecases.anim_chosen(session, a.only)
+	if chosen_error != "" {
+		return failure(chosen_error)
 	}
 	if len(wanted) == 0 {
-		return failure(fmt.tprintf("%s has no clips to film", filepath.base(a.files[0])))
+		return anim_none_read(a, session, {}, "film")
 	}
 	film, film_error := usecases.film_open(s, &session, request)
 	if film_error != "" {
@@ -137,10 +133,18 @@ anim_film_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	files: jsondoc.Array
 	failed := false
-	for name in wanted {
-		made, said, all := usecases.film_clip(s, film, name)
+	for index in wanted {
+		name := session.source.clips[index].name
+		made, said, all := usecases.film_clip(s, film, index)
 		append(&notes, ..said)
 		failed ||= !all
+		for output in request.outputs {
+			there := !named
+			for f in made {
+				there ||= f.output == output
+			}
+			failed ||= !there
+		}
 		for f in made {
 			if !a.json {
 				fmt.printfln("%-5s %s  %dx%d, %d %s, %.1f MB%s", FILM_OUTPUTS[f.output], f.path, f.width, f.height, f.frames, f.output == .Sheet ? "stills" : "frames", f64(f.bytes) / 1_000_000, f.given != "" ? fmt.tprintf(" (to be small: %s)", f.given) : "")
@@ -148,6 +152,9 @@ anim_film_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 			about: jsondoc.Object
 			jsondoc.set(&about, "clip", name)
+			if file := usecases.anim_clip_file(session, index); file != "" {
+				jsondoc.set(&about, "file", file)
+			}
 			jsondoc.set(&about, "kind", FILM_OUTPUTS[f.output])
 			jsondoc.set(&about, "path", f.path)
 			jsondoc.set(&about, "width", jsondoc.Number(fmt.tprint(f.width)))

@@ -44,6 +44,8 @@ Animation :: struct {
 	additive:   bool,
 	footsteps:  []Footstep,
 	extract_motion: Extract_Motion,
+	// ModelDoc's note on it.
+	note:       string,
 }
 
 Material_Remap :: struct {
@@ -243,6 +245,7 @@ visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
 			end     = int(kv3.get_number(node, "end_frame", -1)),
 			fps     = f32(kv3.get_number(node, "framerate", -1)),
 			looping = kv3.get_bool(node, "looping"),
+			note    = kv3.get_string(node, "note"),
 		}
 		steps := make([dynamic]Footstep)
 		for c in kv3.get_array(node, "children") {

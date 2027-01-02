@@ -142,10 +142,19 @@ splice_events :: proc(text: string, clips: []Clip_Events, attachments: []Attachm
 // An AnimFile's text, from its '{' to its '}', with a clip's events.
 @(private = "file")
 with_events :: proc(text: string, clip: ^Clip_Events, newline: string) -> string {
+	return with_children(text, OWN_EVENT_NOTE, len(clip.steps) + len(clip.sounds) > 0, newline, proc(w: ^Writer, data: rawptr) {
+		event_nodes(w, (^Clip_Events)(data))
+	}, clip)
+}
+
+// An AnimFile's text with the children write gives, if it has any, in place of
+// those with this note.
+@(private)
+with_children :: proc(text, note: string, any_new: bool, newline: string, write: proc(w: ^Writer, data: rawptr), data: rawptr) -> string {
 	node, _ := kv3.parse(text, context.temp_allocator)
 	_, children, has := member_of(node, "children")
 	if !has {
-		if len(clip.steps) + len(clip.sounds) == 0 {
+		if !any_new {
 			return text
 		}
 		// A list of its own, after the _class line.
@@ -161,7 +170,7 @@ with_events :: proc(text: string, clip: ^Clip_Events, newline: string) -> string
 			indent  = line_indent(text, class.at),
 		}
 		open_array(&w, "children")
-		event_nodes(&w, clip)
+		write(&w, data)
 		close_array(&w)
 		return strings.concatenate({text[:at], strings.to_string(w.b), text[at:]}, context.temp_allocator)
 	}
@@ -170,7 +179,7 @@ with_events :: proc(text: string, clip: ^Clip_Events, newline: string) -> string
 	spans, _, _ := kv3.item_spans(text, start, context.temp_allocator)
 	gone := make([dynamic]Edit, context.temp_allocator)
 	for c, i in kv3.get_array(node, "children") {
-		if !is_own_event(c) {
+		if kv3.get_string(c, "note") != note {
 			continue
 		}
 		// With the line break before it, as it was put in.
@@ -187,14 +196,12 @@ with_events :: proc(text: string, clip: ^Clip_Events, newline: string) -> string
 		append(&gone, Edit{from, to, ""})
 	}
 	left := apply(text, gone[:], context.temp_allocator)
-	if len(clip.steps) + len(clip.sounds) == 0 {
+	if !any_new {
 		return left
 	}
 	// The list begins where it did: only what is in it went.
 	spans_left, close, _ := kv3.item_spans(left, start, context.temp_allocator)
-	return apply(left, {insertion(left, start, close, spans_left, newline, proc(w: ^Writer, data: rawptr) {
-		event_nodes(w, (^Clip_Events)(data))
-	}, clip)}, context.temp_allocator)
+	return apply(left, {insertion(left, start, close, spans_left, newline, write, data)}, context.temp_allocator)
 }
 
 @(private = "file")

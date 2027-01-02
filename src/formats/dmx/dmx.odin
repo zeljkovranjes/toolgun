@@ -147,10 +147,27 @@ read_clip_infos :: proc(data: []byte, allocator := context.allocator) -> (clips:
 // One DmeChannelsClip sampled at its frame rate onto the file's own skeleton:
 // each bone's position and orientation channels, bones without channels at rest.
 read_clip :: proc(data: []byte, index: int, allocator := context.allocator) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
-	root: ^Element
-	if root, error = parse(data); error != "" {
+	takes: Takes
+	if takes, error = open_takes(data); error != "" {
 		return
 	}
+	return read_take(takes, index, allocator)
+}
+
+// A file parsed once for as many of its animations as are wanted.
+Takes :: struct {
+	root: ^Element,
+}
+
+// The tree is in the temp allocator.
+open_takes :: proc(data: []byte) -> (takes: Takes, error: string) {
+	takes.root, error = parse(data)
+	return
+}
+
+// read_clip of a file that is open.
+read_take :: proc(takes: Takes, index: int, allocator := context.allocator) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
+	root := takes.root
 	animations := clip_elements(root)
 	if index < 0 || index >= len(animations) {
 		return {}, {}, "DMX: no such animation"

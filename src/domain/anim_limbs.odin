@@ -404,9 +404,10 @@ in_reach :: proc(body: Anim_Body, take: Anim_Take, limbs: []Anim_Limb, f: int, a
 
 // Where a limb goes on the frames it holds nothing: along with the body, eased
 // from what it held to what it holds next, over what it has to pass and not
-// through the floor. push is what it gives way by, frame by frame, if it does.
+// through the floor. push is what it gives way by, frame by frame, if it does,
+// and from the first to before the second of alone it goes as it was drawn.
 @(private)
-anim_limb_way :: proc(body: Anim_Body, take: Anim_Take, limb: ^Anim_Limb, shift: [][3]f32, least: []f32, round, floor: bool, push: [][3]f32 = nil) {
+anim_limb_way :: proc(body: Anim_Body, take: Anim_Take, limb: ^Anim_Limb, shift: [][3]f32, least: []f32, round, floor: bool, push: [][3]f32 = nil, alone := [2]int{}) {
 	up := body.profile.up
 	frames, n := len(shift), len(body.skeleton.bones)
 	wanted := make([][3]f32, frames, context.temp_allocator)
@@ -418,6 +419,8 @@ anim_limb_way :: proc(body: Anim_Body, take: Anim_Take, limb: ^Anim_Limb, shift:
 		}
 		if push != nil && push[f] != {} {
 			wanted[f], weight[f] = push[f], math.pow(LIMB_EASE * max(take.clip.fps, 1), 4)
+		} else if f >= alone[0] && f < alone[1] {
+			weight[f] = math.pow(LIMB_EASE * max(take.clip.fps, 1), 4)
 		}
 		if floor && !limb.hand {
 			_, low := anim_touch(body, take, limb^, f)
@@ -459,12 +462,13 @@ anim_limb_way :: proc(body: Anim_Body, take: Anim_Take, limb: ^Anim_Limb, shift:
 	}
 }
 
-// The findings of after that before did not have, or not as badly.
-anim_new_findings :: proc(before, after: []Anim_Finding, allocator := context.allocator) -> []Anim_Finding {
+// The findings of after that before did not have, or not as badly. near is how
+// many frames apart two may be and still be one, any number without it.
+anim_new_findings :: proc(before, after: []Anim_Finding, allocator := context.allocator, near := max(int) / 2) -> []Anim_Finding {
 	found := make([dynamic]Anim_Finding, allocator)
 	search: for f in after {
 		for old in before {
-			if old.kind == f.kind && old.part == f.part && old.severity >= f.severity && old.value * 1.25 >= f.value {
+			if old.kind == f.kind && old.part == f.part && old.severity >= f.severity && old.value * 1.25 >= f.value && old.first - near <= f.last && f.first - near <= old.last {
 				continue search
 			}
 		}

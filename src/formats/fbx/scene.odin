@@ -30,15 +30,45 @@ read :: proc(data: []byte, allocator := context.allocator, allow_static := false
 // Decodes one take, sampled at the file's frame rate, together with the
 // skeleton its poses are for (the same read gives).
 read_clip :: proc(data: []byte, index: int, allocator := context.allocator) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
-	context.allocator = allocator
-	s: Loaded
-	if error = load(&s, data); error != "" {
+	takes: ^Takes
+	if takes, error = open_takes(data, allocator); error != "" {
 		return
 	}
+	return read_take(takes, index, allocator)
+}
+
+// A file parsed once for as many of its takes as are wanted.
+Takes :: struct {
+	loaded: Loaded,
+	axes:   Axes,
+}
+
+// data has to stay as long as the takes do.
+open_takes :: proc(data: []byte, allocator := context.allocator) -> (takes: ^Takes, error: string) {
+	context.allocator = allocator
+	root: Node
+	if root, error = parse(data); error != "" {
+		return
+	}
+	takes = new(Takes)
+	takes.axes = axes_of(root)
+	if error = load_objects(&takes.loaded, root); error != "" {
+		return nil, error
+	}
+	if error = load_skeleton(&takes.loaded, root); error != "" {
+		return nil, error
+	}
+	return
+}
+
+// read_clip of a file that is open.
+read_take :: proc(takes: ^Takes, index: int, allocator := context.allocator) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
+	context.allocator = allocator
+	s := &takes.loaded
 	if index < 0 || index >= len(s.stacks) {
 		return {}, s.skeleton, "FBX: no such take"
 	}
-	return sample_stack(&s, s.stacks[index]), s.skeleton, ""
+	return sample_stack(s, s.stacks[index]), s.skeleton, ""
 }
 
 // The names of the mesh nodes, as a model's import filter lists them.
@@ -173,6 +203,13 @@ Loaded :: struct {
 	objects:      []Object,
 	by_id:        map[i64]int,
 	connections:  []Connection,
+	// The connections by their parent and by their child, each list in the
+	// file's order; first has where the list of object i begins, the parents'
+	// one on, for those under no object of the file.
+	by_parent:    []Connection,
+	parent_first: []int,
+	by_child:     []Connection,
+	child_first:  []int,
 	// Each model's parent model, or -1 under the scene root.
 	parent_model: []int,
 	template:     Node,
@@ -246,6 +283,8 @@ load_objects :: proc(s: ^Loaded, root: Node) -> (error: string) {
 		}
 		s.connections = list[:]
 	}
+	s.by_parent, s.parent_first = sorted_connections(s.connections, len(s.objects) + 1, proc(c: Connection) -> int {return c.parent + 1})
+	s.by_child, s.child_first = sorted_connections(s.connections, len(s.objects), proc(c: Connection) -> int {return c.child})
 
 	s.parent_model = make([]int, len(s.objects))
 	slice.fill(s.parent_model, -1)
@@ -269,6 +308,37 @@ load_objects :: proc(s: ^Loaded, root: Node) -> (error: string) {
 	s.world = make([]matrix[4, 4]f32, len(s.objects))
 	s.world_done = make([]bool, len(s.objects))
 	return ""
+}
+
+@(private = "file")
+sorted_connections :: proc(connections: []Connection, count: int, key: proc(c: Connection) -> int) -> (sorted: []Connection, first: []int) {
+	first = make([]int, count + 1)
+	for c in connections {
+		first[key(c) + 1] += 1
+	}
+	for i in 1 ..= count {
+		first[i] += first[i - 1]
+	}
+	sorted = make([]Connection, len(connections))
+	next := slice.clone(first, context.temp_allocator)
+	for c in connections {
+		at := key(c)
+		sorted[next[at]] = c
+		next[at] += 1
+	}
+	return
+}
+
+// What is connected under an object, or under none of the file's (-1).
+@(private)
+connected_under :: proc(s: ^Loaded, parent: int) -> []Connection {
+	return s.by_parent[s.parent_first[parent + 1]:s.parent_first[parent + 2]]
+}
+
+// What an object is connected to.
+@(private)
+connected_over :: proc(s: ^Loaded, child: int) -> []Connection {
+	return s.by_child[s.child_first[child]:s.child_first[child + 1]]
 }
 
 @(private)
@@ -822,10 +892,10 @@ stack_range :: proc(s: ^Loaded, stack: int) -> (start, stop: i64) {
 stack_curves :: proc(s: ^Loaded, stack: int) -> []int {
 	curves := make([dynamic]int, context.temp_allocator)
 	layer := first_child_of(s, stack, "AnimationLayer")
-	for c in s.connections {
-		if c.parent == layer && s.objects[c.child].class == "AnimationCurveNode" {
-			for d in s.connections {
-				if d.parent == c.child && s.objects[d.child].class == "AnimationCurve" {
+	for c in connected_under(s, layer) {
+		if s.objects[c.child].class == "AnimationCurveNode" {
+			for d in connected_under(s, c.child) {
+				if s.objects[d.child].class == "AnimationCurve" {
 					append(&curves, d.child)
 				}
 			}
@@ -836,8 +906,8 @@ stack_curves :: proc(s: ^Loaded, stack: int) -> []int {
 
 @(private)
 first_child_of :: proc(s: ^Loaded, parent: int, class: string) -> int {
-	for c in s.connections {
-		if c.parent == parent && s.objects[c.child].class == class {
+	for c in connected_under(s, parent) {
+		if s.objects[c.child].class == class {
 			return c.child
 		}
 	}
@@ -899,13 +969,13 @@ sample_stack :: proc(s: ^Loaded, stack: int) -> model.Clip {
 	tracks := make([][Channel][3]Track, n, context.temp_allocator)
 	driven := make([][Channel]bool, n, context.temp_allocator)
 	layer := first_child_of(s, stack, "AnimationLayer")
-	for c in s.connections {
-		if c.parent != layer || s.objects[c.child].class != "AnimationCurveNode" {
+	for c in connected_under(s, layer) {
+		if s.objects[c.child].class != "AnimationCurveNode" {
 			continue
 		}
 		curve_node := c.child
-		for d in s.connections {
-			if d.child != curve_node || d.parent < 0 || s.objects[d.parent].class != "Model" {
+		for d in connected_over(s, curve_node) {
+			if d.parent < 0 || s.objects[d.parent].class != "Model" {
 				continue
 			}
 			bone := s.bone_of[d.parent]
@@ -929,8 +999,8 @@ sample_stack :: proc(s: ^Loaded, stack: int) -> model.Clip {
 			for key, axis in keys {
 				tracks[bone][channel][axis].constant = f32(property_number(s, node, key, 0))
 			}
-			for e in s.connections {
-				if e.parent != curve_node || s.objects[e.child].class != "AnimationCurve" {
+			for e in connected_under(s, curve_node) {
+				if s.objects[e.child].class != "AnimationCurve" {
 					continue
 				}
 				axis := -1
@@ -1013,16 +1083,16 @@ sample_stack :: proc(s: ^Loaded, stack: int) -> model.Clip {
 @(private)
 sample_morphs :: proc(s: ^Loaded, layer: int, start: i64, frames: int) -> []model.Morph_Track {
 	curve_of := make(map[int]int, 16, context.temp_allocator)
-	for c in s.connections {
-		if c.parent != layer || s.objects[c.child].class != "AnimationCurveNode" {
+	for c in connected_under(s, layer) {
+		if s.objects[c.child].class != "AnimationCurveNode" {
 			continue
 		}
-		for d in s.connections {
-			if d.child != c.child || d.parent < 0 || s.objects[d.parent].sub != "BlendShapeChannel" {
+		for d in connected_over(s, c.child) {
+			if d.parent < 0 || s.objects[d.parent].sub != "BlendShapeChannel" {
 				continue
 			}
-			for e in s.connections {
-				if e.parent == c.child && s.objects[e.child].class == "AnimationCurve" {
+			for e in connected_under(s, c.child) {
+				if s.objects[e.child].class == "AnimationCurve" {
 					curve_of[d.parent] = e.child
 				}
 			}

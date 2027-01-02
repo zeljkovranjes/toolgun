@@ -59,6 +59,8 @@ Anim_Finding :: struct {
 	limit:       f32,
 	// What else there is to say: the clip it joins.
 	other:       string,
+	// Which of the clips given it is in, where there are several.
+	take:        int,
 }
 
 // The most each fault may measure. Lengths are shares of Anim_Body.size; 0
@@ -478,6 +480,72 @@ BETWEEN :: 2
 @(private = "file")
 FOLDS :: f32(1.5)
 
+// Two parts where they are deepest in each other: part is the one whose skin is
+// inside the other.
+@(private = "file")
+Parts_Deep :: struct {
+	depth:        f32,
+	part, inside: i32,
+}
+
+// For every frame of a clip, each pair of parts that are in each other and may
+// not be: at the lower's number times how many there are, and the higher's.
+@(private = "file")
+parts_overlaps :: proc(body: Anim_Body, clip: Clip, options: Check_Options) -> []Parts_Deep {
+	Work :: struct {
+		body:    Contact_Body,
+		clip:    Clip,
+		options: Check_Options,
+		parts:   int,
+		meant:   []bool,
+		deepest: []Parts_Deep,
+		poses:   []Body_Pose,
+		hits:    [][dynamic]Body_Hit,
+	}
+	temp := context.temp_allocator
+	parts := len(body.volumes.parts)
+	workers := parallel_workers(clip.frames, options.threads, 16)
+	w := Work {
+		body    = body.volumes,
+		clip    = clip,
+		options = options,
+		parts   = parts,
+		meant   = make([]bool, parts * parts, temp),
+		deepest = make([]Parts_Deep, clip.frames * parts * parts, temp),
+		poses   = make([]Body_Pose, workers + 1, temp),
+		hits    = make([][dynamic]Body_Hit, workers + 1, temp),
+	}
+	for a in 0 ..< parts {
+		for b in a ..< parts {
+			w.meant[a * parts + b] = anim_may_touch(body, anim_part_name(body, a), anim_part_name(body, b))
+		}
+	}
+	for &pose in w.poses {
+		pose = body_pose_make(body.volumes, temp)
+	}
+	parallel_for(clip.frames, workers, &w, proc(data: rawptr, worker, g: int) {
+		w := (^Work)(data)
+		hits := &w.hits[worker]
+		// Each worker's own, from its thread's allocator: they grow.
+		if hits.allocator.procedure == nil {
+			hits^ = make([dynamic]Body_Hit, 0, 1024, context.temp_allocator)
+		}
+		body_pose_frame(w.body, w.clip, g, &w.poses[worker])
+		body_penetrations(w.body, &w.poses[worker], w.options, hits)
+		for h in hits {
+			// A pair is one pair whichever of the two is measured.
+			a, b := int(min(h.part, h.inside)), int(max(h.part, h.inside))
+			if a < 0 || w.meant[a * w.parts + b] {
+				continue
+			}
+			if deep := &w.deepest[(g * w.parts + a) * w.parts + b]; h.depth > deep.depth {
+				deep^ = {h.depth, h.part, h.inside}
+			}
+		}
+	})
+	return w.deepest
+}
+
 @(private = "file")
 anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, found: ^[dynamic]Anim_Finding) {
 	up := body.profile.up
@@ -546,8 +614,7 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 	seen := make([]int, parts * parts, context.temp_allocator)
 	slice.fill(seen, -1)
 	fine := resample_clip(take.clip, take.clip.fps * BETWEEN, 1, context.temp_allocator)
-	pose := body_pose_make(body.volumes, context.temp_allocator)
-	hits := make([dynamic]Body_Hit, context.temp_allocator)
+	deepest := parts_overlaps(body, fine, options)
 	close :: proc(body: Anim_Body, found: ^[dynamic]Anim_Finding, f: ^Anim_Finding) {
 		if f.value > 0 {
 			f.severity = anim_grade(.Through, f.value, f.limit, body.contract.limits.through)
@@ -556,15 +623,11 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 		}
 	}
 	for g in 0 ..< fine.frames {
-		body_pose_frame(body.volumes, fine, g, &pose)
-		body_penetrations(body.volumes, &pose, options, &hits)
-		for h in hits {
-			// A pair is one pair whichever of the two is measured.
-			a, b := min(int(h.part), int(h.inside)), max(int(h.part), int(h.inside))
-			if b < 0 || a < 0 || anim_may_touch(body, anim_part_name(body, a), anim_part_name(body, b)) {
+		for h, at in deepest[g * parts * parts:][:parts * parts] {
+			a, b := at / parts, at % parts
+			if h.depth <= 0 {
 				continue
 			}
-			at := a * parts + b
 			// A thigh folds into the belly in a crouch, flesh on flesh.
 			most := limit
 			if a == 0 && body.volumes.parts[b].role == .Leg {
@@ -597,7 +660,6 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 	}
 }
 
-@(private)
 anim_part_name :: proc(body: Anim_Body, part: int) -> string {
 	if part == 0 {
 		return "trunk"
@@ -627,9 +689,10 @@ anim_onto :: proc(body: Anim_Body, from, to: Transform) -> (turn: quaternion128,
 	return turn, d - up * linalg.dot(d, up)
 }
 
-// How far two poses are apart where they are farthest, and the bone there.
-@(private = "file")
-anim_apart :: proc(body: Anim_Body, a, b: []Transform) -> (far: f32, bone: int) {
+// How far two poses are apart where they are farthest, and the bone there; no
+// closer look is taken once that is most.
+@(private)
+anim_apart :: proc(body: Anim_Body, a, b: []Transform, most := max(f32)) -> (far: f32, bone: int) {
 	turn, move := anim_onto(body, a[body.hips], b[body.hips])
 	for i in 0 ..< len(body.skeleton.bones) {
 		if !body.seen[i] {
@@ -638,12 +701,15 @@ anim_apart :: proc(body: Anim_Body, a, b: []Transform) -> (far: f32, bone: int) 
 		d := linalg.length(linalg.quaternion128_mul_vector3(turn, a[i].translation) + move - b[i].translation)
 		if d > far {
 			far, bone = d, i
+			if far >= most {
+				return
+			}
 		}
 	}
 	return
 }
 
-@(private = "file")
+@(private)
 anim_pose_of :: proc(body: Anim_Body, take: Anim_Take, frame: int) -> []Transform {
 	n := len(body.skeleton.bones)
 	return take.world[frame * n:][:n]
@@ -687,14 +753,42 @@ anim_check_seam :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, f
 	}
 }
 
+// Which takes are sets of poses, which join nothing.
+anim_all_poses :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.allocator) -> []bool {
+	poses := make([]bool, len(takes), allocator)
+	for take, i in takes {
+		poses[i] = anim_is_poses(body, take)
+	}
+	return poses
+}
+
+// The frame of other at which a pose is nearest to it, if that is nearer than
+// most. A beginning joins an end, or a loop anywhere it may be left; an end
+// joins a beginning.
+@(private = "file")
+anim_nearest :: proc(body: Anim_Body, pose: []Transform, begins: bool, other: Anim_Take, most: f32) -> (near: f32, bone, frame: int) {
+	near, frame = most, -1
+	from := begins && !other.loops ? other.clip.frames - 1 : 0
+	to := other.loops && begins ? other.clip.frames - 1 : from
+	step := max(1, (to - from) / 32)
+	for f := from; f <= to; f += step {
+		if far, b := anim_apart(body, pose, anim_pose_of(body, other, f), near); far < near {
+			near, bone, frame = far, b, f
+		}
+	}
+	return
+}
+
 // Whether clips begin and end in the pose of a clip they join. What a
 // contract names has to fit; where it names nothing the nearest is looked
-// for, and a clip that fits none is asked about, never failed.
-anim_joins :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.allocator) -> []Anim_Finding {
+// for, and a clip that fits none is asked about, never failed. Only the first
+// judged of the takes are asked about, all without it.
+anim_joins :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.allocator, judged := max(int)) -> []Anim_Finding {
 	found := make([dynamic]Anim_Finding, allocator)
 	limit := anim_limits(body.contract.limits).join * body.size
-	for take, i in takes {
-		if take.loops || anim_is_poses(body, take) || .Join in take.rule.ignore {
+	poses := anim_all_poses(body, takes, context.temp_allocator)
+	for take, i in takes[:min(judged, len(takes))] {
+		if take.loops || poses[i] || .Join in take.rule.ignore {
 			continue
 		}
 		for end in 0 ..< 2 {
@@ -706,18 +800,11 @@ anim_joins :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.all
 			pose := anim_pose_of(body, take, frame)
 			near, bone, which := max(f32), 0, -1
 			for other, k in takes {
-				if k == i || anim_is_poses(body, other) || (said != "" && !strings.equal_fold(other.clip.name, said)) {
+				if k == i || poses[k] || (said != "" && !strings.equal_fold(other.clip.name, said)) {
 					continue
 				}
-				// A beginning joins an end, or a loop anywhere it may be left;
-				// an end joins a beginning.
-				from := end == 0 && !other.loops ? other.clip.frames - 1 : 0
-				to := other.loops && end == 0 ? other.clip.frames - 1 : from
-				step := max(1, (to - from) / 32)
-				for f := from; f <= to; f += step {
-					if far, b := anim_apart(body, pose, anim_pose_of(body, other, f)); far < near {
-						near, bone, which = far, b, k
-					}
+				if far, b, f := anim_nearest(body, pose, end == 0, other, near); f >= 0 {
+					near, bone, which = far, b, k
 				}
 			}
 			if which >= 0 && near <= limit {
@@ -734,8 +821,50 @@ anim_joins :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.all
 				value    = which >= 0 ? anim_mm(body, near) : 0,
 				limit    = anim_mm(body, limit),
 				other    = which >= 0 ? takes[which].clip.name : said,
+				take     = i,
 			})
 		}
 	}
 	return found[:]
+}
+
+// The frames of a take at which another is joined to it, or it to another:
+// what changes it has to keep those poses. poses is from anim_all_poses.
+anim_joined_frames :: proc(body: Anim_Body, takes: []Anim_Take, poses: []bool, which: int, allocator := context.allocator) -> []int {
+	frames := make([dynamic]int, allocator)
+	take := takes[which]
+	if poses[which] {
+		return frames[:]
+	}
+	keep :: proc(frames: ^[dynamic]int, frame: int) {
+		if !slice.contains(frames[:], frame) {
+			append(frames, frame)
+		}
+	}
+	// So that what is just within it is kept too.
+	limit := anim_limits(body.contract.limits).join * body.size * (1 + 1e-4)
+	last := take.clip.frames - 1
+	for other, k in takes {
+		if k == which || poses[k] {
+			continue
+		}
+		for begins in ([2]bool{true, false}) {
+			if !take.loops {
+				if _, _, f := anim_nearest(body, anim_pose_of(body, take, begins ? 0 : last), begins, other, limit); f >= 0 {
+					keep(&frames, begins ? 0 : last)
+				}
+			}
+			if !other.loops {
+				if _, _, f := anim_nearest(body, anim_pose_of(body, other, begins ? 0 : other.clip.frames - 1), begins, take, limit); f >= 0 {
+					keep(&frames, f)
+				}
+			}
+		}
+	}
+	// A loop's end is its beginning.
+	if take.loops && (slice.contains(frames[:], 0) || slice.contains(frames[:], last)) {
+		keep(&frames, 0)
+		keep(&frames, last)
+	}
+	return frames[:]
 }

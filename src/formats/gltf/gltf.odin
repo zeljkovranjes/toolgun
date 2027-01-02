@@ -50,18 +50,39 @@ read :: proc(data: []byte, loader: Loader, allocator := context.allocator, allow
 }
 
 read_clip :: proc(data: []byte, loader: Loader, index: int, allocator := context.allocator, own_rate := false) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
-	context.allocator = allocator
-	d: Document
-	if error = load(&d, data, loader); error != "" {
+	takes: ^Takes
+	if takes, error = open_takes(data, loader, allocator); error != "" {
 		return
 	}
+	return read_take(takes, index, allocator, own_rate)
+}
+
+// A file parsed once for as many of its animations as are wanted.
+Takes :: struct {
+	document: Document,
+}
+
+// data has to stay as long as the takes do.
+open_takes :: proc(data: []byte, loader: Loader, allocator := context.allocator) -> (takes: ^Takes, error: string) {
+	context.allocator = allocator
+	takes = new(Takes)
+	if error = load(&takes.document, data, loader); error != "" {
+		return nil, error
+	}
+	return
+}
+
+// read_clip of a file that is open.
+read_take :: proc(takes: ^Takes, index: int, allocator := context.allocator, own_rate := false) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
+	context.allocator = allocator
+	d := &takes.document
 	if index < 0 || index >= len(d.animations) {
 		return {}, d.skeleton, "glTF: no such animation"
 	}
-	if frames, fps, issue := dense_clock(&d, d.animations[index]); issue == "" {
-		return sample(&d, d.animations[index], frames, fps), d.skeleton, ""
+	if frames, fps, issue := dense_clock(d, d.animations[index]); issue == "" {
+		return sample(d, d.animations[index], frames, fps), d.skeleton, ""
 	}
-	return sample(&d, d.animations[index], fps = own_rate ? key_rate(&d, d.animations[index]) : SAMPLE_FPS), d.skeleton, ""
+	return sample(d, d.animations[index], fps = own_rate ? key_rate(d, d.animations[index]) : SAMPLE_FPS), d.skeleton, ""
 }
 
 // The frame rate an animation's keys were made at, for poses that fall on its

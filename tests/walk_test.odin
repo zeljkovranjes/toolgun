@@ -303,14 +303,23 @@ walk_writes_clip_and_component :: proc(t: ^testing.T) {
 		every_key(t, value, string(component))
 	}
 
-	// Again, into the model itself.
+	// Again, into the model itself: the walk it made before makes way, and what
+	// the user did to it there stays.
+	own, _ := strings.replace_all(string(text), `activity_name = ""`, `activity_name = "ACT_WALK"`)
+	put_file(t, path, own)
+	text = transmute([]byte)own
 	request.to, request.forms = "", {.Clip}
+	request.settings.speed = result.speed * .8
+	old_keys := read_text(join(folder, "Assets", "beast_animations", "walk.dmx"))
 	result, error = usecases.walk_run(s, path, request, "")
 	testing.expect_value(t, error, "")
-	testing.expect(t, result.clip != "walk", "the first walk stays")
+	testing.expect_value(t, result.clip, "walk")
 	again, _ := os.read_entire_file(path, context.allocator)
 	listed, _ = vmdl.listed_animations(string(again))
-	testing.expect_value(t, len(listed), 2)
+	testing.expect_value(t, len(listed), 1)
+	testing.expect_value(t, strings.count(string(again), "AE_FOOTSTEP"), 4)
+	testing.expect(t, strings.contains(string(again), "ACT_WALK"))
+	testing.expect(t, read_text(join(folder, "Assets", "beast_animations", "walk.dmx")) != old_keys, "the walk has other keys")
 	backed := false
 	for f in result.files {
 		if f.kind == .Backup {
@@ -319,4 +328,49 @@ walk_writes_clip_and_component :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, backed, "the model as it was is kept")
+
+	// A clip without the note is the user's, whatever its name: it stays, and the
+	// one made beside it is the one that makes way after that.
+	mine, _ := strings.replace_all(string(again), usecases.anim_made_note("walk"), "mine")
+	put_file(t, path, mine)
+	for _ in 0 ..< 2 {
+		result, error = usecases.walk_run(s, path, request, "")
+		testing.expect_value(t, error, "")
+		testing.expect_value(t, result.clip, "walk_2")
+	}
+	listed, _ = vmdl.listed_animations(read_text(path))
+	testing.expect_value(t, len(listed), 2)
+	testing.expect(t, strings.contains(read_text(path), `note = "mine"`))
+}
+
+// What a walk began is taken away again when it cannot be finished, and nothing
+// else is.
+@(test)
+walk_leaves_nothing_half_made :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	s := adapters.os_services()
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	skeleton, meshes := made_body(2)
+	source := join(folder, "one", "Assets", "models", "beast.dmx")
+	put_file(t, source, string(dmx.write_model(skeleton, meshes, {"skin"}, "beast")))
+	path := join(folder, "one", "Assets", "models", "beast.vmdl")
+	request := usecases.Walk_Request{settings = domain.WALK_SETTINGS, forms = {.Clip}, to = path, name = "walk"}
+	_, error := usecases.walk_run(s, source, request, "")
+	testing.expect_value(t, error, "")
+
+	// Another project does not have the files the model is made of.
+	there := join(folder, "two", "Assets", "models")
+	put_file(t, join(there, "mine.txt"), "mine")
+	request.to = join(there, "beast.vmdl")
+	for _ in 0 ..< 2 {
+		_, error = usecases.walk_run(s, path, request, "")
+		testing.expectf(t, strings.contains(error, "no skeleton found"), "%s", error)
+		entries, _ := s.files.list_directory(there, context.allocator)
+		testing.expect_value(t, len(entries), 1)
+	}
+	testing.expect(t, os.exists(path))
+
+	_, error = usecases.walk_run(s, join(folder, "nothere.fbx"), {settings = domain.WALK_SETTINGS, forms = {.Clip}, name = "walk"}, "")
+	testing.expectf(t, strings.contains(error, "no file"), "%s", error)
 }

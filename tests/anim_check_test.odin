@@ -62,7 +62,8 @@ made_body :: proc(pairs: int, scale: f32 = 1, arms := false) -> (skeleton: domai
 		}
 	}
 	mesh.positions, mesh.joints, mesh.weights, mesh.indices = positions[:], joints[:], weights[:], indices[:]
-	mesh.parts = {{count = len(indices)}}
+	mesh.parts = make(type_of(mesh.parts), 1)
+	mesh.parts[0] = {count = len(indices)}
 	skeleton = {bones = bones[:], up_axis = .Z, unit_meters = .01, unit_stated = true}
 	meshes = make([]domain.Mesh, 1)
 	meshes[0] = mesh
@@ -127,7 +128,9 @@ anim_check_finds_made_faults :: proc(t: ^testing.T) {
 			for f in domain.anim_check(body, take) {
 				testing.expectf(t, false, "%d pairs at %v: %v of %s by %v mm (most %v) in a good clip", pairs, scale, f.kind, f.part, f.value, f.limit)
 			}
-			for p in domain.anim_prove(body, {take}) {
+			proofs := domain.anim_proofs()
+			domain.anim_prove(body, take, domain.anim_check(body, take), proofs)
+			for p in proofs {
 				if p.kind == .Through && !p.tried {
 					continue
 				}

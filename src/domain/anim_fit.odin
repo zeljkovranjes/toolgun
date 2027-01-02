@@ -128,7 +128,11 @@ anim_fit :: proc(body: Anim_Body, take: Anim_Take, contacts: []Fit_Contact, allo
 		any: bool
 		named[c], any = fit_named(body, limbs, contact.what)
 		if !any {
-			result.problem = fmt.aprintf("nothing named %s holds or stands on this model", contact.what, allocator = allocator)
+			names := make([]string, len(limbs), temp)
+			for limb, i in limbs {
+				names[i] = limb.name
+			}
+			result.problem = fmt.aprintf("nothing named %s holds or stands on this model: name hands, feet%s%s", contact.what, len(names) > 0 ? ", " : "", strings.join(names, ", ", temp), allocator = allocator)
 			return
 		}
 		if contact.kind == .Rung {
@@ -690,5 +694,7 @@ length_from :: proc(text: string) -> (metres: f32, ok: bool) {
 		}
 	}
 	metres, ok = strconv.parse_f32(text)
-	return metres * unit, ok
+	metres *= unit
+	// What it reads takes nan and inf too.
+	return metres, ok && metres - metres == 0
 }

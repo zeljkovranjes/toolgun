@@ -65,13 +65,18 @@ Walk_Result :: struct {
 // Makes a model walk and writes what the request asks for.
 walk_run :: proc(s: Services, path: string, request: Walk_Request, engine_path: string, allocator := context.allocator) -> (result: Walk_Result, error: string) {
 	start := time.tick_now()
-	result, error = walk_files(s, path, request, engine_path, allocator)
+	created := make([dynamic]string, context.temp_allocator)
+	result, error = walk_files(s, path, request, engine_path, &created, allocator)
+	// Half a model would be in the way of the next run.
+	if out := request.to; error != "" && strings.equal_fold(filepath.ext(out), ".vmdl") && !request.dry_run {
+		walk_undo(s, s.files.absolute_path(out, context.temp_allocator), created[:])
+	}
 	result.seconds = time.duration_seconds(time.tick_since(start))
 	return
 }
 
 @(private = "file")
-walk_files :: proc(s: Services, path: string, request: Walk_Request, engine_path: string, allocator := context.allocator) -> (result: Walk_Result, error: string) {
+walk_files :: proc(s: Services, path: string, request: Walk_Request, engine_path: string, created: ^[dynamic]string, allocator := context.allocator) -> (result: Walk_Result, error: string) {
 	context.allocator = allocator
 	source := s.files.absolute_path(path, allocator)
 	out := request.to != "" ? s.files.absolute_path(request.to, allocator) : source
@@ -79,8 +84,10 @@ walk_files :: proc(s: Services, path: string, request: Walk_Request, engine_path
 	_, known := domain.convert_format_of(out)
 	is_dmx := strings.equal_fold(filepath.ext(out), ".dmx")
 	switch {
+	case s.files.kind(source) != .File:
+		return {}, fmt.aprintf("there is no file %s", source)
 	case request.to == "" && !is_model:
-		return {}, fmt.aprintf("%s is no s&box model: name a new .vmdl, or a clip file, with --to", filepath.base(source))
+		return {}, fmt.aprintf("%s is no s&box model: name the model to make of it, as toolgun walk \"%s\" --to \"%s.vmdl\", or a clip file", filepath.base(source), path, path[:len(path) - len(filepath.ext(path))])
 	case !is_model && !known && !is_dmx:
 		return {}, fmt.aprintf("%s: the file to write is a .vmdl, .fbx, .glb, .gltf, .bvh or .dmx", filepath.base(out))
 	case !is_model && .Live in request.forms:
@@ -111,11 +118,18 @@ walk_files :: proc(s: Services, path: string, request: Walk_Request, engine_path
 	if made && request.dry_run {
 		append(&files, Output_File{path = out, kind = .Model, note = "the new model"})
 	} else if made {
-		if error = walk_new_model(s, session, source, out, engine_path, &files); error != "" {
+		error = walk_new_model(s, session, source, out, engine_path, &files)
+		for f in files {
+			append(created, f.path)
+		}
+		if error != "" {
 			return
 		}
 		contract := session.found ? session.contract : ""
 		if session, open_error = anim_open(s, out, nil, contract, engine_path); open_error != "" {
+			if strings.equal_fold(filepath.ext(source), ".vmdl") {
+				return result, fmt.aprintf("%s. A copy of a model uses the files of the model it is of, so it has to be in the same project", open_error)
+			}
 			return result, open_error
 		}
 		if error = walk_make(session, request, &result, &maker); error != "" {
@@ -145,19 +159,26 @@ walk_files :: proc(s: Services, path: string, request: Walk_Request, engine_path
 				}
 			}
 			written, append_error := retarget_append(s, out, {
-				file = out, clips = {{as_name = request.name}}, made = true, dry_run = request.dry_run,
+				file = out, clips = {{as_name = request.name}}, made = true, note = anim_made_note("walk"), dry_run = request.dry_run,
 				maker = {data = &maker, make = walk_maker_make, finish = walk_maker_finish},
 				no_backup = made, graph_of = made && session.source.kind == .VMDL ? source : "", forward_parity = max(parity, 0),
 			}, engine_path, allocator)
+			for f in written.files {
+				if made && f.kind == .Model {
+					continue
+				}
+				append(&files, f)
+				if made {
+					append(created, f.path)
+				}
+			}
 			if append_error != "" {
 				return result, append_error
 			}
-			for f in written.files {
-				if !(made && f.kind == .Model) {
-					append(&files, f)
-				}
-			}
 			result.clip = written.clips[0].name
+			if written.clips[0].replaced {
+				append(&notes, fmt.aprintf("%s, which an earlier run made, is %s", result.clip, request.dry_run ? "to be replaced" : "replaced"))
+			}
 			if written.clips[0].renamed {
 				append(&notes, fmt.aprintf("the model has a clip named %s already, which stays: this one is %s", request.name, result.clip))
 			}
@@ -167,6 +188,9 @@ walk_files :: proc(s: Services, path: string, request: Walk_Request, engine_path
 	if .Live in request.forms {
 		file := strings.concatenate({out[:len(out) - len(filepath.ext(out))], WALK_FILE})
 		append(&files, Output_File{path = file, kind = .Model, note = "for the Walk component"})
+		if made && s.files.kind(file) == .Missing {
+			append(created, file)
+		}
 		if !request.dry_run && !write_bytes(s, file, transmute([]byte)walk_text(session, maker, result)) {
 			return result, fmt.aprintf("cannot write %s", file)
 		}
@@ -175,6 +199,9 @@ walk_files :: proc(s: Services, path: string, request: Walk_Request, engine_path
 			append(&notes, "the model is in no s&box project, so the Walk component is not added to one: write into a project's Assets folder")
 		} else if now, ok := s.files.read_file(component, context.temp_allocator); !ok || string(now) != string(WALK_COMPONENT) {
 			append(&files, Output_File{path = component, kind = .Model, note = "the Walk component"})
+			if made && s.files.kind(component) == .Missing {
+				append(created, component)
+			}
 			if !request.dry_run && !write_bytes(s, component, WALK_COMPONENT) {
 				return result, fmt.aprintf("cannot write %s", component)
 			}
@@ -320,6 +347,26 @@ walk_new_model :: proc(s: Services, session: Anim_Session, source, out, engine_p
 	export, export_error := retarget_export(s, source, out, {}, engine_path)
 	append(files, ..export.files)
 	return export_error
+}
+
+// Removes the files a run made for a new model (never one that was there), and the folders beside it that
+// are empty then.
+@(private = "file")
+walk_undo :: proc(s: Services, out: string, created: []string) {
+	for path in created {
+		if s.files.kind(path) == .File {
+			s.files.remove_all(path)
+		}
+	}
+	beside := filepath.dir(out)
+	for path in created {
+		for folder := filepath.dir(path); len(folder) > len(beside) && strings.has_prefix(folder, beside); folder = filepath.dir(folder) {
+			if inside, ok := s.files.list_directory(folder, context.temp_allocator); !ok || len(inside) > 0 {
+				break
+			}
+			s.files.remove_all(folder)
+		}
+	}
 }
 
 // The clip alone, on its skeleton.

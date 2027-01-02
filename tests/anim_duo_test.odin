@@ -25,11 +25,11 @@ shakes_right :: proc(t: f32) -> Made_Pose {return shakes(t, 1)}
 shakes_left :: proc(t: f32) -> Made_Pose {return shakes(t, 0)}
 
 @(private = "file")
-pair_of :: proc(t: ^testing.T, scale, apart: f32, a, b: proc(t: f32) -> Made_Pose, said: []domain.Pair_Said) -> (pair: domain.Pair, ok: bool) {
+pair_of :: proc(t: ^testing.T, scale, apart: f32, a, b: proc(t: f32) -> Made_Pose, said: []domain.Pair_Said, seconds := [2]f32{2, 2}, loops := false) -> (pair: domain.Pair, ok: bool) {
 	bodies := [domain.Duo_Side]domain.Anim_Body{.A = made_figure(), .B = made_figure(scale)}
 	takes := [domain.Duo_Side]domain.Anim_Take {
-		.A = domain.anim_take(bodies[.A], made_clip(bodies[.A], "a", 2, 60, 1, a), false),
-		.B = domain.anim_take(bodies[.B], made_clip(bodies[.B], "b", 2, 60, scale, b), false),
+		.A = domain.anim_take(bodies[.A], made_clip(bodies[.A], "a", seconds[0], 60, 1, a), loops),
+		.B = domain.anim_take(bodies[.B], made_clip(bodies[.B], "b", seconds[1], 60, scale, b), false),
 	}
 	error: string
 	pair, error = domain.pair_make(bodies, takes, {apart / 100, 0, 0, 180}, said)
@@ -153,4 +153,39 @@ duo_parts_bodies_in_each_other :: proc(t: ^testing.T) {
 	// Two who stand apart have nothing wrong.
 	pair, ok := pair_of(t, 1, 100, stands, stands, nil)
 	testing.expect(t, ok && len(domain.pair_check(pair, {.A = pair.sides[.A].take.clip, .B = pair.sides[.B].take.clip})) == 0, "two apart are fine")
+}
+
+// Of a long and a short clip the long one is mended as far as both go, and then
+// goes back to how it was drawn, without a jump, to its own last frame.
+@(test)
+duo_keeps_the_end_of_the_longer_clip :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for loops in ([2]bool{false, true}) {
+		pair, ok := pair_of(t, .8, 55, shakes_right, shakes_left, {{side = .A, what = "hand-right", on = "hand-left"}}, {4, 1}, loops)
+		if !ok {
+			continue
+		}
+		testing.expect_value(t, pair.frames, 61)
+		pair.limits.off = .01
+		r := domain.pair_mend(pair)
+		testing.expect(t, r.changed && len(r.before) > 0 && len(r.after) == 0)
+		testing.expect_value(t, r.clips[.A].frames, 241)
+		testing.expect_value(t, r.clips[.B].frames, 61)
+		no_new_faults(t, r)
+		drawn := pair.sides[.A].take
+		made := domain.anim_take(pair.sides[.A].body, r.clips[.A], loops)
+		n := len(pair.sides[.A].body.skeleton.bones)
+		moved, left: f32
+		for f in 0 ..< 241 {
+			for b in 0 ..< n {
+				far := linalg.length(made.world[f * n + b].translation - drawn.world[f * n + b].translation)
+				if f < 61 {
+					moved = max(moved, far)
+				} else if f > 120 && f < 200 {
+					left = max(left, far)
+				}
+			}
+		}
+		testing.expectf(t, moved > .3 && left < .05, "loops %v: it moves by %.2f cm while both go and by %.2f cm long after", loops, moved, left)
+	}
 }

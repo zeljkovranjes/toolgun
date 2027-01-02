@@ -83,6 +83,8 @@ Film :: struct {
 	codec:        Film_Codec,
 	// File names taken, so that two clips never share one.
 	taken:        [dynamic]string,
+	// The clips' files, open from one clip to the next.
+	files:        Clip_Files,
 }
 
 // Times the renderer draws finer than the picture, each way.
@@ -210,21 +212,43 @@ film_open :: proc(s: Services, session: ^Anim_Session, request: Film_Request, al
 film_close :: proc(film: ^Film) {
 	raster.pool_destroy(&film.pool)
 	film_resize(film, 0, 0, 0)
+	clip_files_close(&film.files)
 }
 
-// Films one clip, by its name, and returns what was written and what there is
-// to say; ok is false when a film asked for is not among it. What it takes to
-// do so is freed again.
-film_clip :: proc(s: Services, film: ^Film, name: string, allocator := context.allocator) -> (files: []Film_File, notes: []string, ok: bool) {
+// Films one clip and returns what was written and what there is to say; ok is
+// false when a film asked for is not among it. What it takes to do so is freed
+// again. The clip is one of the session's, by its place or its name.
+film_clip :: proc {
+	film_clip_named,
+	film_clip_at,
+}
+
+film_clip_named :: proc(s: Services, film: ^Film, name: string, allocator := context.allocator) -> (files: []Film_File, notes: []string, ok: bool) {
+	index := named_clip_index(film.session.source, name)
+	if index < 0 {
+		said := make([]string, 1, allocator)
+		said[0] = fmt.aprintf("no clip named %s", name, allocator = allocator)
+		return nil, said, false
+	}
+	return film_clip_at(s, film, index, allocator)
+}
+
+film_clip_at :: proc(s: Services, film: ^Film, index: int, allocator := context.allocator) -> (files: []Film_File, notes: []string, ok: bool) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
 	scratch := virtual.arena_allocator(&arena)
-	takes, _, take_error := anim_takes(s, film.session^, {name}, scratch, additive = true)
+	take: domain.Anim_Take
+	note: string
+	{
+		context.allocator = scratch
+		take, note, _ = anim_read(s, film.session^, &film.files, index, true)
+	}
+	name := film.session.source.clips[index].name
 	list := make([dynamic]Film_File, allocator)
 	said := make([dynamic]string, allocator)
-	if take_error != "" || len(takes) == 0 {
-		append(&said, take_error != "" ? strings.clone(take_error, allocator) : fmt.aprintf("%s cannot be read", name, allocator = allocator))
+	if note != "" {
+		append(&said, strings.clone(note, allocator))
 		return nil, said[:], false
 	}
 	ok = true
@@ -237,7 +261,7 @@ film_clip :: proc(s: Services, film: ^Film, name: string, allocator := context.a
 		append(list, file)
 		return true
 	}
-	shot := shot_of(film, takes[0], scratch)
+	shot := shot_of(film, take, scratch)
 	stem := film_name(film, name, allocator)
 	r := film.request
 	if .Mp4 in r.outputs && film.ffmpeg != "" {
