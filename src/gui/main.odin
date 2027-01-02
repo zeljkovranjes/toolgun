@@ -472,6 +472,10 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 				return true
 			}
 			window_close(w.kind)
+		// A key that is held down presses a button once.
+		if event.key.repeat && (event.key.key == sdl.K_RETURN || event.key.key == sdl.K_KP_ENTER || event.key.key == sdl.K_SPACE) {
+			return true
+		}
 			return true
 		}
 		switch event.key.key {

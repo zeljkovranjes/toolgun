@@ -378,6 +378,9 @@ project_moving :: proc() {
 	s := &app.project
 	note, action := "", ""
 	held := s.moving != nil && sync.atomic_load(&s.moving.switching.held)
+	if !held {
+		s.held_at = ui.last_frame
+	}
 	switch {
 	case held:
 		note, action = "Movie Maker has a change that is not applied.", "Close anyway"
@@ -402,10 +405,12 @@ project_moving :: proc() {
 			label(note, ui.theme.text, SIZE_SMALL)
 		}
 		if action != "" && button("project-moving-stop", action) {
-			if held {
-				sync.atomic_store(&s.moving.switching.anyway, true)
-			} else {
+			switch {
+			case !held:
 				job_drop(&s.moving)
+			case answer_counts(s.held_at):
+				// The button said "Leave it open" until now.
+				sync.atomic_store(&s.moving.switching.anyway, true)
 			}
 		}
 	}

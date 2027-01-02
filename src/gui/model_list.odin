@@ -189,6 +189,8 @@ Model_Waiting :: struct {
 	// What it would take the place of.
 	current: string,
 	open:    proc(path: string),
+	// When it was asked about.
+	at:      u64,
 }
 
 model_lists: [Model_List_Id]Model_List
@@ -654,7 +656,7 @@ model_open_waits :: proc(id: Model_List_Id, path, current: string, open: proc(pa
 		return false
 	}
 	w := &windows[MODEL_LISTS[id].window]
-	l.waiting = {strings.clone(path, w.ctx.allocator), strings.clone(current, w.ctx.allocator), open}
+	l.waiting = {strings.clone(path, w.ctx.allocator), strings.clone(current, w.ctx.allocator), open, w.last_frame}
 	w.again = true
 	return true
 }
@@ -676,7 +678,7 @@ model_lists_ask :: proc() {
 			if banner(.Warning) {
 				glyph(.Warning)
 				banner_body(fmt.tprintf("model-ask-%d", int(id)), model_question(l.waiting))
-				agreed = button("model-ask-open", "Open it", .Primary, index = u32(id))
+				agreed = button("model-ask-open", "Open it", .Primary, index = u32(id)) && answer_counts(l.waiting.at)
 				if button("model-ask-stay", "Keep working", index = u32(id)) {
 					l.waiting = {}
 					ui.again = true

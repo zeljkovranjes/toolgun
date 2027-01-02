@@ -106,9 +106,11 @@ Publish_State :: struct {
 	note:         Field,
 	licence:      int,
 	licence_menu: bool,
-	// The update the button was pressed for once: it goes to everyone, so it is
-	// pressed twice.
-	sure:         string,
+	// What the button was pressed for once, and when: an update goes to everyone,
+	// so it is pressed twice, and a question may come first. Anything else said
+	// since drops it.
+	said:         string,
+	said_at:      u64,
 	// What the address holds: the lookup under way, its address, the last done.
 	lookup:       ^Job,
 	lookup_key:   string,
@@ -253,7 +255,6 @@ publish_open_file :: proc(path: string) {
 	job_drop(&s.opening)
 	s.path = publish_text(path)
 	s.error = ""
-	s.asking = .None
 	job := job_new(.Publish_Open)
 	job.path = job_text(job, path)
 	job.again = again
@@ -729,16 +730,46 @@ publish_blocked :: proc() -> string {
 	return ""
 }
 
-// Publish pressed: the ragdoll question first when it applies.
+// What a press is for: the model, the address and what the button says.
+@(private = "file")
+publish_asks :: proc() -> string {
+	s := &app.publish
+	text, _, _ := publish_says()
+	return fmt.tprintf("%s\n%s\n%s\n%s", s.path, publish_team_ident(), strings.trim_space(field_text(&s.ident)), text)
+}
+
+// The press is taken, and waits for another or for an answer.
+@(private = "file")
+publish_ask :: proc(question := Publish_Question.None) {
+	s := &app.publish
+	s.said, s.said_at, s.asking = publish_text(publish_asks()), ui.last_frame, question
+}
+
+// Lets go of a press that was for something else than there is now.
+@(private = "file")
+publish_said_check :: proc() {
+	s := &app.publish
+	if s.said != "" && (publish_blocked() != "" || s.said != publish_asks()) {
+		s.said, s.asking = "", .None
+	}
+}
+
+// Publish pressed: once more for an update, then the ragdoll question when it
+// applies.
 publish_press :: proc() {
 	s := &app.publish
+	publish_said_check()
 	if s.sending != nil || publish_blocked() != "" {
 		return
 	}
-	text, told, _ := publish_says()
-	if told == .Updates && s.sure != text {
-		s.sure = publish_text(text)
-		return
+	if _, told, _ := publish_says(); told == .Updates {
+		if s.said == "" {
+			publish_ask()
+			return
+		}
+		if !answer_counts(s.said_at) {
+			return
+		}
 	}
 	check := publish_check()
 	question := Publish_Question.None
@@ -752,13 +783,17 @@ publish_press :: proc() {
 		publish_start(question, add)
 		return
 	}
-	s.asking = question
+	publish_ask(question)
 }
 
 // The question answered: kept for the model, then on to publish.
 publish_answer :: proc(add: bool) {
 	s := &app.publish
+	publish_said_check()
 	question := s.asking
+	if question == .None || !answer_counts(s.said_at) {
+		return
+	}
 	context.allocator = windows[.Main].ctx.allocator
 	if s.path not_in publish_answers {
 		publish_answers[strings.clone(s.path)] = add
@@ -771,7 +806,7 @@ publish_answer :: proc(add: bool) {
 @(private = "file")
 publish_start :: proc(question: Publish_Question, add: bool) {
 	s := &app.publish
-	s.asking = .None
+	s.said, s.asking = "", .None
 	check := publish_check()
 	team := publish_team_ident()
 	job := job_new(.Publish_Send)
@@ -789,7 +824,6 @@ publish_start :: proc(question: Publish_Question, add: bool) {
 		license   = presenters.PUBLISH_LICENCES[s.licence].value,
 	}
 	_, j.request.told, _ = publish_says()
-	s.sure = ""
 	if s.picture == "" {
 		j.pixels, j.side = publish_picture_pixels(job_allocator(job)), PICTURE_SIDE
 		if j.pixels == nil {
@@ -894,6 +928,7 @@ publish_frame :: proc() {
 		clear(&ui.drops)
 		ui.dropped = ""
 	}
+	publish_said_check()
 	switch {
 	case act(.Open):
 		dialog_open_file(.Publish_Model)
@@ -905,7 +940,7 @@ publish_frame :: proc() {
 			focus_on(clay.ID("publish-go"))
 		}
 	case s.asking != .None && key_pressed(sdl.K_ESCAPE):
-		s.asking = .None
+		s.said, s.asking = "", .None
 	}
 	t := ui.theme
 	if clay.UI(clay.ID("publish-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.dragging ? t.selection : t.background}) {
@@ -1260,7 +1295,7 @@ publish_action :: proc(blocked: string) {
 						publish_answer(false)
 					}
 					if button("publish-ask-cancel", "Cancel") {
-						s.asking = .None
+						s.said, s.asking = "", .None
 					}
 				}
 			}
@@ -1301,8 +1336,8 @@ publish_action :: proc(blocked: string) {
 		return
 	}
 	foot_state(busy = false)
-	text, told, _ := publish_says()
-	if told == .Updates && s.sure == text && blocked == "" {
+	text, _, _ := publish_says()
+	if s.said != "" {
 		severity(.Warning, "Everyone who uses it gets this one. Press again to send it.", SIZE_SMALL)
 	}
 	if job := publish_found(); job != nil && !job.ok && link("publish-look-again", "Try again", size = SIZE_SMALL) {

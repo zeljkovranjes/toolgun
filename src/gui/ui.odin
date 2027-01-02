@@ -223,6 +223,15 @@ clicked :: proc(id: clay.ElementId) -> bool {
 	return false
 }
 
+// How long a question stands before an answer to it counts.
+ANSWER_AFTER_MS :: 500
+
+// Whether a press answers what was asked at that time (Ui.last_frame): not the
+// other half of a double-click, nor one that came before it could be read.
+answer_counts :: proc(asked_at: u64) -> bool {
+	return !(ui.released && ui.double) && ui.last_frame - asked_at >= ANSWER_AFTER_MS
+}
+
 hovered :: proc(id: clay.ElementId) -> bool {
 	if ui.inert || !clay.PointerOver(id) {
 		return false

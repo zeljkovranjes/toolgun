@@ -33,6 +33,8 @@ Project_State :: struct {
 	// The editor going from the last project to this one, and why it did not.
 	moving:  ^Job,
 	unmoved: string,
+	// The last frame in which it did not ask about a change.
+	held_at: u64,
 	// The model each window failed to read last: not offered there again.
 	refused:   [Window]string,
 	// The model last worked on while no project is open.
