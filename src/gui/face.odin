@@ -1163,7 +1163,7 @@ face_markers_panel :: proc() {
 	s := &app.face
 	t := ui.theme
 	if column(SPACE_2) {
-		if face_moved_markers() && link("face-markers-reset", "Restore detected markers", size = SIZE_SMALL) {
+		if face_moved_markers() && link("face-markers-reset", "Put the markers back", size = SIZE_SMALL) {
 			s.markers = {}
 			s.stale = true
 		}

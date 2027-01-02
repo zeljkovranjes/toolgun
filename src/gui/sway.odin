@@ -1043,7 +1043,7 @@ sway_chains_panel :: proc() {
 	if row() {
 		section_label("Loose parts")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("sway-detect", "Detect again", size = SIZE_SMALL) {
+		if link("sway-detect", "Find again", size = SIZE_SMALL) {
 			sway_detect(true)
 		}
 		if hovered(clay.ID("sway-detect")) {

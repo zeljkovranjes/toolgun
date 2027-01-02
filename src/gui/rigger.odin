@@ -2300,7 +2300,7 @@ creature_template_editor :: proc(busy: bool) {
 edit_row :: proc() {
 	s := &app.rigger
 	busy := s.working != nil || s.saving != nil
-	if button("rigger-detect-again", "Detect again", enabled = !busy) {
+	if button("rigger-detect-again", "Find again", enabled = !busy) {
 		rigger_reset()
 	}
 }
