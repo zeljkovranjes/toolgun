@@ -37,9 +37,14 @@ FULL_LAND :: f32(6)
 FULL_HIT :: f32(10)
 
 // How far the body has to come down through the air for a landing: more than it
-// does between the strides of a run.
+// does between the strides of a run. In the air for longer than a stride, a
+// little is enough: a horse jumps far and not high.
 @(private = "file")
 LAND_DROP :: f32(.2)
+@(private = "file")
+LAND_LONG_DROP :: f32(.05)
+@(private = "file")
+LAND_LONG :: f32(.3)
 
 // Nothing touches while the lowest skin is this far above the ground.
 @(private = "file")
@@ -134,7 +139,7 @@ anim_steps :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Even
 anim_lands :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Event) {
 	n, k := len(body.skeleton.bones), len(body.outline)
 	top, before: f32
-	air := false
+	air := 0
 	height: f32
 	for f in 0 ..< take.clip.frames {
 		world := take.world[f * n:][:n]
@@ -162,14 +167,14 @@ anim_lands :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Even
 			}
 		}
 		if !stands && low > take.ground + LAND_CLEAR * body.size {
-			top = air ? max(top, height) : height
-			air = true
+			top = air > 0 ? max(top, height) : height
+			air += 1
 			continue
 		}
-		if air && top - height > LAND_DROP * body.size {
+		if air > 0 && top - height > (f32(air) > LAND_LONG * take.clip.fps ? LAND_LONG_DROP : LAND_DROP) * body.size {
 			append(events, Anim_Event{.Land, f, bone, clamp((before - height) * take.clip.fps / (FULL_LAND * body.size), 0, 1), ""})
 		}
-		air = false
+		air = 0
 	}
 }
 
