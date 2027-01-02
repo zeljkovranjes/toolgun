@@ -54,7 +54,7 @@ mdl_scene :: proc(s: Services, path: string, data: []byte, images: bool) -> (sce
 // of +X. Keep a wide T pose across X even when the rig is stripped:
 // the feet of a stylized character need not point forward at all.
 @(private)
-mdl_character :: proc(s: Services, path: string, data: []byte, strip: bool, rotations: ^[]quaternion128 = nil) -> (c: model.Imported_Character, error: string) {
+mdl_character :: proc(s: Services, path: string, data: []byte, strip: bool) -> (c: model.Imported_Character, error: string) {
 	scene: model.Scene
 	scene, c.materials, c.embedded_textures, c.import_warnings, error = mdl_scene(s, path, data, true)
 	if error != "" {return}
@@ -84,15 +84,11 @@ mdl_character :: proc(s: Services, path: string, data: []byte, strip: bool, rota
 	if !strip {
 		world := make([]model.Transform, len(scene.skeleton.bones), context.temp_allocator)
 		model.rest_world(scene.skeleton, world)
-		if rotations != nil {
-			// Rotate the entire bind frame with the same basis as orient().
-			basis: quaternion128 = wide ? quaternion(x = -0.70710678, y = 0, z = 0, w = 0.70710678) : quaternion(x = -0.5, y = -0.5, z = -0.5, w = 0.5)
-			rotations^ = make([]quaternion128, len(world))
-			for transform, i in world {rotations^[i] = basis * transform.rotation}
-		}
+		// Rotate the entire bind frame with the same basis as orient().
+		basis: quaternion128 = wide ? quaternion(x = -0.70710678, y = 0, z = 0, w = 0.70710678) : quaternion(x = -0.5, y = -0.5, z = -0.5, w = 0.5)
 		c.existing_bones = make([]model.Source_Bone, len(world))
 		for bone, i in scene.skeleton.bones {
-			c.existing_bones[i] = {bone.name, bone.parent, orient(world[i].translation, wide) * c.source_unit_cm}
+			c.existing_bones[i] = {bone.name, bone.parent, orient(world[i].translation, wide) * c.source_unit_cm, basis * world[i].rotation}
 		}
 		c.existing_skin = make([][]model.Source_Influence, len(scene.meshes))
 		c.has_existing_skin = true

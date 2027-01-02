@@ -1,10 +1,12 @@
 package tests
 
 import "core:encoding/base64"
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:testing"
@@ -242,6 +244,135 @@ creature_existing_hierarchy_handles_file_order_and_rejects_cycles :: proc(t: ^te
 	c.existing_bones[1].parent = 0
 	testing.expect(t, usecases.rig_load_creature(w, c, .Existing) != "")
 	testing.expect_value(t, w.creature_bones[1].name, "mid")
+}
+
+// A file's own skeleton keeps how its joints are turned in every format, or a
+// clip made for the file bends the result out of shape.
+@(test)
+creature_existing_joints_stay_turned_in_every_output :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	put_file(t, join(folder, "example.sbproj"), `{"Title":"Test","Type":"game","Ident":"test","Org":"local"}`)
+	s := adapters.os_services()
+	c, made := tube()
+	made.bones[0].rotation = domain.rig_q_axis_angle({1, 0, 0}, -.7)
+	made.bones[2].name = "head"
+	glb, _, glb_error := domain.rig_export_gltf(c, made, "", c.materials, true, {})
+	testing.expect_value(t, glb_error, "")
+	plain, plain_error := domain.rig_export_fbx(c, made, c.materials)
+	testing.expect_value(t, plain_error, "")
+	turned, turned_rig := domain.rig_z_up(c, made)
+	standing, standing_error := domain.rig_export_fbx(&turned, &turned_rig, c.materials, z_up = true)
+	testing.expect_value(t, standing_error, "")
+
+	// A clip that bends every joint, as it is keyed: against the parent.
+	pose :: proc(skeleton: model.Skeleton, bend: bool, allocator := context.allocator) -> []model.Transform {
+		skeleton := skeleton
+		skeleton.bones = slice.clone(skeleton.bones, allocator)
+		if bend {
+			for &b in skeleton.bones {
+				if b.name == "pelvis" || b.name == "head" {
+					b.rest.rotation = b.rest.rotation * domain.rig_q_axis_angle({0, 0, 1}, .6)
+				}
+			}
+		}
+		world := make([]model.Transform, len(skeleton.bones), allocator)
+		model.rest_world(skeleton, world)
+		return world
+	}
+	wanted: model.Skeleton
+	wanted.bones = make([]model.Bone, len(made.bones))
+	for b, i in made.bones {
+		position, rotation := domain.rig_bone_local(made, i)
+		wanted.bones[i] = {b.name, b.parent, {position / 100, rotation, 1}}
+	}
+	for source, k in ([?]struct {
+			name: string,
+			data: []byte,
+		}{{"bind.glb", glb}, {"bind.fbx", plain}, {"standing.fbx", standing}}) {
+		path := join(folder, "source", source.name)
+		put_file(t, path, string(source.data))
+		request := usecases.Rig_Request{path = path, creature = .Existing, fingers = {.L = -1, .R = -1}}
+		result, run_error := usecases.rig_run(s, request)
+		if !testing.expect_value(t, run_error, "") {
+			continue
+		}
+		defer usecases.rig_close_character(result.wizard.character)
+		out := join(folder, "Assets", fmt.tprintf("out%d", k))
+		files, save_error := usecases.rig_export(s, result.wizard.character, result.wizard.rig, {"kept", out, {.Fbx, .Glb, .Gltf, .Vmdl}}, allow_deformation_errors = true, meshopt = true)
+		if !testing.expect_value(t, save_error, "") || !testing.expect_value(t, len(files), 4) {
+			continue
+		}
+		for file in files {
+			opened, open_error := usecases.retarget_open(s, file)
+			testing.expect_value(t, open_error, "")
+			unit := strings.has_suffix(file, ".vmdl") ? f32(.0254) : opened.skeleton.unit_meters
+			for bend in ([2]bool{false, true}) {
+				have, want := pose(opened.skeleton, bend), pose(wanted, bend)
+				for b, i in wanted.bones {
+					found := -1
+					for other, j in opened.skeleton.bones {
+						found = other.name == b.name ? j : found
+					}
+					if !testing.expectf(t, found >= 0, "%s from %s lacks %s", filepath.base(file), source.name, b.name) {
+						continue
+					}
+					at, turn := have[found].translation * unit, have[found].rotation
+					testing.expectf(t, domain.rig_distance(at, want[i].translation) < 1e-4, "%s from %s, bent %v: %s is at %v, not %v", filepath.base(file), source.name, bend, b.name, at, want[i].translation)
+					testing.expectf(t, abs(domain.rig_q_dot(turn, want[i].rotation)) > .99999, "%s from %s, bent %v: %s is turned %v, not %v", filepath.base(file), source.name, bend, b.name, turn, want[i].rotation)
+				}
+			}
+		}
+	}
+}
+
+// Turning the model to the front turns its joints along, a template brings them
+// back, and the root put above several is where their clips expect none.
+@(test)
+creature_existing_joints_turn_with_the_model :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	tilt := domain.rig_q_axis_angle({1, 0, 0}, .5)
+	c, _ := tube()
+	c.existing_bones = {{"base", -1, {0, 10, 0}, tilt}, {"tip", 0, {0, 140, 0}, 1}, {"prop", -1, {5, 60, 0}, tilt}}
+	domain.rig_creature_orient(c, .Existing, .Pos_X)
+	w := domain.rig_wizard_make(nil)
+	if !testing.expect_value(t, usecases.rig_load_creature(w, c, .Existing), "") {
+		return
+	}
+	// What pointed along +X points along +Z now.
+	front := domain.rig_rotate(w.creature_bones[2].rotation, {1, 0, 0})
+	testing.expectf(t, domain.rig_distance(front, {0, 0, 1}) < 1e-5, "the tip faces %v", front)
+	testing.expect_value(t, w.creature_bones[0].position, [3]f32{})
+	testing.expect_value(t, domain.rig_wizard_continue(w), "")
+	for row in w.rig.weights[0] {
+		for influence in row {
+			testing.expect(t, influence.bone != 0, "the root above the file's own moves the skin")
+		}
+	}
+	name, added := domain.rig_creature_add_bone(w, "base", "fin")
+	testing.expect_value(t, added, "")
+	path := join(folder, "template.json")
+	testing.expect_value(t, usecases.rig_save_creature_template(s, w, path), "")
+	again := domain.rig_wizard_make(nil)
+	testing.expect_value(t, usecases.rig_load_creature(again, c, .Existing), "")
+	testing.expect_value(t, usecases.rig_apply_creature_template(s, again, path), "")
+	for b, i in again.creature_bones {
+		kept := w.creature_bones[i]
+		testing.expectf(t, abs(domain.rig_q_dot(b.rotation, kept.rotation)) > .99999, "the template turned %s", b.name)
+		if b.name == name {
+			testing.expect_value(t, kept.rotation, w.creature_bones[kept.parent].rotation)
+		}
+	}
 }
 
 @(test)

@@ -646,7 +646,9 @@ character_from_document :: proc(document: ^Document, name, source_path: string, 
 		if _, has := object_get(nodes[n], "name"); !has {
 			bone_name = strings.concatenate({"node_", int_text(n)})
 		}
-		bones[i] = {name = bone_name, parent = parent < 0 ? -1 : bone_nodes[parent] - 1, position = {worlds[n][3, 0], worlds[n][3, 1], worlds[n][3, 2]} * 100}
+		// worlds are for row vectors.
+		world := model.transform_from_matrix(linalg.transpose(worlds[n]))
+		bones[i] = {name = bone_name, parent = parent < 0 ? -1 : bone_nodes[parent] - 1, position = world.translation * 100, rotation = world.rotation}
 	}
 	c.existing_bones = bones
 	if has_skin {

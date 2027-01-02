@@ -27,9 +27,9 @@ Rig_Bone_Edit :: struct {
 }
 
 @(private)
-creature_add :: proc(bones: ^[dynamic]Rig_Bone, name: string, parent: int, position: [3]f32) -> int {
+creature_add :: proc(bones: ^[dynamic]Rig_Bone, name: string, parent: int, position: [3]f32, rotation: quaternion128 = 1) -> int {
 	id := strings.clone(name)
-	append(bones, Rig_Bone{role = id, name = id, parent = parent, position = position, rotation = 1, deform = true})
+	append(bones, Rig_Bone{role = id, name = id, parent = parent, position = position, rotation = rotation, deform = true})
 	return len(bones^) - 1
 }
 
@@ -53,12 +53,10 @@ creature_import_bones :: proc(c: ^Rig_Character) -> ([]Rig_Bone, string) {
 	order := make([]int, len(src), context.temp_allocator)
 	bones := make([dynamic]Rig_Bone, 0, len(src)+1)
 	if roots > 1 {
-		for b in src {
-			if b.parent < 0 {
-				creature_add(&bones, "armature_root", -1, b.position)
-				break
-			}
-		}
+		// At the origin and unturned, so that what a clip of the file says of
+		// its roots still holds under it. It moves no skin of its own.
+		creature_add(&bones, "armature_root", -1, {})
+		bones[0].deform = false
 	}
 	left := len(src)
 	for left > 0 {
@@ -68,7 +66,7 @@ creature_import_bones :: proc(c: ^Rig_Character) -> ([]Rig_Bone, string) {
 				continue
 			}
 			parent := b.parent >= 0 ? order[b.parent]-1 : (roots > 1 ? 0 : -1)
-			order[i] = creature_add(&bones, b.name, parent, b.position) + 1
+			order[i] = creature_add(&bones, b.name, parent, b.position, b.rotation) + 1
 			left -= 1
 		}
 		if left == before {
@@ -92,7 +90,7 @@ rig_creature_replace :: proc(w: ^Rig_Wizard, kind: Creature_Kind, bones: []Rig_B
 		if b.parent < -1 || b.parent >= i || !rig_finite(b.position) || b.name == "" || b.role != b.name || strings.contains_any(b.name, "\r\n\t\x00") {
 			return "Invalid creature joint name, position or parent."
 		}
-		p.bones[i] = {role = b.role, name = b.name, parent = b.parent < 0 ? "" : bones[b.parent].role, required = true, deform = true}
+		p.bones[i] = {role = b.role, name = b.name, parent = b.parent < 0 ? "" : bones[b.parent].role, required = true, deform = b.deform}
 	}
 	if problem := rig_profile_validate(p); problem != "" {
 		return problem
@@ -238,7 +236,7 @@ rig_creature_add_bone :: proc(w: ^Rig_Wizard, parent, name: string, allocator :=
 			step = rig_normalize(d) * min(rig_length(d), height*.15)
 		}
 	}
-	bones[len(bones)-1] = {role = role, name = role, parent = i, position = b.position+step, rotation = 1, deform = true}
+	bones[len(bones)-1] = {role = role, name = role, parent = i, position = b.position+step, rotation = b.rotation, deform = true}
 	if error = rig_creature_replace(w, w.creature, bones, false); error != "" {
 		return "", error
 	}

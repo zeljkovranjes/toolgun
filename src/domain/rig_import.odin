@@ -337,8 +337,10 @@ reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
 		axis = turn_point(turn, axis)
 	}
 	character.file_axes = axes
+	rotation := rig_q_from_rows(turn_point(turn, {1, 0, 0}), turn_point(turn, {0, 1, 0}), turn_point(turn, {0, 0, 1}))
 	for &b in character.existing_bones {
 		b.position = turn_point(turn, b.position)
+		b.rotation = rotation * b.rotation
 	}
 	for m in character.meshes {
 		for &p in m.vertices {
