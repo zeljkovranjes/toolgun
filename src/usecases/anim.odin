@@ -30,9 +30,17 @@ ANIM_CONTRACT_EXTENSION :: ".anim.json"
 // folders besides its own; images reads its textures as well, to draw it.
 anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path, engine_path: string, allocator := context.allocator, images := false) -> (session: Anim_Session, error: string) {
 	context.allocator = allocator
-	opened, open_error := ragdoll_open(s, path, engine_path, images = images)
-	if open_error != "" {
-		return {}, open_error
+	opened: Ragdoll_Session
+	if strings.equal_fold(filepath.ext(path), ".bvh") {
+		// Bones alone: looked at without weights or skin.
+		opened.source, error = retarget_open(s, path, images = false)
+		opened.mapping, _ = retarget_detect(s, opened.source.skeleton, retarget_presets(s, context.temp_allocator))
+		opened.unit_meters = opened.source.skeleton.unit_meters
+	} else {
+		opened, error = ragdoll_open(s, path, engine_path, images = images)
+	}
+	if error != "" {
+		return {}, error
 	}
 	session.source, session.mapping = opened.source, opened.mapping
 	notes := make([dynamic]string)
@@ -58,10 +66,14 @@ anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path
 	} else if contract_path != "" {
 		return {}, fmt.aprintf("cannot read %s", contract_path)
 	}
-	fit_error: string
-	session.ragdoll, _, fit_error = ragdoll_fit(opened, {no_hitboxes = true})
-	if fit_error != "" {
-		append(&notes, fmt.aprintf("no weights: %s", fit_error))
+	if len(opened.source.meshes) == 0 {
+		append(&notes, strings.clone("no skin: only the bones are looked at"))
+	} else {
+		fit_error: string
+		session.ragdoll, _, fit_error = ragdoll_fit(opened, {no_hitboxes = true})
+		if fit_error != "" {
+			append(&notes, fmt.aprintf("no weights: %s", fit_error))
+		}
 	}
 	anim_read_body(&session, contract)
 	session.notes = notes[:]
@@ -77,7 +89,7 @@ anim_read_body :: proc(session: ^Anim_Session, contract: domain.Anim_Contract, a
 	if hips < 0 {
 		hips = len(profile.trunk) > 0 && len(profile.trunk[0].bones) > 0 ? profile.trunk[0].bones[0] : 0
 	}
-	session.body = domain.anim_body(source.skeleton, source.standing, source.meshes, profile, hips, session.ragdoll, contract)
+	session.body = domain.anim_body(source.skeleton, source.standing, source.meshes, profile, hips, session.ragdoll, contract, source.kind == .VMDL)
 	// The file has millimetres of this model; the rules have shares of it.
 	if size := domain.anim_mm(session.body, session.body.size); size > 0 {
 		l := &session.body.contract.limits
@@ -157,7 +169,7 @@ anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator
 			append(&said, fmt.aprintf("%s is added onto other clips: not checked by itself", c.name))
 			continue
 		}
-		clip, clip_error := retarget_load_clip(s, session.source, i)
+		clip, clip_error := retarget_load_clip(s, session.source, i, own_rate = true)
 		if clip_error != "" {
 			append(&said, fmt.aprintf("%s: %s", c.name, clip_error))
 			continue
@@ -329,14 +341,17 @@ anim_contract_text :: proc(session: Anim_Session, takes: []domain.Anim_Take, all
 		append(&inside, jsondoc.Array(slice.clone_to_dynamic([]jsondoc.Value{pair[0], pair[1]})))
 	}
 	jsondoc.set(&doc, "inside", inside)
-	limits := domain.anim_limits(body.contract.limits)
+	// Only limits of the user's own: one that stands here is meant as said.
+	limits := body.contract.limits
 	size := domain.anim_mm(body, body.size)
 	for v in ([?]^f32{&limits.shake, &limits.jolt, &limits.slide, &limits.float, &limits.floor, &limits.through, &limits.seam, &limits.join}) {
 		v^ *= size
 	}
 	table: jsondoc.Object
 	for value, i in limit_values(&limits) {
-		jsondoc.set(&table, LIMIT_KEYS[i], number(value^))
+		if value^ > 0 {
+			jsondoc.set(&table, LIMIT_KEYS[i], number(value^))
+		}
 	}
 	jsondoc.set(&doc, "limits", table)
 	clips: jsondoc.Object

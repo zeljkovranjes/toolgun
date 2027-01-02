@@ -69,7 +69,7 @@ hold_buttons: struct {
 
 @(private = "file")
 button_watch :: proc "c" (_: rawptr, event: ^sdl.Event) -> bool {
-	if event.type == .MOUSE_BUTTON_DOWN && event.button.windowID == windows[.Hold].id {
+	if event.type == .MOUSE_BUTTON_DOWN && event.button.windowID == windows[.Hold].id && !windows[.Hold].hidden {
 		hold_buttons.right ||= event.button.button == sdl.BUTTON_RIGHT
 		hold_buttons.middle ||= event.button.button == sdl.BUTTON_MIDDLE
 	}

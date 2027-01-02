@@ -73,7 +73,7 @@ asset_check_shot_start :: proc() {
 }
 
 asset_check_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Asset_Check && check_shot.phase < 5
+	return shot.path != "" && shot.asked == .Asset_Check && check_shot.phase < 5
 }
 
 asset_check_shot_drive :: proc() {
