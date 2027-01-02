@@ -79,14 +79,14 @@ Anim_Limits :: struct {
 }
 
 ANIM_LIMITS :: Anim_Limits {
-	shake   = .002,
-	jolt    = .012,
+	shake   = .012,
+	jolt    = .06,
 	slide   = .03,
-	float   = .03,
+	float   = .04,
 	twist   = 15,
-	floor   = .015,
-	through = .015,
-	seam    = .006,
+	floor   = .03,
+	through = .05,
+	seam    = .01,
 	join    = .02,
 	balance = .25,
 	fall    = 3,
@@ -114,10 +114,60 @@ anim_limits :: proc(own: Anim_Limits) -> (limits: Anim_Limits) {
 	return
 }
 
+// Times over its limit at which something is a fault and no longer a warning,
+// set so that the s&box install's own clips and good motion capture have none
+// that an eye would not find too.
+@(private = "file")
+CLEARLY := #partial [Anim_Kind]f32 {
+	.Shake   = 2.5,
+	.Jolt    = 4,
+	.Slide   = 3.5,
+	.Float   = 3.5,
+	.Floor   = 2.7,
+	.Through = 2.6,
+	.Seam    = 5,
+}
+
+// How bad a value over its limit is. A limit of the user's own is meant as it
+// is said.
+@(private = "file")
+anim_grade :: proc(kind: Anim_Kind, value, limit, own: f32) -> Anim_Severity {
+	return own > 0 || value > limit * CLEARLY[kind] ? .Fault : .Warning
+}
+
+// Whether a clip is a set of poses, one a frame, as an aim matrix or a sheet
+// of hand poses is: between its frames there is no motion to judge.
+anim_is_poses :: proc(body: Anim_Body, take: Anim_Take) -> bool {
+	name := strings.to_lower(take.clip.name, context.temp_allocator)
+	for word in ([?]string{"matrix", "handposes", "hand_poses"}) {
+		if strings.contains(name, word) {
+			return true
+		}
+	}
+	frames, n := take.clip.frames, len(body.skeleton.bones)
+	if frames < 3 {
+		return true
+	}
+	// Most frames a jump away from both their neighbours.
+	jumps := 0
+	for f in 1 ..< frames - 1 {
+		far: f32
+		for b in 0 ..< n {
+			p := take.world[f * n + b].translation
+			far = max(far, linalg.length(take.world[(f + 1) * n + b].translation - 2 * p + take.world[(f - 1) * n + b].translation))
+		}
+		jumps += int(far > .35 * body.size)
+	}
+	return jumps * 2 > frames
+}
+
 // Everything wrong with one clip by itself. What it joins is anim_joins'.
 anim_check :: proc(body: Anim_Body, take: Anim_Take, allocator := context.allocator) -> []Anim_Finding {
 	found := make([dynamic]Anim_Finding, allocator)
 	if take.clip.frames < 2 || body.size <= 0 {
+		return found[:]
+	}
+	if anim_is_poses(body, take) {
 		return found[:]
 	}
 	limits := anim_limits(body.contract.limits)
@@ -143,10 +193,20 @@ anim_check :: proc(body: Anim_Body, take: Anim_Take, allocator := context.alloca
 @(private = "file")
 STRUCK :: f32(.05)
 
-// Turns back and forth in a row that make a tremble: two whole swings. A
-// quick move turns round once, a blow and its rebound twice.
+// Changes of speed back and forth in a row that make a tremble: two whole
+// swings, in which the bone itself turns back at least REVERSALS times. A
+// quick move turns round once, a blow and its rebound twice, and a leg swung
+// through in a few frames of a slow clip changes speed back and forth without
+// ever turning back. ROUGH of them are a tremble whatever they ride on.
 @(private = "file")
 SWINGS :: 4
+// Times faster than any frame around it that a kick is.
+@(private = "file")
+STANDS_OUT :: f32(2)
+@(private = "file")
+REVERSALS :: 3
+@(private = "file")
+ROUGH :: 8
 
 @(private = "file")
 anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, found: ^[dynamic]Anim_Finding) {
@@ -170,22 +230,25 @@ anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 	// its farthest skin is thrown: change[f] is what frame f does to it.
 	change := make([][3]f32, frames, context.temp_allocator)
 	size := make([]f32, frames, context.temp_allocator)
+	// The move itself from each frame to the next.
+	moved := make([][3]f32, frames, context.temp_allocator)
 	near := make([dynamic]f32, context.temp_allocator)
 	for bone, b in body.skeleton.bones[:min(n, len(body.skeleton.bones))] {
 		reach := body.reach[b]
-		if reach <= 0 {
+		if reach <= 0 || !body.seen[b] {
 			continue
 		}
 		change[0], change[frames - 1] = {}, {}
 		size[0], size[frames - 1] = 0, 0
 		root := bone.parent < 0 || b == body.hips
-		for f in 1 ..< frames - 1 {
-			q0, q1, q2 := clip.rotations[(f - 1) * n + b], clip.rotations[f * n + b], clip.rotations[(f + 1) * n + b]
-			change[f] = (rotation_vector(q2 * conj(q1)) - rotation_vector(q1 * conj(q0))) * reach
+		for f in 0 ..< frames - 1 {
+			moved[f] = rotation_vector(clip.rotations[(f + 1) * n + b] * conj(clip.rotations[f * n + b])) * reach
 			if root {
-				t0, t1, t2 := clip.translations[(f - 1) * n + b], clip.translations[f * n + b], clip.translations[(f + 1) * n + b]
-				change[f] += t2 - 2 * t1 + t0
+				moved[f] += clip.translations[(f + 1) * n + b] - clip.translations[f * n + b]
 			}
+		}
+		for f in 1 ..< frames - 1 {
+			change[f] = moved[f] - moved[f - 1]
 			size[f] = linalg.length(change[f])
 		}
 		least := limits.shake * body.size
@@ -206,11 +269,15 @@ anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 			}
 			swings := f - first + 1
 			f += 1
-			if swings >= SWINGS {
+			back := 0
+			for g in first ..< first + swings {
+				back += int(linalg.dot(moved[g - 1], moved[g]) < 0)
+			}
+			if swings >= ROUGH || (swings >= SWINGS && back >= REVERSALS) {
 				// What dangles alone may flutter; what carries others is the body.
 				append(found, Anim_Finding {
 					kind     = .Shake,
-					severity = body.carried[b] > 2 ? .Fault : .Warning,
+					severity = body.carried[b] > 2 ? anim_grade(.Shake, size[worst], least, body.contract.limits.shake) : .Warning,
 					part     = bone.name,
 					first    = first,
 					last     = first + swings - 1,
@@ -220,20 +287,31 @@ anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 				})
 				continue
 			}
-			// A kick stands out from the frames around it; a fast swing has as
-			// much before and after.
+			// A kick stands out from the frames around it, in how fast it goes
+			// and in how that changes; a fast swing has as much before and after.
 			clear(&near)
+			peak, others: f32
 			for g in max(1, first - 5) ..= min(frames - 2, first + swings + 4) {
 				if g < first || g >= first + swings {
 					append(&near, size[g])
 				}
+				if fast := linalg.length(moved[g]); g >= first - 1 && g < first + swings {
+					peak = max(peak, fast)
+				} else {
+					others = max(others, fast)
+				}
 			}
 			slice.sort(near[:])
 			usual := len(near) > 0 ? near[len(near) / 2] : 0
-			if size[worst] > limits.jolt * body.size && size[worst] > 5 * usual && !struck[worst] {
+			if size[worst] > limits.jolt * body.size && size[worst] > 5 * usual && peak > STANDS_OUT * others && !struck[worst] {
+				// A kick comes back to where the bone was; a punch goes one way and
+				// is meant more often than not.
+				there := rotation_vector(clip.rotations[worst * n + b] * conj(clip.rotations[(first - 1) * n + b])) * reach
+				back := rotation_vector(clip.rotations[min(first + swings, frames - 1) * n + b] * conj(clip.rotations[(first - 1) * n + b])) * reach
+				returns := linalg.length(back) < .5 * linalg.length(there)
 				append(found, Anim_Finding {
 					kind     = .Jolt,
-					severity = body.carried[b] > 2 ? .Fault : .Warning,
+					severity = body.carried[b] > 2 && returns ? anim_grade(.Jolt, size[worst], limits.jolt * body.size, body.contract.limits.jolt) : .Warning,
 					part     = bone.name,
 					first    = first,
 					last     = first + swings - 1,
@@ -309,16 +387,19 @@ anim_check_feet :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, f
 				}
 			}
 			twist := (most - least) * math.DEG_PER_RAD
-			add :: proc(found: ^[dynamic]Anim_Finding, kind: Anim_Kind, part: string, first, last, at: int, value, limit: f32) {
+			add :: proc(found: ^[dynamic]Anim_Finding, kind: Anim_Kind, part: string, first, last, at: int, value, limit, own: f32) {
 				if value > limit {
-					append(found, Anim_Finding{kind = kind, severity = .Fault, part = part, first = first, last = last, frame = f32(at), value = value, limit = limit})
+					append(found, Anim_Finding{kind = kind, severity = anim_grade(kind, value, limit, own), part = part, first = first, last = last, frame = f32(at), value = value, limit = limit})
 				}
 			}
-			add(found, .Slide, foot.slot, first, last, slide_at, anim_mm(body, slide), anim_mm(body, limits.slide * body.size))
+			add(found, .Slide, foot.slot, first, last, slide_at, anim_mm(body, slide), anim_mm(body, limits.slide * body.size), body.contract.limits.slide)
 			if !take.rule.uneven {
-				add(found, .Float, foot.slot, first, last, highest_at, anim_mm(body, highest), anim_mm(body, limits.float * body.size))
+				add(found, .Float, foot.slot, first, last, highest_at, anim_mm(body, highest), anim_mm(body, limits.float * body.size), body.contract.limits.float)
 			}
-			add(found, .Twist, foot.slot, first, last, twist_at, twist, limits.twist)
+			// A dancer turns on the ball of a foot: asked about, no fault.
+			if twist > limits.twist {
+				append(found, Anim_Finding{kind = .Twist, severity = body.contract.limits.twist > 0 ? .Fault : .Warning, part = foot.slot, first = first, last = last, frame = f32(twist_at), value = twist, limit = limits.twist})
+			}
 		}
 	}
 }
@@ -328,6 +409,10 @@ anim_check_feet :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, f
 @(private = "file")
 BETWEEN :: 2
 
+// How much deeper than others a leg may be in the trunk.
+@(private = "file")
+FOLDS :: f32(1.5)
+
 @(private = "file")
 anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, found: ^[dynamic]Anim_Finding) {
 	up := body.profile.up
@@ -335,6 +420,19 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 	// Under the floor: the outline's lowest point, halfway between frames too.
 	if k > 0 && !take.rule.uneven {
 		limit := limits.floor * body.size
+		// While nothing stands, as in a jump that ends on lower ground, the floor
+		// is only a guess.
+		add := proc(body: Anim_Body, take: Anim_Take, found: ^[dynamic]Anim_Finding, worst: Anim_Finding) {
+			f := worst
+			stands := len(body.feet) == 0
+			for runs in take.stands {
+				for run in runs {
+					stands ||= f32(run.first) <= f.frame && f.frame <= f32(run.last)
+				}
+			}
+			f.severity = stands ? anim_grade(.Floor, f.value, f.limit, body.contract.limits.floor) : .Warning
+			append(found, f)
+		}
 		worst: Anim_Finding
 		open := false
 		for f in 0 ..< take.clip.frames {
@@ -353,7 +451,7 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 			under := take.ground - low
 			if under > limit {
 				if !open {
-					worst = {kind = .Floor, severity = .Fault, first = f, limit = anim_mm(body, limit)}
+					worst = {kind = .Floor, first = f, limit = anim_mm(body, limit)}
 					open = true
 				}
 				worst.last = f
@@ -361,12 +459,12 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 					worst.value, worst.frame, worst.part = value, at, body.skeleton.bones[body.outline[which].bone].name
 				}
 			} else if open {
-				append(found, worst)
+				add(body, take, found, worst)
 				open = false
 			}
 		}
 		if open {
-			append(found, worst)
+			add(body, take, found, worst)
 		}
 	}
 	if len(body.volumes.parts) < 2 {
@@ -385,8 +483,9 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 	fine := resample_clip(take.clip, take.clip.fps * BETWEEN, 1, context.temp_allocator)
 	pose := body_pose_make(body.volumes, context.temp_allocator)
 	hits := make([dynamic]Body_Hit, context.temp_allocator)
-	close :: proc(found: ^[dynamic]Anim_Finding, f: ^Anim_Finding) {
+	close :: proc(body: Anim_Body, found: ^[dynamic]Anim_Finding, f: ^Anim_Finding) {
 		if f.value > 0 {
+			f.severity = anim_grade(.Through, f.value, f.limit, body.contract.limits.through)
 			append(found, f^)
 			f^ = {}
 		}
@@ -397,16 +496,24 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 		for h in hits {
 			// A pair is one pair whichever of the two is measured.
 			a, b := min(int(h.part), int(h.inside)), max(int(h.part), int(h.inside))
-			if b < 0 || a < 0 || anim_may_touch(body, body.volumes.parts[a].slot, body.volumes.parts[b].slot) {
+			if b < 0 || a < 0 || anim_may_touch(body, anim_part_name(body, a), anim_part_name(body, b)) {
 				continue
 			}
 			at := a * parts + b
+			// A thigh folds into the belly in a crouch, flesh on flesh.
+			most := limit
+			if a == 0 && body.volumes.parts[b].role == .Leg {
+				most *= FOLDS
+				if h.depth <= most {
+					continue
+				}
+			}
 			if seen[at] >= 0 && g - seen[at] > 2 * BETWEEN {
-				close(found, &open[at])
+				close(body, found, &open[at])
 			}
 			f := &open[at]
 			if f.value == 0 {
-				f^ = {kind = .Through, severity = .Fault, first = g / BETWEEN, limit = anim_mm(body, limit)}
+				f^ = {kind = .Through, first = g / BETWEEN, limit = anim_mm(body, most)}
 			}
 			f.last, seen[at] = (g + BETWEEN - 1) / BETWEEN, g
 			if value := anim_mm(body, h.depth); value > f.value {
@@ -416,7 +523,7 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 		}
 	}
 	for &f in open {
-		close(found, &f)
+		close(body, found, &f)
 	}
 	for &f in found {
 		if f.kind == .Through {
@@ -427,12 +534,16 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 
 @(private = "file")
 anim_part_name :: proc(body: Anim_Body, part: int) -> string {
-	return part == 0 ? "trunk" : body.volumes.parts[part].slot
+	if part == 0 {
+		return "trunk"
+	}
+	p := body.volumes.parts[part]
+	role := limb_role_name(p.role)
+	return strings.contains(p.slot, role) ? p.slot : fmt.tprintf("%s %s", p.slot, role)
 }
 
 @(private = "file")
 anim_may_touch :: proc(body: Anim_Body, a, b: string) -> bool {
-	a, b := a == "" ? "trunk" : a, b == "" ? "trunk" : b
 	for pair in body.contract.inside {
 		if (strings.equal_fold(pair[0], a) && strings.equal_fold(pair[1], b)) || (strings.equal_fold(pair[0], b) && strings.equal_fold(pair[1], a)) {
 			return true
@@ -456,6 +567,9 @@ anim_onto :: proc(body: Anim_Body, from, to: Transform) -> (turn: quaternion128,
 anim_apart :: proc(body: Anim_Body, a, b: []Transform) -> (far: f32, bone: int) {
 	turn, move := anim_onto(body, a[body.hips], b[body.hips])
 	for i in 0 ..< len(body.skeleton.bones) {
+		if !body.seen[i] {
+			continue
+		}
 		d := linalg.length(linalg.quaternion128_mul_vector3(turn, a[i].translation) + move - b[i].translation)
 		if d > far {
 			far, bone = d, i
@@ -470,6 +584,11 @@ anim_pose_of :: proc(body: Anim_Body, take: Anim_Take, frame: int) -> []Transfor
 	return take.world[frame * n:][:n]
 }
 
+// An end this far from the beginning (a share of the body's size) is of a clip
+// that was only marked as a loop: models mark jumps and landings too.
+@(private = "file")
+NO_LOOP :: f32(.15)
+
 @(private = "file")
 anim_check_seam :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, found: ^[dynamic]Anim_Finding) {
 	frames := take.clip.frames
@@ -477,15 +596,26 @@ anim_check_seam :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, f
 		return
 	}
 	first, last := anim_pose_of(body, take, 0), anim_pose_of(body, take, frames - 1)
-	gap, bone := anim_apart(body, last, first)
-	// A file may leave out the frame that is its first again: then the gap is
-	// one more frame's move, and no fault.
-	before, _ := anim_apart(body, anim_pose_of(body, take, frames - 2), last)
-	after, _ := anim_apart(body, first, anim_pose_of(body, take, 1))
+	turn, move := anim_onto(body, last[body.hips], first[body.hips])
+	before, after := anim_pose_of(body, take, frames - 2), anim_pose_of(body, take, 1)
 	limit := limits.seam * body.size
-	if gap > limit + 1.5 * max(before, after) {
+	// Each bone by itself: a file may leave out the frame that is its first
+	// again, and then the gap is one more frame of that bone's own move.
+	gap, over: f32
+	bone: int
+	for i in 0 ..< len(body.skeleton.bones) {
+		if !body.seen[i] {
+			continue
+		}
+		far := linalg.length(linalg.quaternion128_mul_vector3(turn, last[i].translation) + move - first[i].translation)
+		step := max(linalg.length(last[i].translation - before[i].translation), linalg.length(after[i].translation - first[i].translation))
+		if far - 1.5 * step > over {
+			gap, over, bone = far, far - 1.5 * step, i
+		}
+	}
+	if over > limit {
 		append(found, Anim_Finding {
-			kind = .Seam, severity = .Fault, part = body.skeleton.bones[bone].name,
+			kind = .Seam, severity = over > NO_LOOP * body.size && take.rule.loops == nil ? .Warning : anim_grade(.Seam, over, limit, body.contract.limits.seam), part = body.skeleton.bones[bone].name,
 			first = 0, last = frames - 1, frame = f32(frames - 1),
 			value = anim_mm(body, gap), limit = anim_mm(body, limit),
 		})
@@ -499,7 +629,7 @@ anim_joins :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.all
 	found := make([dynamic]Anim_Finding, allocator)
 	limit := anim_limits(body.contract.limits).join * body.size
 	for take, i in takes {
-		if take.loops || take.clip.frames < 2 || .Join in take.rule.ignore {
+		if take.loops || anim_is_poses(body, take) || .Join in take.rule.ignore {
 			continue
 		}
 		for end in 0 ..< 2 {
@@ -511,7 +641,7 @@ anim_joins :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.all
 			pose := anim_pose_of(body, take, frame)
 			near, bone, which := max(f32), 0, -1
 			for other, k in takes {
-				if k == i || other.clip.frames < 1 || (said != "" && !strings.equal_fold(other.clip.name, said)) {
+				if k == i || anim_is_poses(body, other) || (said != "" && !strings.equal_fold(other.clip.name, said)) {
 					continue
 				}
 				// A beginning joins an end, or a loop anywhere it may be left;

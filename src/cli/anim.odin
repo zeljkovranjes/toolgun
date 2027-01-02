@@ -21,10 +21,10 @@ anim_command :: proc(s: usecases.Services, args: []string) -> int {
 }
 
 // toolgun anim check MODEL [CLIPS...] [--clips A,B] [--contract FILE]
-// [--save-contract] [--prove] [--json] [--engine DIR]: looks through a model's
+// [--save-contract] [--prove] [--strict] [--json] [--engine DIR]: looks through a model's
 // clips for what an eye would stop at, and exits 1 when something is wrong.
 anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"clips", "contract", "engine"}, max(int), {"save-contract", "prove", "json"})
+	parsed, error, ok := parse_arguments(args, {"clips", "contract", "engine"}, max(int), {"save-contract", "prove", "strict", "json"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -72,7 +72,8 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	for p in proofs {
 		blind += int(p.tried && !p.found)
 	}
-	code := faults + blind > 0 ? EXIT_FAILURE : EXIT_OK
+	_, strict := parsed.flags["strict"]
+	code := faults + blind > 0 || (strict && warnings > 0) ? EXIT_FAILURE : EXIT_OK
 
 	if as_json {
 		doc: jsondoc.Object

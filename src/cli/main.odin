@@ -161,6 +161,8 @@ Usage:
   toolgun hold start FILE --to FOLDER [--clip NAME] [--from SECONDS] [--until SECONDS] [--engine DIR]
   toolgun hold fit FOLDER [--item FILE.hold_item.json]
   toolgun hold save FOLDER --to NEW.fbx|.glb|.gltf [--item FILE.hold_item.json] [--overwrite]
+  toolgun anim check MODEL [CLIPS...] [--clips A,B] [--contract FILE.anim.json] [--save-contract]
+                          [--prove] [--strict] [--json] [--engine DIR]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
                           [--surface NAME] [--no-hitboxes|--keep-hitboxes] [--lists shapes,joints,masses,hitboxes]
@@ -438,6 +440,21 @@ Gameplay (ammo, fire, damage, field of view, third-person hold type) is not made
 travel, its scaling and the weapon grip; --dry-run bakes without writing. api runs
 the library's JSON requests (inspectSource, inspectTarget, convert); mano retargets
 a MANO hand pose onto a rig's hand.
+
+anim check looks through a model's clips for what an eye would stop at: bones that
+tremble or jolt, feet that slide, float or twist while they stand, skin under the
+floor, limbs in each other or in the body (between frames too), loops that do not
+meet, and clips that begin or end in no other clip's pose. CLIPS are files or
+folders with more clips for the same skeleton. Limits follow the model's own size.
+A small fault is a warning, a clear one fails: exit 1 (--strict: warnings too).
+--save-contract writes NAME.anim.json beside the model with the feet, hands and
+clips as found. Correct it there: "feet" and "hands" (bones), "weight_kg",
+"inside" (pairs of parts that may touch), "limits" (shake_mm, jolt_mm, slide_mm,
+float_mm, twist_deg, floor_mm, through_mm, seam_mm, join_mm: a limit you set is
+exact) and per clip "loops", "starts" and "ends" (the clip it joins, or free),
+"uneven" (it stands on stairs or a ledge) and "ignore". It is read on every check.
+--prove spoils the clips in memory, one fault at a time, and fails when one is not
+found.
 
 ragdoll fits physics bodies, joints and hitboxes to a rigged model (a VMDL, FBX,
 glTF/GLB or DMX) so it can ragdoll and take damage. Each body is a capsule (a box
