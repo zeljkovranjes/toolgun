@@ -1264,15 +1264,27 @@ Asset_Undo_Result :: struct {
 	errors:   [dynamic]string,
 }
 
-// Undoes the last fix run of a project: its edits restored, its moved files
-// put back, the files it made removed. The run's folder is kept, marked
-// undone.
-asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Result, error: string) {
-	sbproj, find_error, found := find_project(s, path)
+// The last fix run of a project that is not undone: its folder, "" for none,
+// and how many changes it made to files.
+asset_check_last_fix :: proc(s: Services, path: string, allocator := context.allocator) -> (run: string, changes: int) {
+	sbproj, _, found := find_project(s, path, context.temp_allocator)
 	if !found {
-		return result, find_error
+		return
 	}
-	folder := join({forward(filepath.dir(sbproj)), ".toolgun", "asset-check"})
+	if run = last_fix(s, fixes_folder(sbproj, context.temp_allocator), allocator); run != "" {
+		journal, _ := s.files.read_file(join({run, JOURNAL_FILE}, context.temp_allocator), context.temp_allocator)
+		changes = len(strings.split_lines(strings.trim_right(string(journal), "\r\n"), context.temp_allocator))
+	}
+	return
+}
+
+@(private = "file")
+fixes_folder :: proc(sbproj: string, allocator := context.allocator) -> string {
+	return join({forward(filepath.dir(sbproj)), ".toolgun", "asset-check"}, allocator)
+}
+
+@(private = "file")
+last_fix :: proc(s: Services, folder: string, allocator := context.allocator) -> string {
 	entries, _ := s.files.list_directory(folder, context.temp_allocator)
 	names := make([dynamic]string, context.temp_allocator)
 	for e in entries {
@@ -1281,10 +1293,29 @@ asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Resul
 		}
 	}
 	if len(names) == 0 {
-		return result, fmt.aprintf("no asset check fix to undo in %s", folder)
+		return ""
 	}
 	slice.sort(names[:])
-	run := join({folder, names[len(names) - 1]})
+	return join({folder, names[len(names) - 1]}, allocator)
+}
+
+// Undoes the last fix run of a project: its edits restored, its moved files
+// put back, the files it made removed. The run's folder is kept, marked
+// undone. only names the run that is meant: another one since is not undone in
+// its place.
+asset_check_undo :: proc(s: Services, path: string, only := "") -> (result: Asset_Undo_Result, error: string) {
+	sbproj, find_error, found := find_project(s, path)
+	if !found {
+		return result, find_error
+	}
+	folder := fixes_folder(sbproj)
+	run := last_fix(s, folder)
+	switch {
+	case run == "":
+		return result, fmt.aprintf("no asset check fix to undo in %s", folder)
+	case only != "" && run != only:
+		return result, strings.clone("Another fix was made since. Nothing was undone.")
+	}
 	result.journal = run
 	result.errors = make([dynamic]string)
 	journal := join({run, JOURNAL_FILE}, context.temp_allocator)

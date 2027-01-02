@@ -4,9 +4,11 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
+import "core:time/timezone"
 
 import sdl "vendor:sdl3"
 
+import "../domain"
 import ac "../domain/assetcheck"
 import "../formats/model"
 import "../presenters"
@@ -29,6 +31,8 @@ Asset_Check_Job :: struct {
 	ready:   []bool,
 	fix:     usecases.Asset_Fix_Request,
 	fixed:   usecases.Asset_Fix_Result,
+	// The fix run to undo.
+	run:     string,
 	undone:  usecases.Asset_Undo_Result,
 }
 
@@ -66,6 +70,12 @@ Asset_Check_State :: struct {
 	quarantine_shared: bool,
 	// The findings a fix waits on the user's word for (empty: none).
 	confirm:        [dynamic]int,
+	confirm_at:     u64,
+	// The fix runs made since the window was opened: what Ctrl+Z takes back.
+	own:            [dynamic]string,
+	// An older one that waits for the user's word, and what it is called.
+	older, older_text: string,
+	older_at:       u64,
 	// Thumbnails, one slot per finding.
 	using browser:  Browser,
 }
@@ -150,6 +160,7 @@ asset_check_mode :: proc(model_mode: bool) {
 	s.model_mode = model_mode
 	job_drop(&s.scanning)
 	clear(&s.confirm)
+	s.older = ""
 	s.finding = -1
 	s.only_fixable = false
 	s.hidden = {}
@@ -176,6 +187,7 @@ asset_check_scan :: proc() {
 		return
 	}
 	clear(&s.confirm)
+	s.older = ""
 	job_drop(&s.scanning)
 	delete(s.error)
 	s.error = ""
@@ -240,7 +252,7 @@ asset_check_job_run :: proc(job: ^Job, s: usecases.Services) {
 		c.fixed, job.error = usecases.asset_check_fix(s, report, c.fix, &job.progress)
 		job.ok = job.error == ""
 	case .Asset_Check_Undo:
-		c.undone, job.error = usecases.asset_check_undo(s, c.request.path)
+		c.undone, job.error = usecases.asset_check_undo(s, c.request.path, c.run)
 		job.ok = job.error == "" && len(c.undone.errors) == 0
 	}
 }
@@ -272,6 +284,9 @@ asset_check_poll :: proc() {
 		job_drop(&s.fixed)
 		job_drop(&s.undone)
 		s.fixed, s.fixing = s.fixing, nil
+		if run := s.fixed.asset_check.fixed.journal; run != "" {
+			append(&s.own, strings.clone(run, ui.ctx.allocator))
+		}
 		asset_check_scan()
 	}
 	if s.undoing != nil && job_done(s.undoing) {
@@ -357,6 +372,7 @@ asset_check_ask :: proc(findings: []int) {
 		return
 	}
 	s.review_start = 0
+	s.confirm_at, s.older = ui.last_frame, ""
 	clear(&s.confirm)
 	append(&s.confirm, ..findings)
 	windows[.Asset_Check].again = true
@@ -378,12 +394,53 @@ asset_check_fix_start :: proc() {
 	windows[.Asset_Check].again = true
 }
 
-asset_check_undo_start :: proc() {
+// Fixes what was asked about, once that could be read.
+@(private = "file")
+asset_check_agree :: proc() {
+	if answer_counts(app.asset_check.confirm_at) {
+		asset_check_fix_start()
+	}
+}
+
+@(private = "file")
+asset_check_can_undo :: proc() -> bool {
 	s := &app.asset_check
-	if s.model_mode || s.undoing != nil || s.fixing != nil || s.scanning != nil || len(s.confirm) > 0 || asset_check_project() == "" {
+	return !s.model_mode && s.undoing == nil && s.fixing == nil && s.scanning == nil && len(s.confirm) == 0 && asset_check_project() != ""
+}
+
+// Takes back the last fix when it was made since the window was opened. With
+// older, one from before is asked about; without, it is left alone.
+asset_check_undo_last :: proc(older: bool) {
+	s := &app.asset_check
+	if !asset_check_can_undo() {
+		return
+	}
+	run, changes := usecases.asset_check_last_fix(app.services, asset_check_project(), context.temp_allocator)
+	own := run == ""
+	for made in s.own {
+		own ||= domain.same_path(made, run)
+	}
+	switch {
+	case own && (older || run != ""):
+		// Without one it says so.
+		asset_check_undo_start(run)
+	case older:
+		delete(s.older_text, ui.ctx.allocator)
+		region, _ := timezone.region_load("local", context.temp_allocator)
+		s.older, s.older_at = strings.clone(run, ui.ctx.allocator), ui.last_frame
+		s.older_text = strings.clone(presenters.asset_fix_question(filepath.base(run), region, changes), ui.ctx.allocator)
+	}
+	windows[.Asset_Check].again = true
+}
+
+asset_check_undo_start :: proc(run := "") {
+	s := &app.asset_check
+	if !asset_check_can_undo() {
 		return
 	}
 	job := job_new(.Asset_Check_Undo)
+	job.asset_check.run = job_text(job, run)
+	s.older = ""
 	job.asset_check.request.path = job_text(job, asset_check_project())
 	s.undoing = job_go(job)
 	windows[.Asset_Check].again = true
@@ -458,16 +515,18 @@ asset_check_frame :: proc() {
 		asset_check_scan()
 	case len(app.asset_check.confirm) > 0 && key_pressed(sdl.K_ESCAPE):
 		clear(&s.confirm)
+	case s.older != "" && key_pressed(sdl.K_ESCAPE):
+		s.older = ""
 	case act(.Main):
 		if len(s.confirm) > 0 {
-			asset_check_fix_start()
+			asset_check_agree()
 		} else if fixable := asset_check_fixable(); len(fixable) > 0 {
 			asset_check_ask(fixable)
 		} else if project, contract := asset_check_target(); !asset_check_current() && project != "" && (!s.model_mode || contract != "") && s.scanning == nil {
 			asset_check_scan()
 		}
 	case act(.Undo):
-		asset_check_undo_start()
+		asset_check_undo_last(older = false)
 	}
 	t := ui.theme
 	if clay.UI(clay.ID("check-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
@@ -497,7 +556,7 @@ asset_check_header :: proc() {
 		act_tip(clay.ID("check-choose"), .Open, s.model_mode ? "A model" : "A project")
 		work_file(s.model_mode ? project : report != nil && asset_check_current() ? report.project_dir : project)
 		if !s.model_mode && project != "" && button("check-undo", "Undo fix", enabled = !busy) {
-			asset_check_undo_start()
+			asset_check_undo_last(older = true)
 		}
 		act_tip(clay.ID("check-undo"), .Undo)
 		if report != nil && asset_check_current() && button("check-run", "Check again", enabled = !busy) {
@@ -577,6 +636,9 @@ asset_check_main :: proc() {
 			}
 			if side_foot() {
 				asset_check_outcome()
+				if s.older != "" {
+					asset_check_older()
+				}
 				foot_state(busy)
 				fixable := 0
 				if report != nil && !s.model_mode {
@@ -591,7 +653,7 @@ asset_check_main :: proc() {
 					}
 					act_tip(clay.ID("check-cancel"), .Close)
 					if main_button("check-apply", fmt.tprintf("Fix %s", presenters.plural(len(s.confirm), "problem", "problems")), enabled = asset_check_can_fix()) {
-						asset_check_fix_start()
+						asset_check_agree()
 					}
 				case report == nil:
 					if main_button("check-go", s.model_mode ? "Check model" : "Check project", enabled = (!s.model_mode || contract != "") && !busy) {
@@ -825,6 +887,26 @@ asset_check_confirmation :: proc() {
 					label(fmt.tprintf("%d", i + 1), t.text_muted, SIZE_SMALL, .Regular)
 				}
 				body(break_long_words(plan[i], .Regular, pxu(SIZE_BODY), px(asset_check_list_width() - 72)))
+			}
+		}
+	}
+}
+
+// Whether to undo a fix from before the window was opened.
+@(private = "file")
+asset_check_older :: proc() {
+	s := &app.asset_check
+	if banner(.Warning) {
+		glyph(.Warning)
+		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+			body(s.older_text)
+			if row() {
+				if button("check-older-undo", "Undo it") && answer_counts(s.older_at) {
+					asset_check_undo_start(s.older)
+				}
+				if button("check-older-keep", "Keep it") {
+					s.older = ""
+				}
 			}
 		}
 	}
