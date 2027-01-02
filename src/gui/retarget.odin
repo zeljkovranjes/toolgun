@@ -1093,7 +1093,6 @@ retarget_get_menu :: proc() {
 			s.get_open = false
 			actionmesh_open()
 		}
-		divider()
 		if menu_item("retarget-duo-mode", "Two characters that touch") {
 			s.get_open, s.duo.on = false, true
 			duo_start_ui()
