@@ -533,8 +533,8 @@ model's own. Limits follow the model's own size.
 A small fault is a warning, a clear one fails: exit 1 (--fail-on warning: both,
 never: neither). Exit 3 is a model or clip that could not be read.
 --save-contract writes NAME.anim.json beside the model (or the --contract file) with
-the feet, hands and clips as found; what the file says already stays as it is, and only
-what it lacks is added; a model without clips gets the rest. Correct it there: "feet" and "hands" (bones), "weight_kg",
+the feet, hands and clips as found; what the file says already stays as it is, your comments too, and only
+what it lacks is added, with a copy of it as it was beside it; a model without clips gets the rest. Correct it there: "feet" and "hands" (bones), "weight_kg",
 "inside" (pairs of parts that may touch), "limits" (shake_mm, jolt_mm, flip_deg, slide_mm,
 float_mm, twist_deg, floor_mm, through_mm, seam_mm, join_mm: a limit you set is
 exact) and per clip "loops", "starts" and "ends" (the clip it joins, or free),

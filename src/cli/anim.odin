@@ -62,8 +62,10 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(checked) == 0 && !bare {
 		return anim_none_read(a, session, reader, "check")
 	}
+	backup := ""
 	if save {
-		if save_error := usecases.anim_contract_save(s, session, checked, a.engine); save_error != "" {
+		save_error: string
+		if backup, save_error = usecases.anim_contract_save(s, session, checked, a.engine); save_error != "" {
 			return could_not_run(save_error)
 		}
 	}
@@ -84,6 +86,9 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 		doc: jsondoc.Object
 		jsondoc.set(&doc, "model", a.files[0])
 		jsondoc.set(&doc, "contract", session.contract)
+		if backup != "" {
+			jsondoc.set(&doc, "backup", backup)
+		}
 		list: jsondoc.Array
 		clips: jsondoc.Array
 		for c in checked {
@@ -140,6 +145,9 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	anim_notes_print({session.notes, reader.notes[:], nil})
 	if save {
 		fmt.printfln("saved %s: correct it and check again", session.contract)
+		if backup != "" {
+			fmt.printfln("as it was: %s", backup)
+		}
 	}
 	fmt.printfln("%d clips, %d faults, %d warnings", len(checked), faults, warnings)
 	return anim_read_all(a, session, reader, code)

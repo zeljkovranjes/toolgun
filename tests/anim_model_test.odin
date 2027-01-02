@@ -117,7 +117,7 @@ anim_model_keeps_what_is_said_of_its_clips :: proc(t: ^testing.T) {
 	// A model without clips has a contract all the same.
 	bare, bare_error := usecases.anim_open(s, source, nil, "", "")
 	testing.expect_value(t, bare_error, "")
-	testing.expect_value(t, usecases.anim_contract_save(s, bare, nil, ""), "")
+	contract_kept(t, usecases.anim_contract_save(s, bare, nil, ""))
 	testing.expect(t, strings.contains(read_text(join(folder, "beast.anim.json")), "foot_2_R"))
 
 	path := join(folder, "Assets", "beast.vmdl")
