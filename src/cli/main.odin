@@ -204,6 +204,12 @@ Usage:
                           [--prefab on|off] [--static on|off]
                           [--pieces-only [--keep-settings]]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+  toolgun anim film MODEL [CLIPS...] [--clips A,B] --to DIR [--views front,side,top,quarter]
+                          [--slow 4] [--max-mb 20] [--only mp4,sheet,gif] [--size WxH]
+                          [--marks] [--contract FILE] [--json] [--engine DIR]
+  toolgun anim events MODEL [CLIPS...] [--clips A,B]
+                          [--sound step=PATH.sound,land=PATH.sound,hit=PATH.sound]
+                          [--write] [--contract FILE] [--json] [--engine DIR]
   toolgun face shapes FILE [--engine DIR]
   toolgun face transfer SOURCE TARGET --to NEW.vmdl [--markers FILE] [--save-markers FILE]
                           [--source-front AXIS] [--target-front AXIS] [--only NAME,...]
@@ -744,6 +750,24 @@ tier's GPU time in them with its spread, what it saves against High (or that
 it saves nothing beyond the noise) and its SSIM and PSNR against High; --tune
 moves the values one step by what each tier saves and how far it looks from
 High. --materials points the project's .vmat files at the tiered shader.
+
+anim film makes pictures of a model's clips (all, or those --clips names) without
+an editor, a window or a graphics card: CLIPS are files or folders with more of
+them. Each clip gets an mp4 (from the front and the side at real time, a loop three
+times, then --slow times slower), a sheet of stills with the time on each, and a GIF
+of at most --max-mb megabytes: to be that small it gives up colours, then frames,
+then size, and says so. The planks lie still, so a foot that slides is seen to. The
+camera goes along with a clip that travels and shows how far it went. --marks draws
+what anim check finds: a ring at the bone and the finding, while it lasts. The mp4
+needs ffmpeg: toolgun mocap ffmpeg brings it, or put your own on the PATH.
+
+anim events finds when a clip is heard: steps (a foot comes down), land (the body
+comes down after nothing touched) and hit (a part that moves fast is stopped: a
+punch, a door that shuts), each with its time, bone and a strength from 0 to 1 by
+the speed it had. --write puts them into the model's VMDL, which is backed up
+first: each step as an AE_FOOTSTEP, and the kinds --sound names as
+AE_CL_PLAYSOUND at an attachment on that bone, added where there is none. Writing
+again replaces what it wrote before; events of your own stay.
 
 setup sets s&box up when none is found: through Steam (its native build on
 Linux), or from source with --source (cloned into --folder; by default the
