@@ -535,10 +535,17 @@ anim_find_stands :: proc(body: Anim_Body, take: ^Anim_Take) {
 	options := DEFAULT_FOOT_CONTACTS
 	options.uneven = take.rule.uneven
 	options.uneven_held = .2
-	// Seconds that suit a person are a whole step of something small.
-	quick := min(math.sqrt(body.size * body.meters / 9.81) / .3, 1)
-	options.fill_gap *= quick
-	options.min_contact *= quick
+	// Times and speeds are a person's. Steps take as long as the root of the
+	// size says: what is a gap for one is a whole step of something small, and
+	// a giant's foot goes through the air as slowly for its size as a person's
+	// drags.
+	slow := math.sqrt(body.size * body.meters / 9.81) / .3
+	// Three frames are always filled: that is what one kicked frame takes out
+	// of a stand, and it is no footfall.
+	options.fill_gap *= clamp(slow, min(3 / (take.clip.fps * options.fill_gap), 1), 1)
+	options.toe_speed_scale /= max(slow, 1)
+	options.heel_speed /= max(slow, 1)
+	options.treadmill /= max(slow, 1)
 	found := detect_foot_contacts(body.skeleton, take.clip, body.profile, options, body.standing, context.temp_allocator)
 	for foot, i in body.feet {
 		for leg in found.legs {

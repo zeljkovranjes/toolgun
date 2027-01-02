@@ -926,7 +926,9 @@ public sealed class ToolgunWalk : Component
 				{
 					var late = 2 * MathF.PI * _wag - 0.7f * _tail[i].Late;
 					var wag = Mix( _slow.Tail, _fast.Tail ) * _tail[i].Share * amount;
-					bone.Rotation = axes * Turned( new Vector3( 0, 0.15f * wag * MathF.Sin( 2 * late ), wag * MathF.Sin( late ) ) ) * inner * bone.Rotation;
+					// It stays as high as it is when the hips nod.
+					var nod = _tail[i].Late == 0 ? hips.y : 0;
+					bone.Rotation = axes * Turned( new Vector3( 0, 0.15f * wag * MathF.Sin( 2 * late ) - nod, wag * MathF.Sin( late ) ) ) * inner * bone.Rotation;
 					break;
 				}
 			}

@@ -127,7 +127,7 @@ walk_files :: proc(s: Services, path: string, request: Walk_Request, engine_path
 		switch {
 		case !is_model:
 			if !request.dry_run {
-				error = walk_write_clip(s, session, maker, out, is_dmx)
+				error = walk_write_clip(s, session, maker, out, is_dmx, &notes)
 				if error != "" {
 					return
 				}
@@ -301,7 +301,7 @@ walk_maker_finish :: proc(data: rawptr, k: int, clip: domain.Clip, onto: Retarge
 	maker := (^Walk_Maker)(data)
 	finished = {clip = clip, looping = true, steps = domain.walk_footsteps(maker.body, maker.made)}
 	if maker.goes == .Extract {
-		finished.extract = {bone = onto.skeleton.bones[maker.body.hips].name, tx = true, ty = true, rz = maker.made.pace.turn != 0}
+		finished.extract = {bone = maker.body.body.skeleton.bones[domain.walk_root(maker.body)].name, tx = true, ty = true, rz = maker.made.pace.turn != 0}
 	}
 	return
 }
@@ -324,14 +324,18 @@ walk_new_model :: proc(s: Services, session: Anim_Session, source, out, engine_p
 
 // The clip alone, on its skeleton.
 @(private = "file")
-walk_write_clip :: proc(s: Services, session: Anim_Session, maker: Walk_Maker, out: string, is_dmx: bool) -> (error: string) {
+walk_write_clip :: proc(s: Services, session: Anim_Session, maker: Walk_Maker, out: string, is_dmx: bool, notes: ^[dynamic]string) -> (error: string) {
 	if is_dmx {
 		data := dmx.write_animation(session.source.skeleton, maker.clip, maker.clip.name, allocator = context.temp_allocator)
 		return write_bytes(s, out, data) ? "" : fmt.aprintf("cannot write %s", out)
 	}
 	clips := [1]model.Clip{maker.clip}
 	conversion := Conversion{source = session.source, clips = clips[:], textures_from = session.source.path}
-	_, error = convert_write(s, &conversion, {to = out, animation_only = true})
+	written: Conversion_Written
+	written, error = convert_write(s, &conversion, {to = out, animation_only = true})
+	if written.format == .BVH {
+		append(notes, "a BVH has no bone axes: its bones are straight at rest, so it plays on its own skeleton and is retargeted onto the model")
+	}
 	return
 }
 

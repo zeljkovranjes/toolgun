@@ -319,10 +319,12 @@ walk_body :: proc(body: Anim_Body, allocator := context.allocator) -> (w: Walk_B
 	}
 	if len(w.legs) == 2 {
 		// On two legs the feet go close to one line, as far as they pass.
-		for &leg, i in w.legs {
+		for &leg in w.legs {
 			wide: f32
-			for s in body.feet[i].soles {
-				wide = max(wide, abs(walk_place(w, take.skin[s]).y - leg.home.y))
+			for p, s in body.outline {
+				if anim_below(body.skeleton, p.bone, leg.chain[len(leg.chain) - 1]) {
+					wide = max(wide, abs(walk_place(w, take.skin[s]).y - leg.home.y))
+				}
 			}
 			y := min(abs(leg.home.y), max(.07 * w.height, 1.2 * wide + .02 * w.height))
 			leg.home.y = leg.left ? y : -y
@@ -437,6 +439,11 @@ walk_low :: proc(w: ^Walk_Body, take: Anim_Take) {
 				continue next
 			}
 		}
+		for hand in body.hands {
+			if anim_below(body.skeleton, p.bone, hand.chain[0]) {
+				continue next
+			}
+		}
 		if anim_below(body.skeleton, p.bone, w.hips) {
 			w.clear = min(w.clear, at.z)
 		}
@@ -534,6 +541,8 @@ walk_trunk :: proc(w: Walk_Body) -> []Walk_Trunk {
 walk_arms :: proc(w: ^Walk_Body) -> []Walk_Arm {
 	body := w.body
 	arms := make([dynamic]Walk_Arm)
+	rest := make([]Transform, len(body.skeleton.bones), context.temp_allocator)
+	model.rest_world(body.skeleton, rest)
 	for hand in body.hands {
 		chain := hand.chain
 		if len(chain) < 3 {
@@ -574,6 +583,23 @@ walk_arms :: proc(w: ^Walk_Body) -> []Walk_Arm {
 			turn := rotation_between(w.world[hand.bone].translation - w.world[arm.upper].translation, to)
 			above := w.world[body.skeleton.bones[arm.upper].parent]
 			w.base[arm.upper].rotation = linalg.normalize(conj(above.rotation) * turn * w.world[arm.upper].rotation)
+			anim_world(body.skeleton, w.base, w.world)
+		}
+		// One as long as the body is high is carried bent, or its fingers would
+		// go through the ground.
+		far := linalg.length(rest[hand.bone].translation - rest[arm.lower].translation)
+		for p in body.outline {
+			if anim_below(body.skeleton, p.bone, arm.lower) {
+				far = max(far, linalg.length(p.rest - rest[arm.lower].translation))
+			}
+		}
+		elbow = walk_place(w^, w.world[arm.lower].translation)
+		hangs := linalg.normalize0(w.world[hand.bone].translation - w.world[arm.lower].translation)
+		if room := elbow.z - .2 * shoulder.z; -linalg.dot(hangs, w.axes.z) * far > room {
+			down := clamp(room / far, .1, 1)
+			to := w.axes.x * math.sqrt(1 - down * down) - w.axes.z * down
+			above := w.world[body.skeleton.bones[arm.lower].parent]
+			w.base[arm.lower].rotation = linalg.normalize(conj(above.rotation) * rotation_between(hangs, to) * w.world[arm.lower].rotation)
 			anim_world(body.skeleton, w.base, w.world)
 		}
 		append(&arms, arm)
@@ -1172,7 +1198,10 @@ walk_pose :: proc(w: Walk_Body, p: Walk_Pace, phase: f32, local, world: []Transf
 		for b, k in tail {
 			// Each bone a little later than the one before it.
 			late := 2 * math.PI * phase - .7 * f32(k)
-			turns[b] = {.Added, walk_rotation(w, {0, .15 * p.tail * math.sin(2 * late), p.tail * math.sin(late)} * (f32(k + 1) / f32(len(tail)) / f32(min(len(tail), 4))))}
+			wag := [3]f32{0, .15 * p.tail * math.sin(2 * late), p.tail * math.sin(late)} * (f32(k + 1) / f32(len(tail)) / f32(min(len(tail), 4)))
+			// It stays as high as it is when the hips nod.
+			wag.y -= k == 0 ? hips.y : 0
+			turns[b] = {.Added, walk_rotation(w, wag)}
 		}
 	}
 	for bone, i in skeleton.bones {
@@ -1394,17 +1423,27 @@ walk_quiet :: proc(p: Walk_Pace) -> f32 {
 	return at
 }
 
-// Takes the whole body along, by its hips as every clip that travels does.
+// Takes everything along, from the top: what hangs beside the body, as an IK
+// target does, would else be left behind.
 @(private = "file")
 walk_carry_on :: proc(w: Walk_Body, p: Walk_Pace, seconds: f32, local, world: []Transform) {
-	hips := w.hips
 	turn := [3]f32{0, 0, p.turn * seconds}
-	at := walk_way(p, seconds) + walk_turned(walk_place(w, world[hips].translation), turn)
-	parent := w.body.skeleton.bones[hips].parent
-	above := parent < 0 ? TRANSFORM_IDENTITY : world[parent]
-	local[hips].translation = model.transform_point(model.transform_inverse(above), walk_point(w, at))
-	local[hips].rotation = linalg.normalize(conj(above.rotation) * walk_rotation(w, turn) * world[hips].rotation)
+	for bone, i in w.body.skeleton.bones {
+		if bone.parent < 0 {
+			local[i].translation = walk_point(w, walk_way(p, seconds) + walk_turned(walk_place(w, local[i].translation), turn))
+			local[i].rotation = linalg.normalize(walk_rotation(w, turn) * local[i].rotation)
+		}
+	}
 	anim_world(w.body.skeleton, local, world)
+}
+
+// The bone whose motion is the whole body's in a clip that travels.
+walk_root :: proc(w: Walk_Body) -> int {
+	root := w.hips
+	for w.body.skeleton.bones[root].parent >= 0 {
+		root = w.body.skeleton.bones[root].parent
+	}
+	return root
 }
 
 // What a made walk measures, in millimetres.
