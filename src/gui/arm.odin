@@ -196,6 +196,13 @@ arm_add_files :: proc(paths: []string) {
 		if !(strings.has_suffix(lower, ".fbx") || strings.has_suffix(lower, ".vmdl") || strings.has_suffix(lower, ".vmdl_c")) {
 			continue
 		}
+		known := false
+		for f in s.files {
+			known ||= !f.removed && f.path == path
+		}
+		if known {
+			continue
+		}
 		append(&s.files, Arm_File{path = strings.clone(path, ui.ctx.allocator)})
 		append(&s.rows_of, false)
 		arm_file_read(len(s.files) - 1)
@@ -854,7 +861,7 @@ arm_main :: proc() {
 		of := List_Of {
 			count = len(s.rows), version = u64(len(s.files)) << 32 ~ u64(len(s.rows)),
 			name = proc(_: rawptr, i: int) -> string {r := app.arm.rows[i]; return arm_source_of(r.file).clips[r.clip].name},
-			group = proc(_: rawptr, i: int) -> string {return filepath.base(arm_source_of(app.arm.rows[i].file).path)},
+			group = proc(_: rawptr, i: int) -> string {return arm_file_name(app.arm.rows[i].file)},
 			tick = proc(_: rawptr, i: int) -> ^bool {return &app.arm.rows[i].on},
 			head = arm_file_head,
 			one = "clip", many = "clips",
@@ -896,6 +903,20 @@ arm_main :: proc() {
 			arm_remove_row(remove)
 		}
 	}
+}
+
+// What a file is called in the list: one of several of a name has its path, for
+// each has bones of its own.
+@(private = "file")
+arm_file_name :: proc(file: int) -> string {
+	s := &app.arm
+	name := filepath.base(s.files[file].path)
+	for f, i in s.files {
+		if i != file && !f.removed && filepath.base(f.path) == name {
+			return s.files[file].path
+		}
+	}
+	return name
 }
 
 // At the right of a file's name: how its bones were understood.
@@ -944,7 +965,7 @@ arm_side :: proc(api: bool) {
 		if side_foot() {
 			arm_output_panel()
 			foot_state(busy = s.converting != nil)
-			if s.converting == nil && arm_blocked() == "" && project_goes_on() {
+			if arm_blocked() != NO_PROJECT && project_goes_on() && s.converting == nil && arm_blocked() == "" {
 				arm_convert_start()
 			}
 			if s.converting != nil {

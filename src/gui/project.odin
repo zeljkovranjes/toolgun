@@ -87,6 +87,7 @@ project_poll :: proc() {
 			s.path = strings.clone(s.shown.project.path, ui.ctx.allocator)
 			// One that cannot be read is no other project: s&box and the tools stay.
 			if directory := s.shown.project.project.directory; s.shown.project.error != "" {
+				s.then = nil
 				if s.switched {
 					go(.Project)
 				}
@@ -109,9 +110,12 @@ project_poll :: proc() {
 				s.title = strings.clone(project_title(s.shown.project), ui.ctx.allocator)
 			}
 			projects_recent()
-		} else if s.switched {
-			// It says there why it could not be opened.
-			go(.Project)
+		} else {
+			s.then = nil
+			if s.switched {
+				// It says there why it could not be opened.
+				go(.Project)
+			}
 		}
 		s.switched, s.quiet = false, false
 		ui.again = true
@@ -219,6 +223,8 @@ project_ask_button :: proc(id: string) {
 	}
 }
 
+// Once, when the project has loaded: a save that lacks something else by then
+// waits for its button. So ask this before what else is missing.
 project_goes_on :: proc() -> bool {
 	if app.project.then == nil || app.project.then.? != ui.kind || app.project.loading != nil {
 		return false

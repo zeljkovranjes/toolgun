@@ -193,7 +193,8 @@ measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfi
 text_prepare :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 	context.allocator = windows[.Main].ctx.allocator
 	if ui.kind != .Main {
-		set_font(u16(Font.Regular), pxu(SIZE_SMALL))
+		// What studio_label writes into a view has no command of its own.
+		set_font(u16(STUDIO_FONT), pxu(SIZE_SMALL))
 		iter := fs.TextIterInit(&glyphs.fonts, 0, 0, "XYZ0123456789, trianglesfps")
 		quad: fs.Quad
 		for fs.TextIterNext(&glyphs.fonts, &iter, &quad) {}

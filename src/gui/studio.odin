@@ -61,8 +61,10 @@ studio_bone :: proc(a, b: [2]f32, color: sdl.FColor, selected: bool) {
 	}
 }
 
+STUDIO_FONT :: Font.Mono
+
 studio_label :: proc(at: [2]f32, text: string, color: clay.Color) {
-	draw_text({x = at.x, y = at.y}, {fontId = u16(Font.Mono), fontSize = pxu(SIZE_SMALL), textColor = color, stringContents = {length = i32(len(text)), chars = raw_data(text)}})
+	draw_text({x = at.x, y = at.y}, {fontId = u16(STUDIO_FONT), fontSize = pxu(SIZE_SMALL), textColor = color, stringContents = {length = i32(len(text)), chars = raw_data(text)}})
 }
 
 studio_axes :: proc(box: clay.BoundingBox, rows: [3][3]f32) {

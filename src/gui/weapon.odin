@@ -938,7 +938,7 @@ weapon_pages :: proc() {
 				project_ask_button("weapon-project-ask")
 				return
 			}
-			if weapon_blocked() == "" && s.baking == nil && project_goes_on() {
+			if project_goes_on() && weapon_blocked() == "" && s.baking == nil {
 				weapon_bake_start()
 			}
 			if main_button("weapon-bake", "Save weapon", enabled = weapon_blocked() == "" && s.baking == nil) {

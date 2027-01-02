@@ -190,7 +190,6 @@ any_window_open :: proc() -> bool {
 	return false
 }
 
-@(private = "file")
 window_init :: proc(w: ^Ui, kind: Window) {
 	w^ = {kind = kind, pointer = {-1, -1}, graphite = kind == .Rigger || kind == .Retarget, ctx = context}
 	if kind != .Main {
@@ -415,7 +414,6 @@ event_window :: proc(event: ^sdl.Event) -> ^Ui {
 	return nil
 }
 
-@(private = "file")
 handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	#partial switch event.type {
 	case .QUIT:
@@ -472,10 +470,10 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 				return true
 			}
 			window_close(w.kind)
-		// A key that is held down presses a button once.
-		if event.key.repeat && (event.key.key == sdl.K_RETURN || event.key.key == sdl.K_KP_ENTER || event.key.key == sdl.K_SPACE) {
 			return true
 		}
+		// A key that is held down presses a button once.
+		if event.key.repeat && (event.key.key == sdl.K_RETURN || event.key.key == sdl.K_KP_ENTER || event.key.key == sdl.K_SPACE) {
 			return true
 		}
 		switch event.key.key {
@@ -592,7 +590,6 @@ lay_out :: proc(w: ^Ui, delta: f32) -> (commands: clay.ClayArray(clay.RenderComm
 	return
 }
 
-@(private = "file")
 window_frame :: proc(w: ^Ui) {
 	ui = w
 	context = w.ctx
@@ -604,6 +601,10 @@ window_frame :: proc(w: ^Ui) {
 	began := time.tick_now()
 	commands := lay_out(w, delta)
 	took := time.tick_since(began)
+	// A save that waited for a project has begun by now, or lacks something else.
+	if then, waits := app.project.then.?; waits && then == w.kind && app.project.loading == nil {
+		app.project.then = nil
+	}
 	if !w.down {
 		w.scrubbing = 0
 	}

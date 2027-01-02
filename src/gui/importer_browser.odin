@@ -956,7 +956,7 @@ browser_list :: proc(b: ^Browser, catalog: ^importer.Catalog, room: f32) {
 						browser_choose(b, catalog, shown[k], true)
 					}
 				case:
-					if mods & sdl.KMOD_CTRL != {} {
+					if mods & (sdl.KMOD_CTRL + sdl.KMOD_GUI) != {} {
 						browser_choose(b, catalog, i, !b.chosen[i])
 					}
 					b.anchor = r

@@ -480,14 +480,26 @@ rigger_turn :: proc(up: domain.Rig_Up, facing: domain.Creature_Facing) {
 }
 
 // Turns are undone once the points moved since are back. Reading the file
-// again would lose a rig, bones and attachments, so not while there are any.
+// again would lose what was done to it by hand, so not while there is any; the
+// skeleton made on opening is made again.
 rigger_can_turn_back :: proc(redo: bool) -> bool {
 	s := &app.rigger
-	if s.wizard == nil || s.loading != nil || s.working != nil || s.saving != nil || s.open != .File && s.open != .Body {
+	if s.wizard == nil || s.loading != nil || s.working != nil || s.saving != nil || s.open != .File && s.open != .Body && s.open != .Rig {
 		return false
 	}
-	if s.wizard.rig != nil || len(s.bone_edits) > 0 || s.loaded_template != "" || len(s.fixes.bindings) > 0 {
+	if len(s.bone_edits) > 0 || s.loaded_template != "" || len(s.fixes.bindings) > 0 {
 		return false
+	}
+	if s.wizard.rig != nil {
+		// Generating empties the undo list, not what was moved.
+		if s.wizard.anatomy.centerline_corrected {
+			return false
+		}
+		for p in s.wizard.anatomy.points {
+			if p.corrected {
+				return false
+			}
+		}
 	}
 	return len(s.undo) == 0 && (redo ? len(s.redo) == 0 && s.turn_at + 1 < len(s.turns) : s.turn_at > 0)
 }
@@ -1462,7 +1474,7 @@ rigger_frame :: proc() {
 	switch {
 	case act(.Open):
 		dialog_open_file(.Rigger_File)
-	case rigger_page(s.open) == .Save && act(.Undo) && len(s.fixes.undo) > 0 && !rigger_busy():
+	case rigger_page(s.open) == .Save && len(s.fixes.undo) > 0 && !rigger_busy() && act(.Undo):
 		rigger_apply_bindings(s.fixes.undo[len(s.fixes.undo) - 1], true)
 	case s.fixes.picking && key_pressed(sdl.K_ESCAPE):
 		s.fixes.picking = false

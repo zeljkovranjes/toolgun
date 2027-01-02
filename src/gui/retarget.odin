@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:hash"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
@@ -111,7 +112,7 @@ Retarget_State :: struct {
 	// cuts made to each of the source's clips (in the clip editor), for the
 	// file they were made on.
 	writing:      ^Job,
-	written_seen: ^Job,
+	written_seen: u64,
 	edits:        [dynamic]Clip_Edits,
 	edits_for:    ^Job,
 	compat_arena: virtual.Arena,
@@ -587,8 +588,8 @@ retarget_poll :: proc() {
 		}
 	}
 	// A model clips were added to is read again for its clip list.
-	if s.writing != nil && job_done(s.writing) && s.writing != s.written_seen {
-		s.written_seen = s.writing
+	if s.writing != nil && job_done(s.writing) && s.writing.serial != s.written_seen {
+		s.written_seen = s.writing.serial
 		if s.writing.ok && s.writing.folder == s.output_path {
 			job_drop(&s.output)
 		}
@@ -786,14 +787,14 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 			}
 			rig.play_on_open = ""
 		}
-		rig_preview_clip(rig, index)
 		if rig == &s.rigs[.Source] {
 			if clip, at := stock_bring_back(rig); clip >= 0 {
 				index, start_at = clip, at
 			}
 		}
-	}
+		rig_preview_clip(rig, index)
 		rig.time = start_at
+	}
 	// A shot may ask for one clip at one time.
 	if shot.clip != "" {
 		for c, i in job.source.clips {
@@ -1586,7 +1587,7 @@ output_panel :: proc() {
 		project_ask_button("retarget-project")
 		return
 	}
-	if problem == "" && project_goes_on() {
+	if project_goes_on() && problem == "" {
 		convert_start()
 	}
 	can_plain := plain && !busy && rigs_ready() && blocked == "" && (s.output_mode == .Existing || path != "")
@@ -1633,7 +1634,11 @@ convert_text :: proc(count: int) -> string {
 @(private = "file")
 planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing: []usecases.Clip_Info) {
 	s := &app.retarget
-	key := u64(uintptr(source)) ~ u64(len(existing)) << 32
+	// The model can have got other clips, or be another with as many.
+	key := app.retarget.rigs[.Source].shown.serial
+	for clip in existing {
+		key = hash.fnv64a(transmute([]u8)clip.name, (key ~ 1) * 1099511628211)
+	}
 	for i in picked {
 		key = (key ~ u64(i)) * 1099511628211
 	}

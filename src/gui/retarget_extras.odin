@@ -51,7 +51,7 @@ Retarget_Extras :: struct {
 	motion_for: ^Job,
 	// The convert whose quality table the Clips tab shows, and whether it
 	// turned the tab to it.
-	shown_convert: ^Job,
+	shown_convert: u64,
 	// Markers a shot places once its clip is loaded, and the model it writes.
 	shot_markers: [dynamic]int,
 	shot_out:     string,
@@ -627,8 +627,8 @@ quality_section :: proc() {
 extras_poll :: proc() {
 	s := &app.retarget
 	e := extras_ready()
-	if job := s.writing; job != nil && job.kind == .Retarget_Convert && job_done(job) && e.shown_convert != job {
-		e.shown_convert = job
+	if job := s.writing; job != nil && job.kind == .Retarget_Convert && job_done(job) && e.shown_convert != job.serial {
+		e.shown_convert = job.serial
 	}
 	if len(e.shot_markers) > 0 {
 		if clip, _ := shown_clip(&s.rigs[.Source]); clip != nil {

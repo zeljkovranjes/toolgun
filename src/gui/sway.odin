@@ -730,7 +730,7 @@ sway_preview_input :: proc(canvas: clay.ElementId) {
 					return
 				}
 				hit := sway_pick(data.boundingBox)
-				if sdl.GetModState() & CTRL != {} {
+				if sdl.GetModState() & (CTRL + sdl.KMOD_GUI) != {} {
 					if hit >= 0 {
 						s.picked[hit] = !s.picked[hit]
 						s.cursor = hit

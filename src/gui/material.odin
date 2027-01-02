@@ -254,6 +254,19 @@ material_poll :: proc() {
 	s := &app.material
 	if s.scanning != nil && job_done(s.scanning) {
 		if s.scanning.ok {
+			// What was left out is left out again.
+			off := make(map[[2]string]bool, context.temp_allocator)
+			if old := material_session(); old != nil {
+				for m, i in old.materials {
+					if !s.on[i] {
+						off[{m.name, m.origin}] = true
+					}
+				}
+			}
+			clear(&s.on)
+			for m in s.scanning.material.session.materials {
+				append(&s.on, !off[{m.name, m.origin}])
+			}
 			job_drop(&s.scanned)
 			job_drop(&s.thumbing)
 			job_drop(&s.preview)
@@ -264,10 +277,6 @@ material_poll :: proc() {
 			session := material_session()
 			s.selected = len(session.materials) > 0 ? 0 : -1
 			field_set(&s.list.filter, "")
-			clear(&s.on)
-			for _ in session.materials {
-				append(&s.on, true)
-			}
 			s.ball_of = {}
 			thumbs := job_new(.Material_Thumbs)
 			thumbs.material.thumbs = make([]mat.Image, len(session.materials), job_allocator(thumbs))
@@ -723,6 +732,9 @@ material_side :: proc() {
 	selection := s.selected >= 0
 	// A search narrows down what is set together.
 	searched := len(s.list.filter.text) > 0 && s.list.matches > 1
+	if !searched && s.inspector == 2 {
+		s.inspector = 0
+	}
 	if side_panel("material-side") {
 		if side_scroll("material-settings") {
 			if selection {

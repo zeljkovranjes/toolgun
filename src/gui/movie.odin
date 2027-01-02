@@ -233,18 +233,6 @@ movie_panel_scroll :: proc(m: ^Movie_Link) {
 		}
 	}
 	m.scrolled = data.scrollPosition.y
-	// How much of the panel is seen, and where that is.
-	panel := clay.GetElementData(id).boundingBox
-	if tall := data.contentDimensions.height; tall > panel.height + 1 && panel.height > 0 {
-		size := max(panel.height * panel.height / tall, px(24))
-		down := clamp(-m.scrolled / (tall - panel.height), 0, 1) * (panel.height - size)
-		if clay.UI()({
-			layout = {sizing = {fixed(4), clay.SizingFixed(size)}},
-			floating = {attachTo = .Root, offset = {panel.x + panel.width - px(6), panel.y + down}, zIndex = 5, pointerCaptureMode = .Passthrough},
-			backgroundColor = ui.theme.border_strong,
-			cornerRadius = clay.CornerRadiusAll(px(2)),
-		}) {}
-	}
 }
 
 // The project and its button for Movie Maker. Gives the path that was typed.

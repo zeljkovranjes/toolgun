@@ -455,7 +455,7 @@ list_entry :: proc(v: ^List_View, entry: i32, marked := false) -> bool {
 				}
 			}
 			v.ticks = true
-		case v.tick != nil && held & sdl.KMOD_CTRL != {}:
+		case v.tick != nil && held & (sdl.KMOD_CTRL + sdl.KMOD_GUI) != {}:
 			on := v.tick(v.data, i)
 			on^ = !on^
 			v.ticks, l.anchor = true, i
