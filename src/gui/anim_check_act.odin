@@ -399,7 +399,7 @@ anim_film_start :: proc(folder: string) {
 		width     = 1280,
 		height    = 720,
 		slow      = 4,
-		gif_bytes = 20_000_000,
+		most      = 20_000_000,
 		say       = a.marks ? presenters.anim_finding_text : nil,
 	}
 	reads := [2]^Job{s.bodied, s.opened}
@@ -493,12 +493,9 @@ anim_act_run :: proc(job: ^Job, s: usecases.Services) {
 			if usecases.progress_cancelled(&job.progress) {
 				break
 			}
-			made, said, clip_error := usecases.film_clip(s, film, name)
+			made, said, _ := usecases.film_clip(s, film, name)
 			append(&films, ..made)
 			append(&notes, ..said)
-			if clip_error != "" {
-				append(&notes, clip_error)
-			}
 			sync.atomic_store(&j.done, i + 1)
 		}
 		j.films, job.ok = films[:], len(films) > 0
