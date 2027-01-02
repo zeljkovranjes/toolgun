@@ -208,8 +208,8 @@ the_layout_check_finds_every_kind_of_fault :: proc(t: ^testing.T) {
 			layout.watch_start(&w)
 			clay.BeginLayout()
 			make_window(made, &controls)
-			_ = clay.EndLayout(0)
-			layout.watch_stop()
+			commands := clay.EndLayout(0)
+			layout.watch_stop(commands)
 		}
 		tip := made == .Tip_On_Opener || made == .Tip_On_Next ? clay.ID("first").id : 0
 		faults := layout.check(&w, {0, 0, 600, 400}, controls, 1, tip)

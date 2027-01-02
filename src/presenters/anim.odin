@@ -26,6 +26,7 @@ ANIM_KIND_NAMES := [domain.Anim_Kind]string {
 ANIM_KIND_HEADS := [domain.Anim_Kind]string {
 	.Shake   = "Trembles",
 	.Jolt    = "Jumps from one frame to the next",
+	.Flip    = "Bones turn over",
 	.Slide   = "Feet slide",
 	.Float   = "Feet float",
 	.Twist   = "Feet twist",

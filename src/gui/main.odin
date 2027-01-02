@@ -578,7 +578,7 @@ lay_out :: proc(w: ^Ui, delta: f32) -> (commands: clay.ClayArray(clay.RenderComm
 	clay.BeginLayout()
 	workspace_frame(delta)
 	commands = clay.EndLayout(delta)
-	layout_watch_stop()
+	layout_watch_stop(commands)
 	focus_frame_end()
 	pointer_shape_show()
 	seek_frame_end()

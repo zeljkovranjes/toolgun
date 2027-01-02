@@ -69,6 +69,8 @@ Node :: struct {
 
 Watch :: struct {
 	nodes:    [dynamic]Node,
+	// What is drawn, while it is that of the last frame.
+	commands: clay.ClayArray(clay.RenderCommand),
 	open:     [dynamic]int,
 	// The names of what may lie over the rest.
 	overlays: []string,
@@ -152,8 +154,11 @@ watch_start :: proc(w: ^Watch) {
 	clay.watcher = &watcher
 }
 
-watch_stop :: proc() {
+watch_stop :: proc(commands: clay.ClayArray(clay.RenderCommand) = {}) {
 	clay.watcher = nil
+	if now != nil {
+		now.commands = commands
+	}
 	now = nil
 }
 
@@ -212,6 +217,11 @@ is_line :: proc(n: ^Node, scale: f32) -> bool {
 place :: proc(w: ^Watch, window: clay.BoundingBox, controls: map[u32]bool) {
 	for &n in w.nodes {
 		n.box = clay.GetElementData({id = n.id}).boundingBox
+		if n.is_text && n.parent >= 0 && w.nodes[n.parent].floats > 0 {
+			// Beside something that floats Clay gives two things one name: then
+			// it is where its words are drawn.
+			n.box = drawn_at(w, &n)
+		}
 		n.control = !n.is_text && n.id in controls
 		clip := window
 		if n.parent >= 0 {
@@ -229,6 +239,25 @@ place :: proc(w: ^Watch, window: clay.BoundingBox, controls: map[u32]bool) {
 		}
 		n.seen = both_in(n.box, clip)
 	}
+}
+
+// Where the words of a text are drawn, nowhere when they are out of sight.
+@(private)
+drawn_at :: proc(w: ^Watch, n: ^Node) -> (box: clay.BoundingBox) {
+	inside := w.nodes[n.parent].box
+	for i in 0 ..< w.commands.length {
+		c := clay.RenderCommandArray_Get(&w.commands, i)
+		if c.commandType != .Text || rawptr(c.renderData.text.stringContents.baseChars) != rawptr(raw_data(n.text)) || !meet(c.boundingBox, inside, 0) {
+			continue
+		}
+		if box.width == 0 {
+			box = c.boundingBox
+		} else {
+			x, y := min(box.x, c.boundingBox.x), min(box.y, c.boundingBox.y)
+			box = {x, y, max(right(box), right(c.boundingBox)) - x, max(bottom(box), bottom(c.boundingBox)) - y}
+		}
+	}
+	return
 }
 
 // The room the clips around a node leave.

@@ -71,6 +71,16 @@ MENU_LAYER :: 60
 // room there is, width of it.
 choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string, selected: ^int, width: f32, notes: []string = nil, face := "", at_least: f32 = 0, groups: []string = nil, icons: []Maybe(Rail_Icon) = nil, enabled := true, fill := false) -> (changed: bool) {
 	t := ui.theme
+	choices := choices
+	if shot.open_all {
+		// A sweep of the layout: with more than any window has room for.
+		many := make([dynamic]string, 0, 80, context.temp_allocator)
+		append(&many, ..choices)
+		for len(many) < 60 {
+			append(&many, fmt.tprintf("Choice %d", len(many)))
+		}
+		choices = many[:]
+	}
 	opener := clay.ID(id)
 	list_width := max(width, at_least)
 	shown := selected^ >= 0 && selected^ < len(choices) ? choices[selected^] : face
@@ -139,8 +149,11 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 	// Under the button's other end where it would leave the window, and over it
 	// where there is no room below and more above.
 	face_box := clay.GetElementData(opener).boundingBox
-	tall := px(min(f32(len(rows)) * ROW_HEIGHT, MENU_HEIGHT) + (long ? CONTROL_HEIGHT : 0) + 2 * SPACE_1 + 2)
+	around := px((long ? CONTROL_HEIGHT + SPACE_1 : 0) + 2 * SPACE_1 + 4)
 	below := ui.height - face_box.y - face_box.height
+	// Never higher than the side with more room.
+	list_tall := min(f32(len(rows)) * px(ROW_HEIGHT), px(MENU_HEIGHT), max(below, face_box.y) - around)
+	tall := list_tall + around
 	above := tall > below && face_box.y > below
 	right := face_box.x + px(list_width) > ui.width
 	attachment := clay.FloatingAttachPoints{element = .LeftTop, parent = .LeftBottom}
@@ -192,7 +205,7 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 			if clay.UI(list)({
-				layout = {sizing = {grow(), clay.SizingFit({max = px(MENU_HEIGHT)})}, layoutDirection = .TopToBottom},
+				layout = {sizing = {grow(), clay.SizingFixed(max(list_tall, px(ROW_HEIGHT)))}, layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
 				// Only what is in sight, of thousands too.

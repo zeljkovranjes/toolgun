@@ -57,9 +57,9 @@ layout_watch_start :: proc() {
 	}
 }
 
-layout_watch_stop :: proc() {
+layout_watch_stop :: proc(commands: clay.ClayArray(clay.RenderCommand)) {
 	if shot.layout != "" {
-		layout.watch_stop()
+		layout.watch_stop(commands)
 	}
 }
 
@@ -195,6 +195,9 @@ layout_sweep :: proc() {
 					shot.open_all = open
 					name := fmt.aprintf("%.0fx%.0f at %v, %s%s", size.x, size.y, scale, dark ? "dark" : "light", open ? ", all open" : "")
 					defer delete(name)
+					if open {
+						sweep_scroll(name)
+					}
 					sweep_menus(name)
 					sweep_tips(name)
 				}
@@ -253,6 +256,41 @@ sweep_press :: proc(at: [2]f32) {
 	sweep_settle(1)
 	ui.pointer = {-10, -10}
 	sweep_settle(3)
+}
+
+// Looks at all of each place that scrolls, a height of it at a time.
+@(private = "file")
+sweep_scroll :: proc(name: string) {
+	sweep_settle()
+	_ = layout_faults()
+	panes := make([dynamic]u32)
+	defer delete(panes)
+	for n in watch.nodes {
+		if n.clip_y && n.id != 0 {
+			append(&panes, n.id)
+		}
+	}
+	for id in panes {
+		data := clay.GetScrollContainerData({id = id})
+		if !data.found || data.scrollPosition == nil {
+			continue
+		}
+		// Of thousands of rows the first and the last are enough.
+		for page in 1 ..= 8 {
+			data = clay.GetScrollContainerData({id = id})
+			if !data.found || data.scrollPosition == nil || -data.scrollPosition.y + data.scrollContainerDimensions.height >= data.contentDimensions.height - 1 {
+				break
+			}
+			least := data.scrollContainerDimensions.height - data.contentDimensions.height
+			data.scrollPosition.y = page == 8 ? least : max(data.scrollPosition.y - data.scrollContainerDimensions.height * .8, least)
+			sweep_settle(3)
+			sweep_case(fmt.tprintf("%s, page %d of %s", name, page, ui_names[id] or_else "a list"))
+		}
+		if data = clay.GetScrollContainerData({id = id}); data.found && data.scrollPosition != nil {
+			data.scrollPosition.y = 0
+			sweep_settle(2)
+		}
+	}
 }
 
 // Brings a control into sight where it was scrolled out of it.
