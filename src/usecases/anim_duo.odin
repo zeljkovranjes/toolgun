@@ -43,15 +43,17 @@ anim_duo_open :: proc(s: Services, models, clips, contracts: [domain.Duo_Side]st
 			}
 			name = all[0].name
 		}
-		takes, left, take_error := anim_takes(s, own^, {name})
-		if take_error != "" {
-			return session, take_error
+		chosen: []int
+		if chosen, error = anim_chosen(own^, {name}); error != "" {
+			return
 		}
-		if len(takes) == 0 {
-			return session, len(left) > 0 ? left[0] : fmt.aprintf("%s cannot be read", name)
+		read: Clip_Files
+		defer clip_files_close(&read)
+		why: string
+		session.takes[side], why, _ = anim_read(s, own^, &read, chosen[0], false)
+		if why != "" {
+			return session, why
 		}
-		// Of two clips of one name the file's is the last.
-		session.takes[side] = takes[len(takes) - 1]
 		bodies[side] = own.body
 		for note in own.notes {
 			append(&notes, fmt.aprintf("%v: %s", side, note))
@@ -59,7 +61,7 @@ anim_duo_open :: proc(s: Services, models, clips, contracts: [domain.Duo_Side]st
 	}
 	a, b := session.takes[.A].clip, session.takes[.B].clip
 	if apart := abs(f32(a.frames - 1) / a.fps - f32(b.frames - 1) / b.fps); apart > .5 / a.fps {
-		append(&notes, fmt.aprintf("one clip is %.2f s longer than the other: looked at as far as both go", apart))
+		append(&notes, fmt.aprintf("one clip is %.2f s longer than the other: looked at as far as both go, and the rest stays as drawn", apart))
 	}
 	session.pair, error = domain.pair_make(bodies, session.takes, offset, said)
 	session.notes = notes[:]

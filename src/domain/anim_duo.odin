@@ -58,10 +58,14 @@ Pair_Side :: struct {
 	// Each limb's part of solid, and the skin of its hand in solid's samples.
 	parts: []int,
 	palms: [][]int,
+	// Its clip comes round, and so does what is laid on it. It may go on after
+	// the other's has ended.
+	round: bool,
 }
 
 Pair :: struct {
 	sides:   [Duo_Side]Pair_Side,
+	// As far as both clips go.
 	frames:  int,
 	fps:     f32,
 	// The smaller body's size in the shared space, and metres in a unit of it.
@@ -117,11 +121,6 @@ pair_make :: proc(bodies: [Duo_Side]Anim_Body, takes: [Duo_Side]Anim_Take, offse
 	for side in Duo_Side {
 		p := &pair.sides[side]
 		p.body, p.take = bodies[side], takes[side]
-		if p.take.clip.frames > pair.frames {
-			clip := p.take.clip
-			clip.frames = pair.frames
-			p.take = anim_take(p.body, clip, false)
-		}
 		p.place = TRANSFORM_IDENTITY
 		if side == .B {
 			own := p.body.profile.up
@@ -130,7 +129,9 @@ pair_make :: proc(bodies: [Duo_Side]Anim_Body, takes: [Duo_Side]Anim_Take, offse
 			p.place.scale = p.body.meters / pair.meters
 		}
 		pair.size = min(pair.size, p.body.size * p.place.scale.x)
-		pair.round &&= p.take.loops && linalg.length(p.take.world[(pair.frames - 1) * len(p.body.skeleton.bones) + p.body.hips].translation - p.take.world[p.body.hips].translation) < .01 * p.body.size
+		own := p.take.clip.frames
+		p.round = p.take.loops && linalg.length(p.take.world[(own - 1) * len(p.body.skeleton.bones) + p.body.hips].translation - p.take.world[p.body.hips].translation) < .01 * p.body.size
+		pair.round &&= p.round && own == pair.frames
 		p.solid = len(p.body.volumes.parts) > 0 ? p.body.volumes : solid_of_bones(p.body)
 		p.limbs = anim_limbs(p.body, p.take)
 		p.parts = make([]int, len(p.limbs))
@@ -153,6 +154,10 @@ pair_make :: proc(bodies: [Duo_Side]Anim_Body, takes: [Duo_Side]Anim_Take, offse
 	}
 	pair.limits = PAIR_LIMITS
 	for side in Duo_Side {
+		// Of two clips of one length either both come round or none.
+		if pair.sides[side].take.clip.frames == pair.frames {
+			pair.sides[side].round = pair.round
+		}
 		own := bodies[side].contract.limits
 		pair.limits.off = own.float > 0 ? own.float : pair.limits.off
 		pair.limits.slip = own.slide > 0 ? own.slide : pair.limits.slip
@@ -284,7 +289,13 @@ pair_touches :: proc(pair: Pair, said: []Pair_Said, allocator := context.allocat
 			}
 		}
 		if touch.limb < 0 {
-			return nil, fmt.aprintf("%v has no hand named %s", s.side, s.what, allocator = allocator)
+			names := make([dynamic]string, temp)
+			for limb in own.limbs {
+				if limb.hand {
+					append(&names, limb.name)
+				}
+			}
+			return nil, fmt.aprintf("%v has no hand named %s: %s", s.side, s.what, len(names) > 0 ? fmt.tprintf("it has %s", strings.join(names[:], ", ", temp)) : "it has none", allocator = allocator)
 		}
 		for limb, i in other.limbs {
 			if strings.equal_fold(s.on, limb.name) {
@@ -297,7 +308,16 @@ pair_touches :: proc(pair: Pair, said: []Pair_Said, allocator := context.allocat
 			}
 		}
 		if touch.part < 0 {
-			return nil, fmt.aprintf("%v has no part named %s", other_side(s.side), s.on, allocator = allocator)
+			names := make([dynamic]string, temp)
+			for limb, i in other.limbs {
+				if limb.hand && other.parts[i] >= 0 {
+					append(&names, limb.name)
+				}
+			}
+			for _, k in other.solid.parts {
+				append(&names, pair_part_name(other, k))
+			}
+			return nil, fmt.aprintf("%v has no part named %s: it has %s, or a bone", other_side(s.side), s.on, strings.join(names[:], ", ", temp), allocator = allocator)
 		}
 		append(&list, touch)
 	}
@@ -631,6 +651,10 @@ PARTS_EASE :: f32(.25)
 GIVES_EASE :: f32(.15)
 @(private = "file")
 TOUCH_EASE :: f32(.1)
+// Seconds after the other's clip has ended that a longer one is as drawn again,
+// and before its beginning comes round.
+@(private = "file")
+ALONE_EASE :: f32(.25)
 
 // An arm of a side that is in a part of the other for a while, and the one way
 // it gives: along out, or, while its hand holds, with its elbow about the line
@@ -724,14 +748,19 @@ pair_mend_by :: proc(pair: Pair, how: bit_set[Pair_Way], allocator := context.al
 
 	// Trunks first: as far apart as they have to be, half of it each.
 	away, apart := pair_apart(pair, &poses, .8 * limit, temp)
-	peak_ease(apart, int(math.round(PARTS_EASE * pair.fps)), temp, pair.round)
 	for side in Duo_Side {
 		p, w := pair.sides[side], &ways[side]
-		w.shift = make([][3]f32, frames, temp)
-		w.push = make([][3]f32, frames, temp)
+		own := p.take.clip.frames
+		w.shift = make([][3]f32, own, temp)
+		w.push = make([][3]f32, own, temp)
 		w.clip = drawn[side]
+		// Where the other's clip has ended nothing is asked any more, and the
+		// body goes back to where it was drawn.
+		far := make([]f32, own, temp)
+		copy(far, apart)
+		peak_ease(far, int(math.round(PARTS_EASE * pair.fps)), temp, p.round)
 		for &push, f in w.push {
-			push = model.rotate(conj(p.place.rotation), away[f] * (apart[f] * (side == .A ? -.5 : .5))) / p.place.scale.x
+			push = model.rotate(conj(p.place.rotation), away[f < frames ? f : f - frames < own - f ? frames - 1 : 0] * (far[f] * (side == .A ? -.5 : .5))) / p.place.scale.x
 		}
 		for &limb, i in p.limbs {
 			if !limb.hand {
@@ -907,9 +936,10 @@ pair_mend_by :: proc(pair: Pair, how: bit_set[Pair_Way], allocator := context.al
 			result.moved[side] = max(result.moved[side], anim_mm(p.body, linalg.length(s)))
 		}
 		for limb, i in p.limbs {
-			for f in 0 ..< (limb.hand || w.misses == nil ? 0 : frames) {
+			own := p.take.clip.frames
+			for f in 0 ..< (limb.hand || w.misses == nil ? 0 : own) {
 				if limb.held[f] {
-					result.feet[side] = max(result.feet[side], anim_mm(p.body, w.misses[i * frames + f]))
+					result.feet[side] = max(result.feet[side], anim_mm(p.body, w.misses[i * own + f]))
 				}
 			}
 		}
@@ -1053,7 +1083,7 @@ yields_to :: proc(pair: Pair, hit: Pair_Hit, f: int, limit: f32, worlds: [Duo_Si
 			}
 		}
 		if y == nil {
-			append(yields, Pair_Yield{side = side, limb = index, other = other, first = f, last = f, by = make([]f32, pair.frames, context.temp_allocator), eased = make([]f32, pair.frames, context.temp_allocator)})
+			append(yields, Pair_Yield{side = side, limb = index, other = other, first = f, last = f, by = make([]f32, own.take.clip.frames, context.temp_allocator), eased = make([]f32, own.take.clip.frames, context.temp_allocator)})
 			y = &yields[len(yields) - 1]
 		}
 		y.first, y.last = min(y.first, f), max(y.last, f)
@@ -1084,12 +1114,14 @@ yields_to :: proc(pair: Pair, hit: Pair_Hit, f: int, limit: f32, worlds: [Duo_Si
 pair_way :: proc(pair: Pair, side: Duo_Side, yields: []Pair_Yield, push: [][3]f32, shift: ^[][3]f32) {
 	temp := context.temp_allocator
 	p := pair.sides[side]
-	frames := pair.frames
+	frames := p.take.clip.frames
 	weight := make([]f32, frames, temp)
 	least := make([]f32, frames, temp)
 	slice.fill(least, min(f32))
 	slice.fill(weight, math.pow(f32(.12) * pair.fps, 4))
-	shift^ = anim_path(p.body, p.take, p.limbs, push, weight, least, 0, .12, pair.round, true, temp)
+	shift^ = anim_path(p.body, p.take, p.limbs, push, weight, least, 0, .12, p.round, true, temp)
+	ease := int(math.ceil(ALONE_EASE * pair.fps))
+	alone := frames > pair.frames ? [2]int{pair.frames + ease, p.round ? frames - ease : frames} : {}
 	for &limb, i in p.limbs {
 		give := make([][3]f32, frames, temp)
 		slice.fill(limb.swivel, 0)
@@ -1098,7 +1130,7 @@ pair_way :: proc(pair: Pair, side: Duo_Side, yields: []Pair_Yield, push: [][3]f3
 				continue
 			}
 			copy(y.eased, y.by)
-			peak_ease(y.eased, int(math.round(GIVES_EASE * pair.fps)), temp, pair.round)
+			peak_ease(y.eased, int(math.round(GIVES_EASE * pair.fps)), temp, p.round)
 			for by, f in y.eased {
 				if limb.held[f] {
 					limb.swivel[f] += by * y.turn
@@ -1108,6 +1140,6 @@ pair_way :: proc(pair: Pair, side: Duo_Side, yields: []Pair_Yield, push: [][3]f3
 			}
 		}
 		slice.fill(least, min(f32))
-		anim_limb_way(p.body, p.take, &limb, shift^, least, pair.round, true, give)
+		anim_limb_way(p.body, p.take, &limb, shift^, least, p.round, true, give, alone)
 	}
 }
