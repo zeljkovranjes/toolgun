@@ -114,6 +114,7 @@ app_busy :: proc() -> bool {
 	windows[.Retarget].busy = retarget_busy()
 	windows[.Rigger].busy = rigger_busy()
 	windows[.Arm].busy = arm_busy()
+	windows[.Anim_Check].busy = anim_check_busy()
 	windows[.Weapon].busy = weapon_busy()
 	windows[.Hold].busy = hold_busy()
 	windows[.Send].busy = send_busy()
@@ -417,8 +418,10 @@ Dialog :: enum {
 	Arm_Output,
 	Arm_Project,
 	Arm_Weapon,
-	// Animation check: the model whose clips are checked.
+	// Animation check: the model whose clips are checked, and more clips for it.
 	Anim_Check_Model,
+	Anim_Check_Clips,
+	Anim_Check_Film,
 	// The Weapon Importer's weapon file and project.
 	Weapon_File,
 	Hold_Project,
@@ -615,7 +618,7 @@ dialog_current :: proc(purpose: Dialog) -> (path: string, in_assets: bool) {
 		path = app.arm.custom[.Custom_Hands]
 	case .Arm_Output:
 		path = app.arm.existing
-	case .Anim_Check_Model:
+	case .Anim_Check_Model, .Anim_Check_Clips, .Anim_Check_Film:
 		path = app.anim_check.path
 	case .Weapon_File:
 		path = app.weapon.path
@@ -733,8 +736,12 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon_file[:]
 	case .Weapon_Attachment, .Weapon_Attach_Lens:
 		filters = weapon_part[:]
-	case .Ragdoll_Model, .Sway_Model, .Anim_Check_Model:
+	case .Ragdoll_Model, .Sway_Model:
 		filters = rigged[:]
+	case .Anim_Check_Model:
+		filters = anim_models[:]
+	case .Anim_Check_Clips:
+		filters = anim_clips[:]
 	case .Hold_Animation:
 		filters = animation[:]
 	case .Send_Animation:
@@ -913,6 +920,10 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		arm_dialog_answer(answer.purpose, answer.paths)
 	case .Anim_Check_Model:
 		anim_check_open_file(path)
+	case .Anim_Check_Clips:
+		anim_check_add_clips(answer.paths)
+	case .Anim_Check_Film:
+		anim_film_start(path)
 	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips, .Weapon_Attachment, .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp, .Weapon_Sound, .Weapon_Effect, .Weapon_Skin_Image, .Weapon_Skin_Folder:
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Hold_Project, .Hold_Animation, .Hold_Model, .Hold_Save:

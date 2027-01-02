@@ -480,6 +480,10 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		if event.type == .DROP_BEGIN {
 			clear(&w.drops)
 		}
+		if event.type == .DROP_POSITION {
+			// A drag from outside moves no mouse: what it is over is told here.
+			w.pointer = {event.drop.x * w.density, event.drop.y * w.density}
+		}
 		w.dragging = true
 	case .DROP_FILE:
 		// Of several files, the last one dropped is opened; a window taking

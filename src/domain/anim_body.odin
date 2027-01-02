@@ -19,6 +19,8 @@ Anim_Contract :: struct {
 	// Limbs not named here keep what was found.
 	feet:   []string,
 	hands:  []string,
+	// Bones of limbs that do neither, whatever was found.
+	neither: []string,
 	// The whole body in kilograms; 0 for what its size gives.
 	kilos:  f32,
 	// Parts (limb slots, or trunk) that may be in each other.
@@ -215,7 +217,7 @@ anim_body :: proc(skeleton, standing: Skeleton, meshes: []Mesh, profile: Body_Pr
 // Makes the limbs the contract names legs or arms, whatever they were found
 // to be.
 anim_limb_jobs :: proc(skeleton: Skeleton, profile: ^Body_Profile, contract: Anim_Contract) {
-	if len(contract.feet) == 0 && len(contract.hands) == 0 {
+	if len(contract.feet) + len(contract.hands) + len(contract.neither) == 0 {
 		return
 	}
 	limbs := slice.clone(profile.limbs)
@@ -226,6 +228,8 @@ anim_limb_jobs :: proc(skeleton: Skeleton, profile: ^Body_Profile, contract: Ani
 				limb.role, limb.contact_bone, limb.contact = .Leg, bone, DEFAULT_CONTACT
 			} else if anim_named(contract.hands, name) {
 				limb.role, limb.contact_bone = .Arm, -1
+			} else if anim_named(contract.neither, name) {
+				limb.role, limb.contact_bone = .Other, -1
 			}
 		}
 	}
@@ -316,6 +320,11 @@ anim_limb_ends :: proc(body: Anim_Body, rest: []Transform, role: Limb_Role) -> [
 		last := len(bones) - 1
 		if at, found := slice.linear_search(bones, limb.contact_bone); found && role == .Leg {
 			last = at
+			// Knees over the hips leave the hip's joint the lowest, and no leg
+			// stands on its hip.
+			if last == 0 {
+				last = len(bones) - 1
+			}
 			// A toe rolls while the heel's bone is what the leg puts down.
 			if last >= 3 && read_name(body.skeleton.bones[bones[last]].name).kind == .Toe {
 				last -= 1

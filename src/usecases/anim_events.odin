@@ -27,6 +27,8 @@ Events_Write_Result :: struct {
 	// Events written, and attachments added for them.
 	events: int,
 	added:  []string,
+	// What has no sound, and so is not written.
+	silent: [domain.Anim_Event_Kind]int,
 	notes:  []string,
 }
 
@@ -72,7 +74,6 @@ anim_events_write :: proc(s: Services, session: Anim_Session, heard: []Heard_Cli
 	notes := make([dynamic]string)
 	added := make([dynamic]vmdl.Attachment)
 	clips := make([dynamic]vmdl.Clip_Events)
-	silent: [domain.Anim_Event_Kind]int
 	biped := session.body.profile.kind == .Humanoid || len(session.body.feet) == 2
 	// The feet's own attachments may be among those added, so the sounds go
 	// first: a second run then finds them as this one left them.
@@ -84,7 +85,7 @@ anim_events_write :: proc(s: Services, session: Anim_Session, heard: []Heard_Cli
 		plays := make([dynamic]vmdl.Sound_Event)
 		for e in h.events {
 			if sounds[e.kind] == "" {
-				silent[e.kind] += 1
+				result.silent[e.kind] += 1
 				continue
 			}
 			bone := session.body.skeleton.bones[e.bone].name
@@ -119,12 +120,6 @@ anim_events_write :: proc(s: Services, session: Anim_Session, heard: []Heard_Cli
 		}
 		append(&clips, vmdl.Clip_Events{h.name, steps[:], sounding[i]})
 		result.events += len(steps) + len(sounding[i])
-	}
-	if silent[.Land] > 0 {
-		append(&notes, fmt.aprintf("%d landings have no sound and are not written: give one with --sound land=PATH.sound", silent[.Land]))
-	}
-	if silent[.Hit] > 0 {
-		append(&notes, fmt.aprintf("%d hits have no sound and are not written: give one with --sound hit=PATH.sound", silent[.Hit]))
 	}
 	result.path, result.notes = path, notes[:]
 	result.added = make([]string, len(added))

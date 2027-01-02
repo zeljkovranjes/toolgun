@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 
 import "../domain"
@@ -78,6 +79,14 @@ anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
 		if write_error != "" {
 			return failure(write_error)
 		}
+		said := slice.clone_to_dynamic(written.notes)
+		if n := written.silent[.Land]; n > 0 {
+			append(&said, fmt.tprintf("%d landings have no sound and are not written: give one with --sound land=PATH.sound", n))
+		}
+		if n := written.silent[.Hit]; n > 0 {
+			append(&said, fmt.tprintf("%d hits have no sound and are not written: give one with --sound hit=PATH.sound", n))
+		}
+		written.notes = said[:]
 	}
 	bones := session.body.skeleton.bones
 

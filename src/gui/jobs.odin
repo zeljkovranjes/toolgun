@@ -117,6 +117,16 @@ Job_Kind :: enum {
 	// Its preview: the s&box Human read for its clips; one clip read.
 	Sway_Stock,
 	Sway_Clip,
+	// Animation check: a model read with its clips; its body again after the user
+	// said what its limbs do; every clip checked; one clip read to play.
+	Anim_Open,
+	Anim_Body,
+	Anim_Check,
+	Anim_Clip,
+	Anim_Film,
+	Anim_Sounds,
+	Anim_Mend,
+	Anim_Keep,
 	// LODs and collision: a model read; levels and collision made; written.
 	Lod_Open,
 	Lod_Build,
@@ -269,6 +279,7 @@ Job :: struct {
 	send:              Send_Job,
 	ragdoll:           Ragdoll_Job,
 	sway:              Sway_Job,
+	anim:              Anim_Job,
 	lod:               Lod_Job,
 	gibs:         Gibs_Job,
 	converter:         Converter_Job,
@@ -346,7 +357,7 @@ Project_Row :: struct {
 JOBS_THAT_WRITE :: bit_set[Job_Kind] {
 	.Retarget_Export, .Retarget_Append, .Retarget_Convert, .Retarget_Duo, .Rig_Save, .Rig_Gmod, .Smart_Port, .Mocap, .Actionmesh, .Arm_Convert, .Weapon_Bake, .Weapon_Stock,
 	.Hold_Save, .Ragdoll_Write, .Sway_Write, .Lod_Write, .Gibs_Write, .Converter_Write, .Material_Convert, .Unity_Import, .Unreal_Import, .Godot_Import,
-	.Asset_Check_Fix, .Asset_Check_Undo, .Shader_Write, .Face_Write, .Publish_Send,
+	.Asset_Check_Fix, .Asset_Check_Undo, .Shader_Write, .Face_Write, .Publish_Send, .Anim_Sounds, .Anim_Keep,
 }
 
 @(private = "file")
@@ -594,6 +605,10 @@ job_run :: proc(job: ^Job) {
 		ragdoll_job_run(job, s)
 	case .Sway_Open, .Sway_Write, .Sway_Stock, .Sway_Clip:
 		sway_job_run(job, s)
+	case .Anim_Open, .Anim_Body, .Anim_Check, .Anim_Clip:
+		anim_check_job_run(job, s)
+	case .Anim_Film, .Anim_Sounds, .Anim_Mend, .Anim_Keep:
+		anim_act_run(job, s)
 	case .Lod_Open, .Lod_Build, .Lod_Write:
 		lod_job_run(job, s)
 	case .Gibs_Open, .Gibs_Build, .Gibs_Write:

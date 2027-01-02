@@ -282,7 +282,7 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 // ground taken out as the camera follows it: a clip whose root sits far from
 // the rest (a BVH's hips at their height, the rest's at the origin) stays in
 // view. The floor keeps the rest's gap between the lowest joint and the sole.
-@(private = "file")
+@(private)
 frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hips: int) -> (lowest: f32) {
 	lo := [3]f32{max(f32), max(f32), max(f32)}
 	hi := -lo
