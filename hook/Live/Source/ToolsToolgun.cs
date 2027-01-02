@@ -14,7 +14,7 @@ namespace Toolgun.Live;
 /// toolgun's tools for agents: each runs the toolgun command line on the open project with
 /// this editor's install, and answers with the command and what it printed.
 /// </summary>
-[McpToolset( "toolgun", "Toolgun on the open project: capture motion, retarget and port animations, rig and optimize meshes, fit ragdolls and hitboxes, make LODs and collision, import assets, convert materials, copy face shapes and check the project's assets." )]
+[McpToolset( "toolgun", "Toolgun on the open project: read toolgun_guide first for a whole new creature or character. Capture motion, retarget, port and check animations, rig meshes, fit ragdolls, hitboxes and sway, cut gibs, make LODs and collision, import assets, convert materials, copy face shapes and check the project's assets." )]
 public static class ToolgunTools
 {
 	const string PathHelp = "Absolute, or relative to the project folder or its Assets.";
@@ -265,6 +265,123 @@ public static class ToolgunTools
 		return Cli.Run( args );
 	}
 
+	[McpTool.ReadOnly( "toolgun_guide" )]
+	[Description( "READ THIS FIRST when asked for a whole new creature, monster, animal, robot, enemy, boss, character or person, before running any other tool: the order of work, what each step has to reach, which toolgun tool does it, and the mistakes that cost the most. For one job on a model that exists (a ragdoll, a clip) use that job's tool directly. Runs toolgun guide." )]
+	public static Task<string> Guide(
+		[Description( "creature (any body that is not a person) or person (read creature first, then this)." )] string topic = "creature" )
+	{
+		return Cli.Run( ["guide", topic.Trim()], engine: false, writes: false );
+	}
+
+	[McpTool( "toolgun_character" )]
+	[Description( "From a mesh and some clips to a finished character in one go: rigs the mesh, puts every clip on it with loops and footsteps, adds a ragdoll (and a face and sway if asked) and checks every clip. Answers with what each step said and the faults found. Videos are captured with models whose licence allows noncommercial use only: tell the user before you pass any. Runs toolgun character." )]
+	public static Task<string> Character(
+		[Description( "The mesh. " + PathHelp )] string file,
+		[Description( "The new .vmdl to write, relative to the project's Assets or absolute." )] string output,
+		[Description( "human-male, human-female, citizen, a creature (auto, quadruped, spider, insect, bird, dragon, snake, generic) or existing to keep the skeleton it has." )] string profile = "human-male",
+		[Description( "Clip files or folders of them, comma separated: FBX, BVH, GLB, glTF, VRM or DMX." )] string clips = "",
+		[Description( "Videos of a person, comma separated. Noncommercial use only." )] string videos = "",
+		[Description( "A head with facial shapes to copy, or citizen." )] string face = "",
+		[Description( "Also make loose parts (tail, hair, skirt) sway." )] bool sway = false,
+		[Description( "Print the steps and licences without making anything." )] bool dryRun = false,
+		[Description( ExtraHelp )] string extra = "" )
+	{
+		var args = new List<string> { "character", Required( file, "file" ), "--to", Cli.Output( Required( output, "output" ), ".vmdl" ), "--profile", profile.Trim() };
+		if ( !string.IsNullOrWhiteSpace( clips ) )
+			args.AddRange( ["--clips", string.Join( ",", Many( clips, "clips" ) )] );
+		if ( !string.IsNullOrWhiteSpace( videos ) )
+			args.AddRange( ["--videos", string.Join( ",", Many( videos, "videos" ) )] );
+		if ( !string.IsNullOrWhiteSpace( face ) )
+			args.AddRange( ["--face", Source( face )] );
+		if ( sway )
+			args.Add( "--sway" );
+		if ( dryRun )
+			args.Add( "--dry-run" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args, findings: true );
+	}
+
+	[McpTool( "toolgun_anim_check" )]
+	[Description( "Look through a model's clips for what an eye would stop at: bones that tremble or jolt, feet that slide, float or twist while they stand, skin under the floor, limbs in each other, loops that do not meet, and clips that begin or end in no other clip's pose. Run it after every change to a clip. Faults have to be mended; look at each warning once. Writes nothing unless saveContract is set. Runs toolgun anim check." )]
+	public static Task<string> AnimCheck(
+		[Description( "The model with the clips: a VMDL, FBX, glTF/GLB or BVH. " + PathHelp )] string model,
+		[Description( "More clip files or folders for the same skeleton, comma separated." )] string files = "",
+		[Description( "Clips to check, comma separated. Empty checks all." )] string clips = "",
+		[Description( "Write NAME.anim.json beside the model with the feet, hands and clips as found, to correct there: what stands, what holds, which clip joins which, and what is meant." )] bool saveContract = false,
+		[Description( "Answer with the JSON report instead of text." )] bool json = false,
+		[Description( ExtraHelp + " --prove shows that each kind of fault would be found." )] string extra = "" )
+	{
+		var args = new List<string> { "anim", "check", Required( model, "model" ) };
+		if ( !string.IsNullOrWhiteSpace( files ) )
+			args.AddRange( Many( files, "files" ) );
+		if ( !string.IsNullOrWhiteSpace( clips ) )
+			args.AddRange( ["--clips", clips.Trim()] );
+		if ( saveContract )
+			args.Add( "--save-contract" );
+		if ( json )
+			args.Add( "--json" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args, writes: false, findings: true );
+	}
+
+	[McpTool( "toolgun_gibs" )]
+	[Description( "Cut a prop or a character into pieces that break apart in the game: a prop shatters, a character's limbs come off when shot. A character's own model is not changed; its pieces go into a gibs folder beside it and a Gibs component into the project's Code. Runs toolgun gibs." )]
+	public static Task<string> Gibs(
+		[Description( "The model: a VMDL, FBX, glTF/GLB, OBJ or DMX. " + PathHelp )] string model,
+		[Description( "A new .vmdl for a mesh file, relative to the project's Assets or absolute. Empty for a VMDL." )] string output = "",
+		[Description( "auto, prop or character." )] string kind = "auto",
+		[Description( "How many pieces a prop breaks into. 0 lets toolgun choose." )] int pieces = 0,
+		[Description( "Write only the pieces: no component, no prefab, nothing into the model." )] bool piecesOnly = false,
+		[Description( "Cut and report without writing anything." )] bool dryRun = false,
+		[Description( ExtraHelp + " e.g. '--inside flesh --limbs 2'." )] string extra = "" )
+	{
+		var args = new List<string> { "gibs", Required( model, "model" ) };
+		if ( !string.IsNullOrWhiteSpace( output ) )
+			args.AddRange( ["--to", Cli.Output( output, ".vmdl" )] );
+		if ( !string.IsNullOrWhiteSpace( kind ) && !kind.Trim().Equals( "auto", StringComparison.OrdinalIgnoreCase ) )
+			args.AddRange( ["--for", kind.Trim()] );
+		if ( pieces > 0 )
+			args.AddRange( ["--pieces", pieces.ToString( CultureInfo.InvariantCulture )] );
+		if ( piecesOnly )
+			args.Add( "--pieces-only" );
+		if ( dryRun )
+			args.Add( "--dry-run" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args );
+	}
+
+	[McpTool( "toolgun_sway" )]
+	[Description( "Make a rigged model's loose parts (tail, hair, skirt, flaps, wires) move on their own in s&box: finds their bones and gives them physics bodies and soft joints. Writes into the model's own VMDL (backed up first) or a new one. Runs toolgun sway." )]
+	public static Task<string> Sway(
+		[Description( "The rigged model: a VMDL, FBX, glTF/GLB or DMX. " + PathHelp )] string model,
+		[Description( "A new .vmdl that pulls the model in. Empty writes into the model's VMDL. A mesh file needs it." )] string output = "",
+		[Description( "Find the loose parts and report without writing anything." )] bool dryRun = false,
+		[Description( ExtraHelp )] string extra = "" )
+	{
+		var args = new List<string> { "sway", Required( model, "model" ) };
+		if ( !string.IsNullOrWhiteSpace( output ) )
+			args.AddRange( ["--to", Cli.Output( output, ".vmdl" )] );
+		if ( dryRun )
+			args.Add( "--dry-run" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args );
+	}
+
+	[McpTool( "toolgun_command" )]
+	[Description( "Run any other of toolgun's commands for assets on the open project, exactly as on the command line, e.g. 'retarget duo ...', 'hold fit ...', 'retarget stock --search walk'. Run it with 'COMMAND --help' first: each command prints its own options. Use the tool of its own where there is one." )]
+	public static Task<string> Command(
+		[Description( "The command and its arguments without 'toolgun'. Paths absolute, or relative to the project folder." )] string arguments )
+	{
+		var args = Cli.Split( arguments ).ToList();
+		if ( args.Count == 0 )
+			throw new ToolgunError( "Give a command" );
+		// What publishes, installs, updates or starts programs is the user's to do.
+		if ( !AssetCommands.Contains( args[0] ) )
+			throw new ToolgunError( $"'{args[0]}' is not one of toolgun's commands for assets: {string.Join( ", ", AssetCommands )}" );
+		// Commands that take no install refuse the option.
+		return Cli.Run( args, engine: false );
+	}
+
 	[McpTool( "toolgun_lod" )]
 	[Description( "Make levels of detail and collision for a model: each level keeps a share of the triangles with UVs, normals and skin weights intact, and collision is convex hulls, one hull, a box, a sphere or a capsule. Writes into the model's VMDL (backed up first) or a new one. Runs toolgun lod." )]
 	public static Task<string> Lod(
@@ -383,6 +500,8 @@ public static class ToolgunTools
 		}
 		return string.IsNullOrWhiteSpace( tool ) ? "toolgun's window is open on the project." : $"toolgun's window is open on the project, with the {tool.Trim()} window.";
 	}
+
+	static readonly string[] AssetCommands = ["anim", "arm", "body", "character", "check", "cloth", "collide", "convert", "face", "gibs", "guide", "hold", "import", "lod", "material", "ragdoll", "retarget", "rig", "shader", "sway", "walk", "weapon"];
 
 	// A path the tool must have, resolved.
 	static string Required( string path, string name )
