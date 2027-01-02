@@ -86,10 +86,21 @@ anim_events_write :: proc(s: Services, session: Anim_Session, heard: []Heard_Cli
 	}
 
 	notes := make([dynamic]string)
-	for sound in sounds {
-		if sound != "" && resolve(s, source.roots, sound) == "" && resolve(s, source.roots, strings.concatenate({sound, "_c"}, context.temp_allocator)) == "" {
-			append(&notes, fmt.aprintf("%s is not in the project: nothing is heard until it is there", sound))
+	// The engine's own sounds are compiled, in a folder that is no addon.
+	roots := slice.clone_to_dynamic(source.roots, context.temp_allocator)
+	if engine_path != "" {
+		append(&roots, join({engine_path, "core"}))
+	}
+	next: for sound, kind in sounds {
+		if sound == "" || resolve(s, roots[:], sound) != "" || resolve(s, roots[:], strings.concatenate({sound, "_c"}, context.temp_allocator)) != "" {
+			continue
 		}
+		for said, before in sounds {
+			if before < kind && said == sound {
+				continue next
+			}
+		}
+		append(&notes, fmt.aprintf("%s is not in the project: nothing is heard until it is there", sound))
 	}
 	added := make([dynamic]vmdl.Attachment)
 	clips := make([dynamic]vmdl.Clip_Events)
