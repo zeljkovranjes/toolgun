@@ -363,6 +363,7 @@ read :: proc(data: []byte, name, source_path: string, files: Files, guess_up := 
 			name = name,
 			source_path = source_path,
 			source_unit_cm = unit,
+			source_unit_stated = authored,
 			source_up_axis = z_up ? 2 : 1,
 			meshes = meshes,
 			materials = materials[:],

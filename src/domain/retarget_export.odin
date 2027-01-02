@@ -236,6 +236,12 @@ body_unit :: proc(skeleton: Skeleton, size: f32) -> f32 {
 	return f32(unit)
 }
 
+// What is said of a file size units across whose unit, was metres by its
+// format, was taken for another.
+unit_note :: proc(file: string, size, was, unit: f32, allocator := context.allocator) -> string {
+	return fmt.aprintf("%s would be %.2f m across in %s: taken as %s, %.2f m", file, size * was, unit_name(was, context.temp_allocator), unit_name(unit, context.temp_allocator), size * unit, allocator = allocator)
+}
+
 // A unit's name for notes: metres, centimetres, or so many metres.
 unit_name :: proc(unit_meters: f32, allocator := context.allocator) -> string {
 	switch unit_meters {

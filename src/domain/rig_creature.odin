@@ -111,6 +111,7 @@ rig_creature_replace :: proc(w: ^Rig_Wizard, kind: Creature_Kind, bones: []Rig_B
 		}
 		append(&a.points, point)
 	}
+	append(&a.warnings, ..w.character.import_warnings)
 	if kind == .Generic {
 		append(&a.warnings, "Geometry branches only. Check the joint paths and add or remove bones before binding.")
 	}

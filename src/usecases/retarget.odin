@@ -126,6 +126,8 @@ Retarget_Target :: struct {
 // model space and an empty skeleton. motion_model is the PMX or PMD an MMD
 // motion moves, in place of the one found beside it.
 retarget_open :: proc(s: Services, path: string, allocator := context.allocator, engine_path := "", images := true, static_meshes := false, motion_model := "") -> (source: Retarget_Source, error: string) {
+	// What a model uses is looked for in the folders above it.
+	path := filepath.is_abs(path) ? path : s.files.absolute_path(path, allocator)
 	return retarget_open_nested(s, path, allocator, engine_path, images, static_meshes, nil, motion_model)
 }
 
@@ -200,7 +202,7 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 		case scene.skeleton.unit_meters <= 0:
 			append(&notes, fmt.aprintf("%s does not say its units: taken as %s, %.2f m across", filepath.base(path), domain.unit_name(unit, context.temp_allocator), size * unit))
 		case unit != scene.skeleton.unit_meters:
-			append(&notes, fmt.aprintf("%s would be %.2f m across in %s: taken as %s, %.2f m", filepath.base(path), size * scene.skeleton.unit_meters, domain.unit_name(scene.skeleton.unit_meters, context.temp_allocator), domain.unit_name(unit, context.temp_allocator), size * unit))
+			append(&notes, domain.unit_note(filepath.base(path), size, scene.skeleton.unit_meters, unit))
 		}
 		scene.skeleton.unit_meters = unit
 	}

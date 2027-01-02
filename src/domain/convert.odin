@@ -127,7 +127,7 @@ convert_scene :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, clips: []m
 	}
 
 	out.character.name = name
-	out.character.source_up_axis, out.character.source_unit_cm = 1, 1
+	out.character.source_up_axis, out.character.source_unit_cm, out.character.source_unit_stated = 1, 1, true
 	out.character.meshes = make([]Rig_Mesh_Part, len(meshes))
 	out.rig.weights = make(Rig_Weights, len(meshes))
 	clear(&names)
