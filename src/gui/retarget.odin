@@ -775,7 +775,7 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 	field_set(&rig.clip_list.filter, "")
 	rig.clip = -1
 	if len(job.source.clips) > 0 {
-		index := 0
+		index, start_at := 0, f32(0)
 		if rig.play_on_open != "" {
 			for c, i in job.source.clips {
 				if c.name == rig.play_on_open {
@@ -787,7 +787,13 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 			rig.play_on_open = ""
 		}
 		rig_preview_clip(rig, index)
+		if rig == &s.rigs[.Source] {
+			if clip, at := stock_bring_back(rig); clip >= 0 {
+				index, start_at = clip, at
+			}
+		}
 	}
+		rig.time = start_at
 	// A shot may ask for one clip at one time.
 	if shot.clip != "" {
 		for c, i in job.source.clips {

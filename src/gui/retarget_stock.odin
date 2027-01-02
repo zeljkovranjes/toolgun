@@ -1,8 +1,10 @@
 package main
 
 import "core:fmt"
+import "core:hash"
 import "core:mem/virtual"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 
 import "../domain"
@@ -44,8 +46,26 @@ Stock_Picker :: struct {
 	variant:    int,
 	// The clip to play once its model is open.
 	pending:    string,
-	// What was open before, for closing without having taken anything.
+	// What was open before, for closing without having taken anything, and what
+	// was set for it.
 	before:     string,
+	aside:      Stock_Aside,
+}
+
+// What was set for an animation while stock clips are shown in its place. It
+// gets it back when it is opened again.
+Stock_Aside :: struct {
+	path:    string,
+	// Of its clips' and bones' names: a file that changed is another.
+	names:   u64,
+	picked:  []bool,
+	clip:    int,
+	time:    f32,
+	edits:   []Clip_Edits,
+	splits:  []Clip_Split,
+	mapping: domain.Bone_Mapping,
+	preset:  string,
+	edited:  bool,
 }
 
 @(private = "file")
@@ -262,6 +282,79 @@ stock_picks :: proc() {
 	}
 }
 
+@(private = "file")
+stock_names :: proc(source: ^usecases.Retarget_Source) -> (key: u64) {
+	key = 1
+	for clip in source.clips {
+		key = hash.fnv64a(transmute([]u8)clip.name, (key ~ 1) * 1099511628211)
+	}
+	for bone in source.skeleton.bones {
+		key = hash.fnv64a(transmute([]u8)bone.name, (key ~ 2) * 1099511628211)
+	}
+	return
+}
+
+// Keeps what is set for the open animation, which makes way for stock clips.
+@(private = "file")
+stock_set_aside :: proc(rig: ^Retarget_Rig) {
+	p := &stock_picker
+	s := &app.retarget
+	if rig.shown == nil || rig.shown.path != p.before {
+		return
+	}
+	for source in p.sources {
+		if source.file == rig.shown.path {
+			return
+		}
+	}
+	context.allocator = ui.ctx.allocator
+	a := Stock_Aside {
+		path = strings.clone(p.before), names = stock_names(&rig.shown.source), picked = slice.clone(rig.picked[:]), clip = rig.clip, time = rig.time,
+		mapping = rig.mapping, preset = strings.clone(rig.preset), edited = rig.edited,
+	}
+	if s.edits_for == rig.shown {
+		a.edits = slice.clone(s.edits[:])
+		for &e in a.edits {
+			e.done = slice.clone_to_dynamic(e.done[:])
+		}
+	}
+	if s.extras.splits_for == rig.shown {
+		a.splits = slice.clone(s.extras.splits[:])
+		for &split in a.splits {
+			split.markers = slice.clone_to_dynamic(split.markers[:])
+			split.names = slice.clone_to_dynamic(split.names[:])
+			for &name in split.names {
+				name.text = slice.clone_to_dynamic(name.text[:])
+			}
+		}
+	}
+	p.aside = a
+}
+
+// An animation opened: when it is the one that made way, what was set for it
+// is set again. Gives the clip that was played and where, or -1.
+stock_bring_back :: proc(rig: ^Retarget_Rig) -> (clip: int, time: f32) {
+	p := &stock_picker
+	s := &app.retarget
+	a := p.aside
+	clip = -1
+	if p.open || a.path == "" {
+		return
+	}
+	p.aside = {}
+	if rig.shown.path != a.path || stock_names(&rig.shown.source) != a.names {
+		return
+	}
+	copy(rig.picked[:], a.picked)
+	rig.mapping, rig.preset, rig.edited = a.mapping, a.preset, a.edited
+	clear(&s.edits)
+	append(&s.edits, ..a.edits)
+	clear(&s.extras.splits)
+	append(&s.extras.splits, ..a.splits)
+	s.edits_for, s.extras.splits_for = rig.shown, rig.shown
+	return a.clip, a.time
+}
+
 // The model the clips are of, as the source; clip plays once it is open.
 @(private = "file")
 stock_source_open :: proc(clip: string) {
@@ -276,6 +369,7 @@ stock_source_open :: proc(clip: string) {
 	case rig.shown != nil && rig.shown.source.path == file && rig.loading == nil:
 		stock_play(rig)
 	case rig.path != file || rig.loading == nil && !rig.wait_for_install:
+		stock_set_aside(rig)
 		retarget_open_source(file)
 	}
 }
