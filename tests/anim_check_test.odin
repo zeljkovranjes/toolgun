@@ -170,6 +170,25 @@ anim_check_tells_a_kick_from_a_punch :: proc(t: ^testing.T) {
 	testing.expect(t, !found || severity == .Warning, "a move that stays is no fault")
 }
 
+// A foot that turns where it stands twists and does not slide.
+@(test)
+anim_check_tells_a_turn_from_a_slide :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	body := made_anim_body(1)
+	clip := made_sway(body)
+	foot := body.feet[0].bone
+	for f in 0 ..< clip.frames {
+		angle := .9 * f32(f) / f32(clip.frames - 1)
+		clip.rotations[f * clip.bone_count + foot] *= linalg.quaternion_angle_axis_f32(angle, [3]f32{0, 0, 1})
+	}
+	twists := false
+	for f in domain.anim_check(body, domain.anim_take(body, clip, false)) {
+		testing.expectf(t, f.kind != .Slide, "%s slides by %v mm", f.part, f.value)
+		twists ||= f.kind == .Twist
+	}
+	testing.expect(t, twists, "the turn is told")
+}
+
 // What a clip may do is its contract's to say, and a limit of the user's own
 // is meant as it is said.
 @(test)

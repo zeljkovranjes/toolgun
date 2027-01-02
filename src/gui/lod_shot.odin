@@ -13,7 +13,8 @@ import "../presenters"
 //
 //   --lod-model PATH        the model opened
 //   --lod-levels TEXT       the Levels field (percents)
-//   --lod-collision MODE    hulls, hull, box, sphere, capsule or none
+//   --lod-collision MODE    hulls, follow, hull, box, sphere, capsule or none
+//   --lod-within CM         Follow's tolerance
 //   --lod-level N           the level shown
 //   --lod-distance METRES   the distance it is seen from (picks the level)
 //   --lod-hulls on|off      the collision drawn over it
@@ -23,7 +24,7 @@ import "../presenters"
 //   --lod-write on          Write LODs and collision
 @(private = "file")
 lod_shot: struct {
-	model, levels, collision, level, distance, hulls, shape, angle, yaw, to, write: string,
+	model, levels, collision, within, level, distance, hulls, shape, angle, yaw, to, write: string,
 	// 0 waiting for the model, 1 waiting for the levels, 2 done.
 	phase: int,
 }
@@ -36,6 +37,8 @@ lod_shot_flag :: proc(flag, value: string) {
 		lod_shot.levels = value
 	case "--lod-collision":
 		lod_shot.collision = value
+	case "--lod-within":
+		lod_shot.within = value
 	case "--lod-level":
 		lod_shot.level = value
 	case "--lod-distance":
@@ -79,10 +82,8 @@ lod_shot_start :: proc() {
 	if lod_shot.levels != "" {
 		field_set(&s.levels, lod_shot.levels)
 	}
-	for name, mode in domain.COLLISION_MODE_NAMES {
-		if strings.equal_fold(name, lod_shot.collision) {
-			s.collision, s.collision_given = mode, true
-		}
+	if lod_shot.within != "" {
+		field_set(&s.within, lod_shot.within)
 	}
 	if lod_shot.model == "" {
 		lod_shot.phase = 2
@@ -113,6 +114,12 @@ lod_shot_drive :: proc() {
 	switch lod_shot.phase {
 	case 0:
 		lod_shot.phase = 1
+		// A model read anew starts with its own choice: this one comes after.
+		for name, mode in domain.COLLISION_MODE_NAMES {
+			if strings.equal_fold(name, lod_shot.collision) {
+				s.collision, s.collision_given, s.stale = mode, true, true
+			}
+		}
 		if lod_shot.to != "" {
 			field_set(&s.output, lod_shot.to)
 			s.output_mode = .New_Model
