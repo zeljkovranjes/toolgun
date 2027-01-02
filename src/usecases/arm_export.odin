@@ -595,7 +595,7 @@ arm_cancelled :: proc(p: ^Arm_Progress) -> bool {
 // (weapon_compatible); "" when they can.
 arm_weapon_problem :: proc(source: Arm_Source, target: domain.Arm_Skeleton, hands: domain.Hand_Mapping, allocator := context.allocator) -> string {
 	if !source.is_model {
-		return fmt.aprintf("Weapon-compatible arms need a weapon model (.vmdl) as the source, and %s is not one.", filepath.base(source.path), allocator = allocator)
+		return fmt.aprintf("A weapon's graph can move the arms only when the clips come from its model (.vmdl), and %s is not one.", filepath.base(source.path), allocator = allocator)
 	}
 	missing := make([dynamic]string, context.temp_allocator)
 	for h in hands.hands {

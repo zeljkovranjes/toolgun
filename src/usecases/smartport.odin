@@ -354,7 +354,7 @@ smartport_output :: proc(s: Services, request: Smartport_Request, allocator := c
 	o.assets, o.target_asset, _ = smartport_asset_path(o.target_file)
 	importing := !strings.equal_fold(filepath.ext(o.target_file), ".vmdl")
 	if importing && request.mode == .Add {
-		return {}, "Use source setup for a rig without a graph. Add clips needs a target VMDL with a graph."
+		return {}, "This character has no graph to add clips to. Give it the whole setup of the other model."
 	}
 	o.folder, _ = strings.replace_all(strings.trim_space(request.folder), `\`, "/")
 	if filepath.is_abs(o.folder) {

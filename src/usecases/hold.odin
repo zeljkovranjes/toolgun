@@ -1119,7 +1119,7 @@ hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := conte
 // character that holds it, and takes the setting back out of this one's document.
 hold_item_keep :: proc(s: Services, session: ^Hold_Session, which: int, allocator := context.allocator) -> (error: string) {
 	if session.with != "" {
-		return strings.clone("Two carry it by its ends, not by its grips. Choose Nobody beside it first.", allocator)
+		return strings.clone("Two carry it by its ends, not by its grips. In s&box, press Carried with and choose Nobody first.", allocator)
 	}
 	path := which == 0 ? session.item_path : session.other.item_path
 	document := which == 0 ? &session.document : &session.other.document
