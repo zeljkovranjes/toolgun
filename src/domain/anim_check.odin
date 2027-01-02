@@ -19,6 +19,8 @@ Anim_Kind :: enum u8 {
 	Shake,
 	// One kick of a bone with nothing that struck it.
 	Jolt,
+	// A bone turned over from one frame to the next.
+	Flip,
 	// A foot that moves along, off or about the ground it stands on.
 	Slide,
 	Float,
@@ -54,7 +56,7 @@ Anim_Finding :: struct {
 	first, last: int,
 	frame:       f32,
 	// What was measured and the most it may be: millimetres, or degrees for
-	// Twist and body weights for Balance.
+	// Flip and Twist and body weights for Balance.
 	value:       f32,
 	limit:       f32,
 	// What else there is to say: the clip it joins, or for a Seam without a
@@ -93,6 +95,8 @@ anim_with_finding :: proc(found: []Anim_Finding, f: Anim_Finding, allocator := c
 Anim_Limits :: struct {
 	shake:      f32,
 	jolt:       f32,
+	// Degrees.
+	flip:       f32,
 	slide:      f32,
 	float:      f32,
 	// Degrees.
@@ -110,6 +114,7 @@ Anim_Limits :: struct {
 ANIM_LIMITS :: Anim_Limits {
 	shake   = .012,
 	jolt    = .06,
+	flip    = 150,
 	slide   = .03,
 	float   = .04,
 	twist   = 15,
@@ -131,6 +136,7 @@ anim_limits :: proc(own: Anim_Limits) -> (limits: Anim_Limits) {
 	}
 	pick(&limits.shake, own.shake)
 	pick(&limits.jolt, own.jolt)
+	pick(&limits.flip, own.flip)
 	pick(&limits.slide, own.slide)
 	pick(&limits.float, own.float)
 	pick(&limits.twist, own.twist)
@@ -201,6 +207,7 @@ anim_check :: proc(body: Anim_Body, take: Anim_Take, allocator := context.alloca
 	}
 	limits := anim_limits(body.contract.limits)
 	anim_check_shake(body, take, limits, &found)
+	anim_check_flips(body, take, limits, &found)
 	anim_check_feet(body, take, limits, &found)
 	anim_check_parts(body, take, limits, &found)
 	if take.loops {
@@ -395,6 +402,161 @@ anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 			}
 		}
 	}
+}
+
+// The seconds a flip takes, as at 30 frames a second: a clip with more frames
+// may have it over several of them.
+@(private = "file")
+FLIP_TIME :: f32(1. / 30)
+// Degrees a second under which a turn is no flip: where a clip has few frames
+// for its length a bone may well come round between two of them.
+@(private = "file")
+FLIP_SPEED :: f32(2000)
+// The share of it that the bone turns in the same time just before or after
+// when it is a quick move: a punch and a spin gather speed and lose it.
+@(private = "file")
+FLIP_ALONE :: f32(.5)
+// Times in a row a bone may be over the limit: a flip, and back again. What does
+// it more often spins, like a propeller.
+@(private = "file")
+FLIP_BACK :: 2
+// What swings out between the two poses, as a share of the body's size: less is
+// not seen, and with more of it on a bone that carries others it is a fault.
+@(private = "file")
+FLIP_SEEN :: f32(.01)
+@(private = "file")
+FLIP_LARGE :: f32(.03)
+// A bone this small in the model has been scaled away: it has no turn.
+@(private = "file")
+FLIP_GONE :: f32(.05)
+
+// Bones that turn over against their parents, which no move does in so short a
+// time. Two poses may look alike but for that, as when a limb is turned about
+// its own length and the next bone back: between them, where a game blends, it
+// swings round. Which sign a file gives the same turn says nothing.
+@(private = "file")
+anim_check_flips :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, found: ^[dynamic]Anim_Finding) {
+	clip := take.clip
+	n, frames := clip.bone_count, clip.frames
+	fps := clip.fps > 0 ? clip.fps : 30
+	wide := max(int(math.round(FLIP_TIME * fps)), 1)
+	// In fewer frames there is nothing to tell a flip from: an aim up and down.
+	if frames < 5 * wide || 180 * fps / f32(wide) < FLIP_SPEED {
+		return
+	}
+	gone :: proc(body: Anim_Body, take: Anim_Take, f, b: int) -> bool {
+		scale := take.world[f * len(body.skeleton.bones) + b].scale
+		return max(abs(scale.x), abs(scale.y), abs(scale.z)) < FLIP_GONE
+	}
+	turns := make([]f32, frames - wide, context.temp_allocator)
+	// The frames a bone is turned over on, or one it hangs on: that is one flip.
+	over := make([]bool, n * frames, context.temp_allocator)
+	half := make([]Transform, n, context.temp_allocator)
+	for bone, b in body.skeleton.bones[:min(n, len(body.skeleton.bones))] {
+		if bone.parent >= 0 {
+			copy(over[b * frames:][:frames], over[bone.parent * frames:][:frames])
+		}
+		if !body.seen[b] {
+			continue
+		}
+		most: f32
+		for &turn, f in turns {
+			turn = rotation_degrees(clip.rotations[f * n + b], clip.rotations[(f + wide) * n + b])
+			most = max(most, turn)
+		}
+		if most <= limits.flip {
+			continue
+		}
+		outer: for turn, f in turns {
+			if turn <= limits.flip || turn * fps / f32(wide) < FLIP_SPEED || over[b * frames + f] {
+				continue
+			}
+			// The steps of this length about it.
+			times := 1
+			around: f32
+			for k in -3 ..= 3 {
+				g := f + k * wide
+				if k == 0 || g < 0 || g >= len(turns) {
+					continue
+				}
+				if turns[g] > limits.flip {
+					times += 1
+				} else if abs(k) <= 2 {
+					around = max(around, turns[g])
+				}
+			}
+			for g in f + 1 ..< min(f + wide, len(turns)) {
+				if turns[g] > turn {
+					continue outer
+				}
+			}
+			if times > FLIP_BACK || around > FLIP_ALONE * turn || gone(body, take, f, b) || gone(body, take, f + wide, b) {
+				continue
+			}
+			swings := anim_swing(body, take, f, f + wide, b, half)
+			if swings < FLIP_SEEN * body.size {
+				continue
+			}
+			for g in max(f - wide, 0) ..= min(f + 2 * wide, frames - 1) {
+				over[b * frames + g] = true
+			}
+			own := body.contract.limits.flip
+			append(found, Anim_Finding {
+				kind     = .Flip,
+				severity = own > 0 || swings > FLIP_LARGE * body.size && body.carried[b] > 2 ? .Fault : .Warning,
+				part     = bone.name,
+				first    = f,
+				last     = f + wide,
+				frame    = f32(f) + f32(wide) / 2,
+				value    = turn,
+				limit    = limits.flip,
+			})
+		}
+	}
+	// A bone that is turned over jolts, too: that is the same fault.
+	kept := 0
+	for f in found {
+		same := false
+		for flip in found {
+			same ||= flip.kind == .Flip && (f.kind == .Jolt || f.kind == .Shake) && f.part == flip.part && f.first <= flip.last + 1 && f.last >= flip.first - 1
+		}
+		if !same {
+			found[kept] = f
+			kept += 1
+		}
+	}
+	resize(found, kept)
+}
+
+// How far what hangs on a bone is from the straight way between two frames when
+// they are blended half and half, as a game does: the farthest of its skin, or
+// of the joints where there is none. half has room for a pose.
+@(private = "file")
+anim_swing :: proc(body: Anim_Body, take: Anim_Take, from, to, bone: int, half: []Transform) -> (most: f32) {
+	n, k := take.clip.bone_count, len(body.outline)
+	clip := take.clip
+	for b, i in body.skeleton.bones[:n] {
+		x, y := from * n + i, to * n + i
+		local := Transform {
+			translation = (clip.translations[x] + clip.translations[y]) / 2,
+			rotation    = linalg.normalize(linalg.quaternion_slerp(clip.rotations[x], clip.rotations[y], .5)),
+			scale       = (clip.scales[x] + clip.scales[y]) / 2,
+		}
+		half[i] = b.parent < 0 ? local : model.transform_mul(half[b.parent], local)
+		if k == 0 && anim_below(body.skeleton, i, bone) {
+			most = max(most, linalg.length(half[i].translation - (take.world[x].translation + take.world[y].translation) / 2))
+		}
+	}
+	for p, i in body.outline {
+		if !anim_below(body.skeleton, p.bone, bone) {
+			continue
+		}
+		// By the bone that moves it most, which is as good as all for this.
+		on := model.transform_point(model.transform_inverse(take.world[from * n + p.bone]), take.skin[from * k + i])
+		middle := (take.skin[from * k + i] + take.skin[to * k + i]) / 2
+		most = max(most, linalg.length(model.transform_point(half[p.bone], on) - middle))
+	}
+	return
 }
 
 // Soles this close to the lowest one (a share of the body's size) press on the

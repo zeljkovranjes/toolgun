@@ -240,11 +240,11 @@ anim_add_clips :: proc(s: Services, source: ^Retarget_Source, path: string, note
 
 // In the order of domain.Anim_Kind.
 @(private)
-LIMIT_KEYS := [?]string{"shake_mm", "jolt_mm", "slide_mm", "float_mm", "twist_deg", "floor_mm", "through_mm", "seam_mm", "join_mm", "balance_weights", "fall_mps2"}
+LIMIT_KEYS := [?]string{"shake_mm", "jolt_mm", "flip_deg", "slide_mm", "float_mm", "twist_deg", "floor_mm", "through_mm", "seam_mm", "join_mm", "balance_weights", "fall_mps2"}
 
 @(private)
 limit_values :: proc(l: ^domain.Anim_Limits) -> [len(LIMIT_KEYS)]^f32 {
-	return {&l.shake, &l.jolt, &l.slide, &l.float, &l.twist, &l.floor, &l.through, &l.seam, &l.join, &l.balance, &l.fall}
+	return {&l.shake, &l.jolt, &l.flip, &l.slide, &l.float, &l.twist, &l.floor, &l.through, &l.seam, &l.join, &l.balance, &l.fall}
 }
 
 anim_contract_read :: proc(text: string, allocator := context.allocator) -> (contract: domain.Anim_Contract, error: string) {
