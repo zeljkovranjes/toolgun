@@ -209,7 +209,8 @@ Usage:
                           [--unit keep|m|dm|cm|mm|in]
   toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR] (disabled)
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
-                          [--animation-only] [--overwrite] [--dry-run] [--json] [--unit keep|m|dm|cm|mm|in]
+                          [--split-clips] [--animation-only] [--overwrite] [--dry-run] [--json]
+                          [--unit keep|m|dm|cm|mm|in]
   toolgun gibs MODEL [--to NEW.vmdl] [--reset]
                           [--preset window|crate|vase|brick-wall|metal-barrel|explosive-barrel]
                           [--limbs 0..3] [--slices LIST] [--choices LIST] [--for auto|prop|character]
@@ -737,8 +738,9 @@ convert writes an FBX, BVH, glTF, GLB or MikuMikuDance file (.pmx, .pmd, .vmd) a
 glTF, GLB or BVH: skeleton, clips, meshes, skin weights, morphs, materials and textures,
 as far as the new format holds them, and lists what it leaves out. A .vmd motion has no
 skeleton: its .pmx or .pmd is the one beside it, or --model. A BVH holds one motion, so
-several clips are a file each; --clips takes only those named. --animation-only leaves out
-the meshes and all that is on them, and keeps the skeleton and the clips.
+several clips are a file each; --split-clips does so in the other formats, too. --clips
+takes only those named. --animation-only leaves out the meshes and all that is on them, and
+keeps the skeleton and the clips.
 
 motionbricks clip (disabled) writes a person's motion (FBX, BVH, glTF, GLB, VRM, MMD, VMDL) as a
 .clip.json on the skeleton MotionBricks uses, for a pose in the Motion editor. --clip

@@ -1,6 +1,7 @@
 package usecases
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
@@ -220,6 +221,8 @@ Conversion_Request :: struct {
 	no_clips:  bool,
 	// The skeleton and the clips, without the meshes and what is on them.
 	animation_only: bool,
+	// A file for each clip, named after it, as a BVH always has them.
+	split_clips: bool,
 	overwrite: bool,
 	dry_run:   bool,
 	// Counts the clips done. Stopped, what was done by then is kept where each
@@ -322,6 +325,19 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 		}
 	}
 
+	if format != .BVH && request.split_clips && len(clips) > 1 {
+		files: []string
+		if files, error = convert_split(s, &converted, to, format, request, &left, &notes); error != "" {
+			return {}, error
+		}
+		result.files, result.left, result.notes, result.written = files, left[:], notes[:], !request.dry_run
+		// Stopped, those that came after are not in it.
+		result.clips, result.frames = len(files), 0
+		for clip in clips[:len(files)] {
+			result.frames += clip.frames
+		}
+		return
+	}
 	outputs: []Arm_Output
 	if format == .BVH {
 		list := make([]Arm_Output, max(len(clips), 1), context.temp_allocator)
@@ -333,7 +349,7 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 			path := to
 			if len(clips) > 1 {
 				// A BVH holds one motion: each clip is a file.
-				path = strings.concatenate({to[:len(to) - len(".bvh")], "_", convert_file_name(clip.name), ".bvh"}, context.temp_allocator)
+				path = convert_clip_path(to, clip.name)
 			}
 			if request.progress != nil {
 				if progress_cancelled(request.progress) {
@@ -379,6 +395,67 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 		}
 	}
 	result.written = true
+	return
+}
+
+// Where a clip that is a file of its own goes.
+@(private = "file")
+convert_clip_path :: proc(to, clip: string, allocator := context.temp_allocator) -> string {
+	extension := filepath.ext(to)
+	return strings.concatenate({to[:len(to) - len(extension)], "_", convert_file_name(clip), extension}, allocator)
+}
+
+// Writes each clip to a file of its own, one after another: one that is done
+// stays, whatever comes after it.
+@(private = "file")
+convert_split :: proc(s: Services, converted: ^domain.Converted, to: string, format: domain.Convert_Format, request: Conversion_Request, left, notes: ^[dynamic]string) -> (files: []string, error: string) {
+	files = make([]string, len(converted.clips))
+	for clip, i in converted.clips {
+		files[i] = convert_clip_path(to, clip.name, context.allocator)
+		if kind := s.files.kind(files[i]); kind != .Missing && (!request.overwrite || kind != .File) {
+			return nil, fmt.aprintf("%s already exists.", files[i])
+		}
+	}
+	append(notes, fmt.aprintf("The %d clips are a file each.", len(files)))
+	if request.dry_run {
+		return
+	}
+	result := context.allocator
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	context.temp_allocator = context.allocator
+	for path, i in files {
+		if request.progress != nil {
+			if progress_cancelled(request.progress) {
+				append(notes, fmt.aprintf("Stopped: %d of the %d clips are saved.", i, len(files), allocator = result))
+				return files[:i], i == 0 ? strings.clone("Stopped. Nothing was written.", result) : ""
+			}
+			sync.atomic_store(&request.progress.count, i)
+		}
+		virtual.arena_free_all(&arena)
+		one := converted^
+		one.clips = converted.clips[i:][:1]
+		missing := make([dynamic]string)
+		outputs: []Arm_Output
+		if outputs, error = converted_files(s, &one, path, format, &missing); error != "" {
+			return nil, strings.clone(error, result)
+		}
+		if i == 0 {
+			for m in missing {
+				append(left, fmt.aprintf("The texture %s: it was not found.", m, allocator = result))
+			}
+		}
+		for o in outputs {
+			if !request.overwrite && s.files.kind(o.path) != .Missing {
+				return nil, fmt.aprintf("%s already exists.", o.path, allocator = result)
+			}
+			if !s.files.make_directory(filepath.dir(o.path)) || !s.files.write_file(o.path, o.data) {
+				return nil, fmt.aprintf("Could not write %s.", o.path, allocator = result)
+			}
+		}
+	}
 	return
 }
 
