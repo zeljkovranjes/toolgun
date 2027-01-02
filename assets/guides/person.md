@@ -14,7 +14,7 @@ For an agent that is asked for a human character: an enemy, a shopkeeper, a play
 2. **Make only what is new.** If the body and clothes of a finished person will do, make only the head.
 3. **Clips:**
    - `toolgun retarget stock --search WORD` finds s&box's own.
-   - `toolgun retarget convert FILE --target MODEL --append MODEL` puts others on it.
+   - `toolgun retarget convert FILE --append MODEL` puts others on it.
    - `toolgun mocap VIDEO --to NEW.fbx` reads a video.
    - On a body of other proportions the feet may slide and the weight is no longer over them: `toolgun anim check`, then `toolgun anim weight --fix`.
 4. **Something to climb or hold on to:** `toolgun retarget fit MODEL --contact hands=rail@1.2` fits a clip to the height you have.
