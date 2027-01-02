@@ -9,6 +9,7 @@ import "core:sync"
 import sdl "vendor:sdl3"
 
 import "../domain"
+import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
 
@@ -705,7 +706,7 @@ actionmesh_controls :: proc(room: f32) {
 		_ = check("actionmesh-standard", "Give it usual bones (standard.fbx)", &p.standard)
 	}
 	if p.standard {
-		muted("The mesh and its motion, on bones with the usual names. Auto is for animals. For a person choose Humanoid, which needs s&box.", SIZE_SMALL)
+		muted("The mesh and its motion, on bones with the usual names. Auto is for animals. For a person choose Human, which needs s&box.", SIZE_SMALL)
 		section_label("What it is")
 		@(static) groups := [2][5]domain.Creature_Kind{
 			{.Auto, .None, .Quadruped, .Winged_Humanoid, .Bird},
@@ -715,7 +716,7 @@ actionmesh_controls :: proc(room: f32) {
 			choices: [len(group)]string
 			selected := -1
 			for kind, j in group {
-				choices[j] = domain.CREATURE_NAMES[kind]
+				choices[j] = presenters.rig_creature_label(kind)
 				if kind == p.anatomy {selected = j}
 			}
 			if segmented(i == 0 ? "actionmesh-anatomy" : "actionmesh-anatomy-more", choices[:], &selected) {

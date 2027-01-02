@@ -209,7 +209,7 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 	}
 	if w.creature != .None {
 		if w.step != .Body {
-			return "Review the armature before binding."
+			return "Look at the bones before you go on."
 		}
 		return creature_generate(w, allocator)
 	}

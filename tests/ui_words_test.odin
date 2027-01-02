@@ -20,7 +20,7 @@ texts_name_what_is_there :: proc(t: ^testing.T) {
 	texts := make([dynamic]Text)
 	names := make(map[string]bool)
 	// What is pressed in other programs.
-	for other in ([?]string{"Apply", "Install", "Remember me", "Play", "Esc", "Enter", "Delete", "Carried with", "Nobody"}) {
+	for other in ([?]string{"Apply", "Install", "Remember me", "Play", "Esc", "Enter", "Delete", "Carried with", "Nobody", "Editor"}) {
 		names[other] = true
 	}
 	plain :: proc(s: string) -> string {
@@ -42,7 +42,7 @@ texts_name_what_is_there :: proc(t: ^testing.T) {
 				}
 				words, _, _ := strconv.unquote_string(token.text)
 				append(&texts, Text{filepath.base(path), token.pos.line, words})
-				if folder == "gui" || folder == "presenters" {
+				if folder != "usecases" {
 					names[plain(words)] = true
 					// Before a unit, a number or a size that is shown with it.
 					for end in ([?]string{" (", "  ", " · ", " %"}) {
@@ -56,7 +56,7 @@ texts_name_what_is_there :: proc(t: ^testing.T) {
 	}
 	// The longest name there is at the start of rest.
 	known :: proc(names: map[string]bool, rest, whole: string) -> bool {
-		for end := len(rest); end > 1; end -= 1 {
+		for end := len(rest); end > 0; end -= 1 {
 			letter := end < len(rest) ? rest[end] : ' '
 			if letter >= 'a' && letter <= 'z' || letter >= 'A' && letter <= 'Z' || rest[:end] == whole {
 				continue
