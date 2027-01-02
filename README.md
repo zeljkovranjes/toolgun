@@ -75,6 +75,7 @@ build/toolgun collide fit ./my_cool_game/Assets/models/chair.vmdl
 - `toolgun anim film fox.vmdl --to films` films each animation: an mp4 at real time and slowly, a sheet of stills and a GIF, each under 20 MB.
 - `toolgun anim events fox.vmdl --sound hit=sounds/hit.sound --write` finds footsteps, landings and hits and writes them into the model.
 - `toolgun rig creature.fbx --profile existing --to creature.vmdl` keeps the file's bones and how they are turned, so its clips still play.
+- `toolgun rig crane.glb --profile bird --picture bones.png` draws the bones inside the mesh with their names, to look at before you go on.
 
 </details>
 
