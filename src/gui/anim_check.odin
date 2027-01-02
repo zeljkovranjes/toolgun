@@ -73,6 +73,12 @@ Anim_Count :: struct {
 
 // A contract's text before a change, and whether the change was one the clips
 // are checked again for.
+// One thing of all clips: where anim_findings has it.
+Anim_Find :: struct {
+	clip, index: int,
+	kind:        domain.Anim_Kind,
+}
+
 Anim_Undo :: struct {
 	text:    string,
 	recheck: bool,
@@ -110,7 +116,14 @@ Anim_Check_State :: struct {
 	made_of:  [3]u64,
 	// The list holds still under the pointer; it is put in order after.
 	unsorted: bool,
-	filter:   Field,
+	list:       List,
+	// Raised when the clips are put in another order.
+	ordered:    int,
+	// What is wrong in all clips, by what it is, and the order it was made for.
+	finds:      [dynamic]Anim_Find,
+	finds_of:   int,
+	find_list:  List,
+	more:       [domain.Anim_Kind]int,
 	// Only clips with something wrong: 0 for all.
 	problems: int,
 	reveal:   bool,
@@ -433,17 +446,21 @@ anim_contract_put :: proc(text: string, recheck: bool) -> bool {
 }
 
 // One thing said about the model, which can be taken back.
-anim_say :: proc(change: usecases.Anim_Change) {
+anim_say :: proc(changes: ..usecases.Anim_Change) {
 	s := &app.anim_check
-	if anim_session() == nil {
+	if anim_session() == nil || len(changes) == 0 {
 		return
 	}
-	_, meant := change.(usecases.Anim_Meant)
+	_, meant := changes[0].(usecases.Anim_Meant)
 	before := strings.clone(anim_contract_text(), ui.ctx.allocator)
-	after, error := usecases.anim_contract_change(before, change, context.temp_allocator)
-	if error != "" {
-		s.error = strings.clone(error, ui.ctx.allocator)
-		return
+	after := before
+	for change in changes {
+		error: string
+		after, error = usecases.anim_contract_change(after, change, context.temp_allocator)
+		if error != "" {
+			s.error = strings.clone(error, ui.ctx.allocator)
+			return
+		}
 	}
 	if anim_contract_put(after, !meant) {
 		append(&s.undo, Anim_Undo{before, !meant})
@@ -575,6 +592,7 @@ anim_count :: proc() {
 	}
 	if s.unsorted && (len(s.order) != len(clips) || !hovered(clay.ID("anim-clips"))) {
 		s.unsorted = false
+		s.ordered += 1
 		resize(&s.order, len(clips))
 		for &o, i in s.order {
 			o = i
@@ -796,7 +814,7 @@ anim_take_in :: proc(job: ^Job) {
 		s.chosen, s.playing, s.limb = false, false, -1
 		clear(&s.undo)
 		clear(&s.redo)
-		field_set(&s.filter, "")
+		field_set(&s.list.filter, "")
 		job_drop(&s.acts.filmed)
 		job_drop(&s.acts.written)
 	}
@@ -858,6 +876,8 @@ anim_keys :: proc() {
 	switch {
 	case act(.Undo):
 		anim_undo(&s.undo, &s.redo)
+	case act(.Next):
+		anim_next_problem()
 	case act(.Redo):
 		anim_undo(&s.redo, &s.undo)
 	}
@@ -902,7 +922,7 @@ anim_check_window :: proc() {
 				work_tree_toggle()
 				if !ui.hide_tree {
 					if clay.UI(clay.ID("anim-tree"))(list_panel(false)) {
-						anim_clips_panel(true)
+						anim_clips_panel()
 					}
 				}
 			}
@@ -959,7 +979,7 @@ anim_main :: proc(empty: bool) {
 			if s.opening != nil {
 				view_says(fmt.tprintf("Reading %s…", filepath.base(s.opening.path)))
 			} else {
-				empty_view("anim-drop", s.error != "" ? s.error : "Drop a model to check its clips", "VMDL, FBX, glTF, GLB, VRM, DMX or BVH", .Anim_Check_Model)
+				empty_view("anim-drop", s.error != "" ? s.error : "Drop a model with clips", "VMDL, FBX, glTF, GLB, VRM, DMX or BVH", .Anim_Check_Model)
 			}
 			return
 		}

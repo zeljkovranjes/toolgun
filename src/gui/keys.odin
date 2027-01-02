@@ -19,6 +19,7 @@ Act :: enum {
 	Search,
 	Again,
 	Play,
+	Next,
 	Step_Back,
 	Step_On,
 	Key_Back,
@@ -54,12 +55,13 @@ ACTS := [Act]Act_Info {
 	.Search = {"Search the list", {0 = {sdl.K_F, CTRL}}, true},
 	.Again = {"Look again at the files", {0 = {sdl.K_F5, {}}}, true},
 	.Play = {"Play or pause", {0 = {sdl.K_SPACE, {}}}, false},
+	.Next = {"The next problem", {0 = {sdl.K_N, {}}}, false},
 	.Step_Back = {"One frame back", {0 = {sdl.K_COMMA, {}}}, false},
 	.Step_On = {"One frame on", {0 = {sdl.K_PERIOD, {}}}, false},
 	.Key_Back = {"The row or value before", {0 = {sdl.K_UP, {}}}, false},
 	.Key_On = {"The next row or value", {0 = {sdl.K_DOWN, {}}}, false},
 	.Delete = {"Take away what is chosen", {{sdl.K_DELETE, {}}, {sdl.K_BACKSPACE, {}}, {}}, false},
-	.Reset_View = {"See the whole model again", {0 = {sdl.K_HOME, {}}}, false},
+	.Reset_View = {"See the whole model again", {{sdl.K_HOME, CTRL}, {sdl.K_HOME, {}}, {}}, false},
 	.Frame = {"Look at what is chosen", {0 = {sdl.K_F, {}}}, false},
 	.Copy_Command = {"Copy the command that does the same", {0 = {sdl.K_C, CTRL + SHIFT}}, true},
 	.Close = {"Close what is open, or cancel", {0 = {sdl.K_ESCAPE, {}}}, true},
@@ -68,11 +70,19 @@ ACTS := [Act]Act_Info {
 // Takes the key of an act, once.
 act :: proc(a: Act) -> bool {
 	info := &ACTS[a]
+	ui.acts_asked += {a}
+	if a == .Play && ui.play_asked {
+		ui.play_asked = false
+		return true
+	}
 	if !info.typing && (ui.text_input || ui.work.editing != 0) {
 		return false
 	}
 	for k in info.keys {
 		if k.key != sdl.K_UNKNOWN && key_pressed(k.key, k.mod) {
+			if a == .Main {
+				ui.kept.id = 0
+			}
 			return true
 		}
 	}
@@ -123,6 +133,26 @@ close_button :: proc(id: string, index: u32 = 0) -> bool {
 	}
 	act_tip(eid, .Close, "Close")
 	return pressed || close_asked(eid.id)
+}
+
+// Takes one thing out of a list or a hand. Not for a key: nothing is taken away
+// by Esc.
+remove_button :: proc(id: string, index: u32 = 0, what := "Take it out") -> bool {
+	eid := clay.ID(id, index)
+	focused := focusable(eid)
+	pressed := clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE))
+	if clay.UI(eid)({
+		layout = {sizing = {fixed(CONTROL_HEIGHT), fixed(CONTROL_HEIGHT)}, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = action_fill(eid, false),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = action_focus(focused),
+	}) {
+		rail_icon(.Bin, hovered(eid) ? ui.theme.text : ui.theme.text_muted, 14)
+	}
+	if hovered(eid) {
+		tooltip(what, .Regular)
+	}
+	return pressed
 }
 
 // Esc goes to the last thing of the frame before that can be closed.

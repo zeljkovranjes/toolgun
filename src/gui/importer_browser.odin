@@ -22,6 +22,7 @@ import clay "../vendor/clay"
 // the browser draws the rows and says which thumbnails the rows in view want.
 
 Browser :: struct {
+	details_closed: bool,
 	// Its elements' ids start with it ("unity", "unreal", "godot").
 	name:        string,
 	// The filter, the rows it shows, the row under the cursor, the assets
@@ -77,7 +78,7 @@ Import_Workspace :: struct {
 	filled:        string,
 	seen:          int,
 
-	hide_folders, hide_options, hide_engine, hide_notes: bool,
+	hide_options, hide_engine, hide_notes: bool,
 }
 
 Import_View :: struct {
@@ -660,7 +661,7 @@ browser_search :: proc(id: string, f: ^Field, placeholder: string) -> bool {
 browser_folders :: proc(b: ^Browser, catalog: ^importer.Catalog, docked: bool) {
 	t := ui.theme
 	if clay.UI(clay.ID(browser_id(b, "folders")))({
-		layout = {sizing = {docked ? fixed(BROWSER_FOLDERS_WIDTH) : grow(), docked ? grow() : fixed(212)}, layoutDirection = .TopToBottom},
+		layout = {sizing = {docked ? fixed(BROWSER_FOLDERS_WIDTH) : grow(), grow()}, layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
 		}) {
 		list := clay.ID(browser_id(b, "folder-list"))
@@ -773,14 +774,18 @@ browser_filters :: proc(b: ^Browser, catalog: ^importer.Catalog, width: f32) {
 			if browser_search(browser_id(b, "search"), &b.search, "Search") {
 				browser_reshow(b)
 			}
-			if b.selected > 0 && link(browser_id(b, "select-none"), "Untick all", size = SIZE_SMALL) {
+			if b.selected > 0 {
+				hidden := b.selected - b.in_view
+				muted(hidden > 0 ? fmt.tprintf("%d of %d ticked, %d not in sight", b.selected, len(b.chosen), hidden) : fmt.tprintf("%d of %d ticked", b.selected, len(b.chosen)), SIZE_SMALL)
+			}
+			if b.selected > 0 && link(browser_id(b, "select-none"), "None", size = SIZE_SMALL) {
 				for &chosen in b.chosen {
 					chosen = false
 				}
 				clear(&b.ids)
 				b.selected, b.in_view = 0, 0
 			}
-			if b.kinds != {} || len(b.search.text) > 0 || b.folder != "" {
+			if b.kinds != {} || b.folder != "" {
 				if link(browser_id(b, "clear-filter"), "Show all", size = SIZE_SMALL) {
 					b.kinds = {}
 					field_set(&b.search, "")
@@ -816,7 +821,11 @@ browser_filters :: proc(b: ^Browser, catalog: ^importer.Catalog, width: f32) {
 			x += w + px(SPACE_3)
 		}
 		kind_id := browser_id(b, "kind")
-		for r := 0; r <= last; r += 1 {
+		several := 0
+		for count in counts {
+			several += count != "" ? 1 : 0
+		}
+		for r := 0; r <= last && several > 1; r += 1 {
 			if row(SPACE_3) {
 				for kind in importer.Asset_Kind {
 					if counts[kind] == "" || kind_rows[kind] != r {
@@ -1067,13 +1076,16 @@ import_inspector :: proc(w: ^Import_Workspace, view: Import_View) {
 	}
 	width := browser_side_width()
 	if side_panel(browser_id(b, "side")) {
-		if side_scroll(browser_id(b, "properties")) {
+		narrow := browser_room(true) == browser_room(false) && !ui.hide_tree
+		if side_page(browser_id(b, "folders-page"), "Folders", narrow && view.catalog != nil && len(view.catalog.folders) > 1) {
+			browser_folders(b, view.catalog, false)
+		} else if side_scroll(browser_id(b, "properties")) {
 			if view.catalog != nil {
+				if narrow && len(view.catalog.folders) > 1 {
+					side_page_row(browser_id(b, "folders-page"), "Folder", b.folder == "" ? "All" : b.folder)
+				}
 				if b.cursor >= 0 && b.cursor < len(b.shown) {
 					browser_asset_panel(b, view)
-				}
-				if browser_room(true) == browser_room(false) && !ui.hide_tree && disclosure(browser_id(b, "folders-section"), "Folders", &w.hide_folders) {
-					browser_folders(b, view.catalog, false)
 				}
 				if len(view.catalog.notes) > 0 {
 					if disclosure(browser_id(b, "source-notes"), fmt.tprintf("Notes (%d)", len(view.catalog.notes)), &w.hide_notes) {
@@ -1147,6 +1159,11 @@ browser_asset_panel :: proc(b: ^Browser, view: Import_View) {
 				import_property(b, "Frames", fmt.tprint(a.frames), .Regular)
 			}
 			import_property(b, "Size", presenters.size_cell(a.size), .Regular)
+		}
+		if a.kind not_in importer.IMPORTABLE_KINDS {
+			muted("To look at only: this cannot be imported.", SIZE_SMALL)
+		}
+		if disclosure(browser_id(b, "asset-details"), "Details", &b.details_closed) {
 			#partial switch view.file {
 			case .Unity_Package:
 				import_property(b, "Path", a.path, .Mono, true)
@@ -1156,17 +1173,6 @@ browser_asset_panel :: proc(b: ^Browser, view: Import_View) {
 			case .Unreal_File:
 				import_property(b, "Package", a.id, .Regular, true)
 			}
-		}
-		if row() {
-			if a.kind in importer.IMPORTABLE_KINDS {
-				chosen := b.chosen[i]
-				if check(browser_id(b, "asset-choose"), "Include in import", &chosen) {
-					browser_choose(b, view.catalog, i, chosen)
-				}
-			} else {
-				muted("Preview only")
-			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link(browser_id(b, "asset-copy"), "Copy ID", size = SIZE_SMALL) {
 				copy_text(a.id)
 			}

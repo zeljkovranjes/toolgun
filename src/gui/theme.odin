@@ -13,6 +13,8 @@ import clay "../vendor/clay"
 // 4.5:1 or more on everything it is put on, but for what is off.
 Palette :: struct {
 	background, surface, header, faint, field, raised, widget, hover, chosen: clay.Color,
+	// What a few choices lie in, and the edge of the chosen one.
+	choice, choice_edge:                                                    clay.Color,
 	border, divider, border_strong, window_border, widget_border:           clay.Color,
 	active, live:                                                          clay.Color,
 	text, text_muted, disabled:                                             clay.Color,
@@ -39,6 +41,8 @@ DARK :: Palette {
 	widget          = {0x3E, 0x3E, 0x3E, 255},
 	hover           = {0x4A, 0x4A, 0x4A, 255},
 	chosen          = {0x52, 0x52, 0x52, 255},
+	choice          = {0x18, 0x18, 0x18, 255},
+	choice_edge     = {0x52, 0x52, 0x52, 255},
 	border          = {0x3A, 0x3A, 0x3A, 255},
 	divider         = {0x36, 0x36, 0x36, 255},
 	border_strong   = {0x7C, 0x7C, 0x7C, 255},
@@ -88,6 +92,8 @@ LIGHT :: Palette {
 	widget          = {0xE6, 0xE8, 0xEC, 255},
 	hover           = {0xD9, 0xDC, 0xE1, 255},
 	chosen          = {0xFF, 0xFF, 0xFF, 255},
+	choice          = {0xE6, 0xE8, 0xEC, 255},
+	choice_edge     = {0x9F, 0xA2, 0xA6, 255},
 	border          = {0xD6, 0xD9, 0xDE, 255},
 	divider         = {0xE3, 0xE5, 0xE9, 255},
 	border_strong   = {0x77, 0x7B, 0x82, 255},

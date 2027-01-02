@@ -53,6 +53,10 @@ Weapon_Page :: enum {
 	Skins,
 }
 
+// What is set together.
+@(private = "file")
+WEAPON_TABS := [6][]Weapon_Page{{.Weapon}, {.Grip}, {.Stats, .Sounds}, {.Attach}, {.Skins, .Materials, .Icon}, {.Animations}}
+
 WEAPON_PAGES := [Weapon_Page]string {
 	.Weapon     = "Weapon",
 	.Grip       = "Grip",
@@ -108,10 +112,10 @@ Weapon_State :: struct {
 	seen:       int,
 	folder:     Field,
 	page:       int,
-	clip_filter: Field,
+	clips:       List,
+	page_closed: [Weapon_Page]bool,
 	clip_selected: int,
-	clip_indices: [dynamic]int,
-	analysis_closed, type_closed, hold_closed, size_closed, eye_closed, made_closed: bool,
+	analysis_closed, hold_closed, size_closed, eye_closed, made_closed: bool,
 	opening:    ^Job,
 	shown:      ^Job,
 	// Counts the reads shown. What is made or filled from one keeps its
@@ -186,6 +190,9 @@ weapon_open_window :: proc() {
 	}
 	context.allocator = windows[.Weapon].ctx.allocator
 	s.started = true
+	// Found by itself mostly; opened by whoever wants it otherwise.
+	s.hold_closed, s.size_closed, s.eye_closed, s.analysis_closed, s.made_closed = true, true, true, true, true
+	s.page_closed[.Materials], s.page_closed[.Icon] = true, true
 	project_fill(&s.project, &s.filled, project_for_tool(WEAPON_PROJECT_SETTING))
 	field_set(&s.eye[.Fov], "90")
 }
@@ -248,7 +255,7 @@ weapon_choose_file :: proc(path: string) {
 	s.skins.shown, s.skins.fields_for = 0, 0
 	field_set(&s.name, "")
 	s.name_read = ""
-	field_set(&s.clip_filter, "")
+	field_set(&s.clips.filter, "")
 	s.clip_selected = 0
 	job_drop(&s.baked)
 	windows[.Weapon].again = true
@@ -798,8 +805,7 @@ weapon_frame :: proc() {
 		if !weapon_source_docked() {
 			s.page = int(Weapon_Page.Animations)
 		}
-		focus_on(clay.ID("weapon-clip-filter"))
-		s.clip_filter.anchor, s.clip_filter.cursor = 0, len(s.clip_filter.text)
+		focus_on(clay.ID("weapon-clip-search"))
 	case act(.Main):
 		weapon_bake_start()
 	}
@@ -851,6 +857,13 @@ weapon_header :: proc() {
 }
 
 HOLD_NAMES := [8]string{"", "Pistol", "Rifle", "Shotgun", "Item", "Fists", "Melee", "Launcher"}
+// The kinds a weapon can be: by itself, then Weapon_Type's.
+@(private = "file")
+WEAPON_KINDS := [13]string{"By the file", "Pistol", "Revolver", "Rifle", "SMG", "Shotgun", "Sniper", "Launcher", "Melee", "Throwable", "Item", "Fists", "Custom"}
+@(private = "file")
+WEAPON_KIND_GROUPS := [13]string{"", "Guns", "Guns", "Guns", "Guns", "Guns", "Guns", "Guns", "Others", "Others", "Others", "Others", "Others"}
+@(private = "file")
+WEAPON_KIND_ICONS := [13]Maybe(Rail_Icon){nil, .Pistol, .Revolver, .Rifle, .Smg, .Shotgun, .Sniper, .Launcher, .Blade, .Grenade, .Box, .Fist, .Settings}
 WEAPON_CHARACTERS := [2]string{"Citizen", "Human"}
 
 // On narrower windows the file and its clips move to their inspector tabs.
@@ -872,32 +885,50 @@ weapon_pages :: proc() {
 	if weapon_session() == nil && (s.shown == nil || s.shown.ok) {
 		return
 	}
+	tab := 0
 	if side_panel("weapon-pages") {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(SPACE_3), right = pxu(SPACE_3), top = pxu(SPACE_2)}}}) {
-			names := [len(Weapon_Page)]string{"Weapon", "Grip", "Stats", "Parts", "Sounds", "Icon", "Clips", "Materials", "Skins"}
-			_ = choices("weapon-page", names[:], &s.page, 5)
+			names := [len(WEAPON_TABS)]string{"Weapon", "Grip", "Use", "Parts", "Looks", "Clips"}
+			at := 0
+			for pages, k in WEAPON_TABS {
+				for page in pages {
+					if int(page) == s.page {
+						at = k
+					}
+				}
+			}
+			if choices("weapon-page", names[:], &at, 6) {
+				s.page = int(WEAPON_TABS[at][0])
+			}
+			tab = at
 		}
-		if side_scroll("weapon-page-body", u32(s.page)) {
+		if side_scroll("weapon-page-body", u32(tab)) {
 			weapon_state_banner()
-			switch Weapon_Page(s.page) {
-			case .Weapon:
-				weapon_page_weapon()
-			case .Grip:
-				weapon_page_grip()
-			case .Stats:
-				weapon_page_stats()
-			case .Attach:
-				weapon_page_attach()
-			case .Sounds:
-				weapon_page_sounds()
-			case .Icon:
-				weapon_page_icon()
-			case .Animations:
-				weapon_page_animations()
-			case .Materials:
-				weapon_page_materials()
-			case .Skins:
-				weapon_page_skins()
+			pages := WEAPON_TABS[tab]
+			for page in pages {
+				if len(pages) > 1 && !disclosure(fmt.tprintf("weapon-page-%d", int(page)), WEAPON_PAGES[page], &s.page_closed[page], remember = false) {
+					continue
+				}
+				switch page {
+				case .Weapon:
+					weapon_page_weapon()
+				case .Grip:
+					weapon_page_grip()
+				case .Stats:
+					weapon_page_stats()
+				case .Attach:
+					weapon_page_attach()
+				case .Sounds:
+					weapon_page_sounds()
+				case .Icon:
+					weapon_page_icon()
+				case .Animations:
+					weapon_page_animations()
+				case .Materials:
+					weapon_page_materials()
+				case .Skins:
+					weapon_page_skins()
+				}
 			}
 		}
 		if side_foot() {
@@ -932,33 +963,44 @@ weapon_page_weapon :: proc() {
 		names := WEAPON_CHARACTERS
 		_ = choices("weapon-character", names[:], &s.character)
 	}
-	if disclosure("weapon-type-section", "Kind of weapon", &s.type_closed) {
-		labels := [13]string{"Auto", "Pistol", "Revolver", "Rifle", "SMG", "Shotgun", "Sniper", "Launcher", "Melee", "Throwable", "Item", "Fists", "Custom"}
-		_ = choices("weapon-type", labels[:], &s.type, 4)
-		if session != nil && s.type == 0 {
-			muted(fmt.tprintf("Looks like: %s", weapon.weapon_type_label(session.analysis.type.type)), SIZE_SMALL)
-			tip(fmt.tprintf("%.0f%% sure", session.analysis.type.confidence * 100))
+	if property_row("Kind") {
+		names := WEAPON_KINDS
+		found := ""
+		if session != nil {
+			type := session.analysis.type
+			names[0] = fmt_tprint("Found: ", weapon.weapon_type_label(type.type))
+			found = fmt.tprintf("%.0f%% sure", type.confidence * 100)
 		}
-		if session != nil && session.setup.type == .Throwable {
-			setup := &session.setup
-			label("When it is thrown", ui.theme.text, SIZE_SMALL, wrap = .None)
-			kinds: [len(weapon.Throw_Kind)]string
-			for names, kind in weapon.THROW_KINDS {
-				kinds[int(kind)] = names[1]
-			}
-			kind := int(setup.throw_kind)
-			if choices("weapon-throw", kinds[:], &kind, 3) {
-				setup.throw_kind, setup.throw_manual = weapon.Throw_Kind(kind), true
-				weapon_setup_changed()
-			}
+		icons := WEAPON_KIND_ICONS
+		if session != nil {
+			icons[0] = icons[int(session.analysis.type.type) + 1]
+		}
+		_ = choices("weapon-type", names[:], &s.type, notes = {found}, groups = WEAPON_KIND_GROUPS[:], icons = icons[:])
+		if session != nil && s.type > 0 {
+			tip(fmt_tprint(names[0], ", ", found))
+		}
+	}
+	if session != nil && session.setup.type == .Throwable {
+		setup := &session.setup
+		label("When it is thrown", ui.theme.text, SIZE_SMALL, wrap = .None)
+		kinds: [len(weapon.Throw_Kind)]string
+		for names, kind in weapon.THROW_KINDS {
+			kinds[int(kind)] = names[1]
+		}
+		kind := int(setup.throw_kind)
+		if choices("weapon-throw", kinds[:], &kind, 3) {
+			setup.throw_kind, setup.throw_manual = weapon.Throw_Kind(kind), true
+			weapon_setup_changed()
 		}
 	}
 	if disclosure("weapon-hold-section", "How it is held", &s.hold_closed) {
-		labels := HOLD_NAMES
-		labels[0] = "Auto"
-		_ = choices("weapon-hold", labels[:], &s.hold, 4)
+		names := HOLD_NAMES
+		names[0] = session != nil ? fmt_tprint("Found: ", HOLD_NAMES[weapon.effective_hold_type(&session.setup)]) : "By the file"
+		if session != nil && s.hold > 0 {
+			names[0] = "As it was found"
+		}
+		_ = choices("weapon-hold", names[:], &s.hold)
 		if session != nil && s.hold == 0 {
-			muted(fmt.tprintf("Held like: %s", HOLD_NAMES[weapon.effective_hold_type(&session.setup)]), SIZE_SMALL)
 			if len(session.holds) > 1 {
 				parts := make([dynamic]string, 0, len(session.holds), context.temp_allocator)
 				for h in session.holds {
@@ -1282,88 +1324,25 @@ weapon_stats_edited :: proc(setup: ^weapon.Weapon_Setup) {
 @(private = "file")
 weapon_clip_browser :: proc(session: ^usecases.Weapon_Session, docked: bool) {
 	s := &app.weapon
-	t := ui.theme
 	clips := session.analysis.asset.clips
 	if session.arms != nil {
 		clips = session.arms.rig.asset.clips
 	}
-	section_label("Clips")
 	if len(clips) == 0 {
-		muted("No embedded clips.", SIZE_SMALL)
+		muted("The file has no clips.", SIZE_SMALL)
 		return
 	}
-	list := clay.ID("weapon-clips")
-	if ui.focus == clay.ID("weapon-clip-filter").id && key_pressed(sdl.K_ESCAPE) {
-		field_set(&s.clip_filter, "")
-		s.clip_selected = 0
-	}
-	if row() {
-		if field("weapon-clip-filter", &s.clip_filter, "Search clips") {
-			s.clip_selected = 0
-			if data := clay.GetScrollContainerData(list); data.found {
-				data.scrollPosition.y = 0
+	of := List_Of{count = len(clips), version = u64(uintptr(raw_data(clips))), data = raw_data(clips), name = proc(data: rawptr, i: int) -> string {return weapon.clip_label(([^]weapon.Clip)(data)[i].name)}, one = "clip", many = "clips"}
+	if v, open := list_open("weapon-clip", &s.clips, of, &s.clip_selected, docked ? nil : 8); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				c := &clips[i]
+				list_name(&v, i, weapon.clip_label(c.name), c.fps > 0 ? fmt.tprintf("%.1f s", f32(weapon.frame_count(c^)) / c.fps) : "")
 			}
 		}
-	}
-	if s.clip_indices == nil {
-		s.clip_indices = make([dynamic]int, ui.ctx.allocator)
-	}
-	clear(&s.clip_indices)
-	filter := strings.to_lower(strings.trim_space(field_text(&s.clip_filter)), context.temp_allocator)
-	for c, i in clips {
-		if filter == "" || strings.contains(strings.to_lower(weapon.clip_label(c.name), context.temp_allocator), filter) {
-			append(&s.clip_indices, i)
-		}
-	}
-	if len(s.clip_indices) == 0 {
-		muted("No matching clips.", SIZE_SMALL)
-		return
-	}
-	s.clip_selected = clamp(s.clip_selected, 0, len(s.clip_indices) - 1)
-	if ui.focus == clay.ID("weapon-clip-filter").id && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_DOWN)) {
-		focus_on(list)
-	}
-	focused, changed := list_keys(list, &s.clip_selected, len(s.clip_indices))
-	selected := s.clip_indices[s.clip_selected]
-	if changed {
-		arm_reveal(list, clay.ID("weapon-clip", u32(selected)))
-	}
-	if focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
-		weapon_view_play(clips[selected].name)
-	}
-	if clay.UI(list)({
-		layout = {sizing = {grow(), docked ? grow() : clay.SizingFit({max = px(216)})}, layoutDirection = .TopToBottom},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		for i, at in s.clip_indices {
-			c := clips[i]
-			id := clay.ID("weapon-clip", u32(i))
-			if clicked(id) {
-				focus_on(list)
-				s.clip_selected = at
-				if ui.double {
-					weapon_view_play(c.name)
-				}
-			}
-			decl := list_row(id, s.clip_selected == at && focused)
-			decl.layout.padding = pad(SPACE_1, SPACE_1)
-			decl.layout.childGap = pxu(SPACE_1)
-			if clay.UI(id)(decl) {
-				cell := clay.ID("weapon-clip-name", u32(i))
-				if clay.UI(cell)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					// Shortened, not clipped: Clay clips 100 elements at most.
-					name := weapon.clip_label(c.name)
-					shown := elide(name, .Regular, pxu(SIZE_SMALL), px((docked ? LIST_WIDTH : work_dock_width()) - 2 * SPACE_3 - 3 * SPACE_1) - text_width("Play", .Regular, pxu(SIZE_SMALL)))
-					label(shown, t.text, SIZE_SMALL, .Regular, .None)
-					label(fmt.tprintf("%df · %.1f fps", weapon.frame_count(c), c.fps), t.text_muted, SIZE_SMALL, .Regular, .None)
-					if name != shown && hovered(cell) {
-						tooltip(name)
-					}
-				}
-				if link("weapon-clip-play", "Play", u32(i), size = SIZE_SMALL) {
-					weapon_view_play(c.name)
-				}
-			}
+		list_shut(&v)
+		if list_chosen(&v, &s.clip_selected) || v.pressed >= 0 {
+			weapon_view_play(clips[s.clip_selected].name)
 		}
 	}
 }

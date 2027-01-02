@@ -218,7 +218,7 @@ rigger_tree_select :: proc(tree: ^Rigger_Tree, i: int, accept: bool) {
 	}
 	if tree.rig != nil {
 		s.selected_bone = n.role
-		s.open = .Test
+		s.open, s.closed.bone = .Test, false
 	} else {
 		rigger_select_point(n.role)
 	}

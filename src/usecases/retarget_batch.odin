@@ -35,10 +35,16 @@ Batch_Request :: struct {
 	// Writes a starter AnimGraph2 graph beside the model: idle, walk and run
 	// blended by ground speed, from the clips converted.
 	graph:   bool,
+	// Writes at most this many clips of a source at a time (0: all at once), so
+	// what is done is kept when it is stopped, and a clip that fails is left out
+	// alone.
+	portion: int,
 }
 
 Batch_Item :: struct {
 	source:  string,
+	// The one clip it was of, when a single one was made.
+	clip:    string,
 	result:  Convert_Result,
 	error:   string,
 	seconds: f64,
@@ -50,6 +56,7 @@ Batch_Result :: struct {
 	// Clips written and sources that failed.
 	clips:       int,
 	failed:      int,
+	stopped:     bool,
 	seconds:     f64,
 	graph:       Starter_Graph,
 	graph_error: string,
@@ -157,13 +164,31 @@ retarget_convert_batch :: proc(s: Services, request: Batch_Request, engine_path 
 		return {}, "no source to convert"
 	}
 	cache := new(Convert_Cache)
-	items := make([]Batch_Item, len(request.sources))
+	Part :: struct {
+		source: Batch_Source,
+		clips:  []Append_Clip,
+	}
+	// The parts still to make, the next one last.
+	todo := make([dynamic]Part, context.temp_allocator)
+	#reverse for source in request.sources {
+		count := len(source.clips)
+		portion := request.portion > 0 ? request.portion : max(count, 1)
+		for last := count; last > portion; {
+			first := (last - 1) / portion * portion
+			append(&todo, Part{source, source.clips[first:last]})
+			last = first
+		}
+		append(&todo, Part{source, source.clips[:min(count, portion)]})
+	}
+	items := make([dynamic]Batch_Item)
 	model := ""
 	target_graph := ""
-	for source, i in request.sources {
+	for len(todo) > 0 && !progress_cancelled(request.convert.progress) {
+		part := pop(&todo)
+		source := part.source
 		item_started := time.tick_now()
 		convert := request.convert
-		convert.source, convert.clips, convert.cache, convert.source_mapping = source.path, source.clips, cache, source.mapping
+		convert.source, convert.clips, convert.cache, convert.source_mapping = source.path, part.clips, cache, source.mapping
 		if source.preset != "" {
 			convert.source_preset = source.preset
 		}
@@ -174,14 +199,35 @@ retarget_convert_batch :: proc(s: Services, request: Batch_Request, engine_path 
 			// The model exists now: made by this batch, or backed up already.
 			convert.to, convert.append_to, convert.no_backup, convert.graph_of = "", model, true, target_graph
 		}
-		items[i].source = source.path
-		items[i].result, items[i].error = retarget_convert(s, convert, engine_path, allocator)
-		items[i].seconds = time.duration_seconds(time.tick_since(item_started))
-		if items[i].error != "" {
+		item := Batch_Item{source = source.path}
+		if len(part.clips) == 1 {
+			item.clip = part.clips[0].clip
+		}
+		item.result, item.error = retarget_convert(s, convert, engine_path, allocator)
+		item.seconds = time.duration_seconds(time.tick_since(item_started))
+		if item.error != "" {
+			if model == "" && convert.to != "" && !convert.dry_run && s.files.kind(convert.to) == .File {
+				// It was made before the clip failed: the others go into it.
+				model = s.files.absolute_path(convert.to, allocator)
+				if cache.target.kind == .VMDL {
+					target_graph = cache.target.path
+				}
+			}
+			if progress_cancelled(request.convert.progress) {
+				break
+			}
+			if request.portion > 0 && len(part.clips) > 1 {
+				// Which of them it was: each half by itself.
+				half := len(part.clips) / 2
+				append(&todo, Part{source, part.clips[half:]}, Part{source, part.clips[:half]})
+				continue
+			}
 			result.failed += 1
+			append(&items, item)
 			continue
 		}
-		written := items[i].result.written
+		append(&items, item)
+		written := item.result.written
 		result.clips += len(written.clips)
 		if written.written && model == "" {
 			model = written.vmdl
@@ -193,11 +239,15 @@ retarget_convert_batch :: proc(s: Services, request: Batch_Request, engine_path 
 			result.vmdl = written.vmdl
 		}
 	}
-	result.items = items
+	result.stopped = progress_cancelled(request.convert.progress)
+	result.items = items[:]
 	if request.graph && model != "" && !request.convert.dry_run {
-		result.graph, result.graph_error = retarget_starter_graph(s, model, items, target_graph, engine_path, allocator)
+		result.graph, result.graph_error = retarget_starter_graph(s, model, items[:], target_graph, engine_path, allocator)
 	}
 	result.seconds = time.duration_seconds(time.tick_since(started))
+	if result.stopped && len(items) == 0 {
+		return result, CONVERT_STOPPED
+	}
 	if result.failed == len(items) {
 		return result, items[0].error
 	}

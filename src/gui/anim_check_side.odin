@@ -3,7 +3,6 @@ package main
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
-import "core:sync"
 
 import sdl "vendor:sdl3"
 
@@ -40,13 +39,13 @@ anim_dot :: proc(color: clay.Color, filled := true) {
 
 // ---- the clips --------------------------------------------------------------------------------
 
-// docked: in a dock of its own, as high as the window.
-anim_clips_panel :: proc(docked: bool) {
+// Every clip, the worst first, with its mark and how many things it has.
+anim_clips_panel :: proc() {
 	s := &app.anim_check
 	t := ui.theme
 	clips := anim_session().source.clips
 	if row() {
-		_ = segmented("anim-problems", {"All", "Problems"}, &s.problems)
+		_ = segmented("anim-problems", {"Clips", "Problems"}, &s.problems)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("anim-add-clips", "Add clips…", size = SIZE_SMALL) {
 			dialog_open_file(.Anim_Check_Clips, many = true)
@@ -55,96 +54,201 @@ anim_clips_panel :: proc(docked: bool) {
 			tooltip("Clips for this model from other files. Or drop them on the list.", .Regular)
 		}
 	}
-	list := clay.ID("anim-clips")
-	if field("anim-filter", &s.filter, "Filter clips", path = true) {
-		if data := clay.GetScrollContainerData(list); data.found {
-			data.scrollPosition.y = 0
-		}
+	if s.problems == 1 {
+		anim_problems_panel()
+		return
 	}
-	needle := strings.to_lower(strings.trim_space(field_text(&s.filter)), context.temp_allocator)
-	shown := make([dynamic]int, context.temp_allocator)
 	at := -1
-	for clip in s.order {
-		if s.problems == 1 && s.counts[clip].faults + s.counts[clip].warnings == 0 {
-			continue
-		}
-		if needle != "" && !strings.contains(strings.to_lower(clips[clip].name, context.temp_allocator), needle) {
-			continue
-		}
+	for clip, i in s.order {
 		if clip == s.clip {
-			at = len(shown)
+			at = i
+			break
 		}
-		append(&shown, clip)
 	}
-	if s.checking != nil {
-		progress_bar(sync.atomic_load(&s.checking.anim.done) * 1000 / max(len(clips), 1))
+	of := List_Of {
+		count = len(s.order),
+		version = u64(s.ordered),
+		name = proc(_: rawptr, i: int) -> string {return anim_session().source.clips[app.anim_check.order[i]].name},
+		one = "clip", many = "clips",
 	}
-	height := docked ? grow() : fixed(132)
-	focused, moved := list_keys(list, &at, len(shown))
-	if moved && at >= 0 {
-		s.chosen, s.reveal = true, true
-		anim_choose_clip(shown[at])
+	if len(clips) == 0 {
+		muted("The model has no clips. Add some.", SIZE_SMALL)
+		return
 	}
-	if clay.UI(list)({
-		layout = {sizing = {grow(), height}, layoutDirection = .TopToBottom},
-		backgroundColor = ui.dragging && hovered(list) ? t.selection : {},
-		border = focused ? list_frame(true) : {},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		if s.reveal && at >= 0 {
-			s.reveal = false
-			browser_reveal(list, at, ROW_HEIGHT)
-		}
-		first, last := browser_visible(list, len(shown), px(ROW_HEIGHT))
-		browser_skip_rows(first, px(ROW_HEIGHT))
-		room := (docked ? f32(LIST_WIDTH) : f32(PANEL_MIN)) - 2 * SPACE_3 - 96
-		for clip in shown[first:last] {
-			id := clay.ID("anim-clip", u32(clip))
-			if clicked(id) {
-				s.chosen = true
-				focus_on(list)
-				anim_choose_clip(clip)
-			}
+	if s.reveal {
+		s.reveal, s.list.reveal = false, true
+	}
+	v, open := list_open("anim-clip", &s.list, of, &at)
+	if !open {
+		return
+	}
+	cut := list_shared_start(&of)
+	for i in v.rows {
+		if list_entry(&v, i) {
+			clip := s.order[i]
 			count := s.counts[clip]
 			row, known := anim_row(clip)
-			if clay.UI(id)(mesh_row(id, clip == s.clip)) {
-				switch {
-				case !known, row.note != "":
-					anim_dot(t.text_muted, false)
-				case count.faults > 0:
-					anim_dot(t.error)
-				case count.warnings > 0:
-					anim_dot(t.warning)
-				case:
-					anim_dot(t.success)
-				}
-				name := elide_middle(clips[clip].name, .Regular, pxu(SIZE_SMALL), px(room))
-				label(name, t.text, SIZE_SMALL, wrap = .None)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if count.faults + count.warnings > 0 {
-					label(fmt.tprint(count.faults > 0 ? count.faults : count.warnings), count.faults > 0 ? t.text : t.text_muted, SIZE_SMALL, .Semibold, .None)
-				}
-				if known && row.note == "" {
-					if clay.UI()({layout = {sizing = {fixed(38), fit()}, childAlignment = {x = .Right}}}) {
-						label(fmt.tprintf("%.1f s", row.length), t.text_muted, SIZE_SMALL, .Regular, .None)
-					}
-				}
-				if hovered(id) {
-					switch {
-					case known && row.note != "":
-						tooltip(row.note, .Regular)
-					case name != clips[clip].name:
-						tooltip(clips[clip].name, .Regular)
-					case count.faults > 0 && count.warnings > 0:
-						tooltip(fmt.tprintf("%s, %s", presenters.plural(count.faults, "fault", "faults"), presenters.plural(count.warnings, "warning", "warnings")), .Regular)
-					}
+			switch {
+			case !known, row.note != "":
+				anim_dot(t.text_muted, false)
+			case count.faults > 0:
+				anim_dot(t.error)
+			case count.warnings > 0:
+				anim_dot(t.warning)
+			case:
+				anim_dot(t.success)
+			}
+			list_name(&v, i, clips[clip].name[cut:])
+			if count.faults + count.warnings > 0 {
+				label(fmt.tprint(count.faults > 0 ? count.faults : count.warnings), count.faults > 0 ? t.text : t.text_muted, SIZE_SMALL, .Semibold, .None)
+			}
+			if clay.UI()({layout = {sizing = {fixed(38), fit()}, childAlignment = {x = .Right}}}) {
+				label(known && row.note == "" ? fmt.tprintf("%.1f s", row.length) : "", t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+			if hovered(clay.ID("anim-clip", u32(i) + 1)) {
+				tooltip(known && row.note != "" ? row.note : clips[clip].name, .Regular)
+			}
+		}
+	}
+	list_shut(&v)
+	if list_chosen(&v, &at) {
+		s.chosen = true
+		anim_choose_clip(s.order[at])
+	}
+}
+
+// Everything that is wrong in all clips, by what it is, the worst first.
+@(private = "file")
+anim_finds_make :: proc() {
+	s := &app.anim_check
+	if s.finds_of == s.ordered {
+		return
+	}
+	s.finds_of = s.ordered
+	clear(&s.finds)
+	for kind in domain.Anim_Kind {
+		for clip in s.order {
+			if s.counts[clip].faults + s.counts[clip].warnings == 0 {
+				break
+			}
+			for f, k in anim_findings(clip) {
+				if f.kind == kind && f.severity != .Note {
+					append(&s.finds, Anim_Find{clip, k, kind})
 				}
 			}
 		}
-		browser_skip_rows(len(shown) - last, px(ROW_HEIGHT))
-		if len(shown) == 0 {
-			muted(len(clips) == 0 ? "The model has no clips. Add some." : s.checking != nil && s.problems == 1 ? "Nothing wrong so far" : "No clips here", SIZE_SMALL)
+	}
+}
+
+@(private = "file")
+anim_find_of :: proc(i: int) -> domain.Anim_Finding {
+	find := app.anim_check.finds[i]
+	found := anim_findings(find.clip)
+	return find.index < len(found) ? found[find.index] : {}
+}
+
+@(private = "file")
+anim_problems_panel :: proc() {
+	s := &app.anim_check
+	anim_finds_make()
+	if len(s.finds) == 0 {
+		if s.checking == nil {
+			severity(.Success, "Nothing wrong", SIZE_SMALL)
 		}
+		return
+	}
+	at := -1
+	for f, i in s.finds {
+		if f.clip == s.clip && f.index == s.finding {
+			at = i
+			break
+		}
+	}
+	of := List_Of {
+		count = len(s.finds), version = u64(s.finds_of),
+		name = proc(_: rawptr, i: int) -> string {return anim_session().source.clips[app.anim_check.finds[i].clip].name},
+		group = proc(_: rawptr, i: int) -> string {return presenters.ANIM_KIND_HEADS[app.anim_check.finds[i].kind]},
+		head = anim_problem_head,
+		one = "problem", many = "problems", height = 36,
+	}
+	v, open := list_open("anim-problem", &s.find_list, of, &at)
+	if !open {
+		return
+	}
+	t := ui.theme
+	cut := list_shared_start(&of)
+	for i in v.rows {
+		if list_entry(&v, i) {
+			f := anim_find_of(int(i))
+			anim_dot(anim_color(f.severity))
+			if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+				room := px(LIST_WIDTH - 2 * SPACE_3 - 32)
+				name := anim_session().source.clips[s.finds[i].clip].name
+				label(elide_middle(name[cut:], .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
+				label(elide(presenters.anim_finding_text(f, anim_row_fps(s.finds[i].clip)), .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+		}
+	}
+	list_shut(&v)
+	if list_chosen(&v, &at) && at >= 0 {
+		anim_find_show(s.finds[at])
+	}
+}
+
+@(private = "file")
+anim_row_fps :: proc(clip: int) -> f32 {
+	row, known := anim_row(clip)
+	return known ? row.fps : 30
+}
+
+@(private = "file")
+anim_find_show :: proc(f: Anim_Find) {
+	s := &app.anim_check
+	if s.clip != f.clip {
+		anim_choose_clip(f.clip)
+	}
+	anim_select(f.index)
+}
+
+// The next thing that is wrong, in this clip or in one after it.
+anim_next_problem :: proc() {
+	s := &app.anim_check
+	anim_finds_make()
+	if len(s.finds) == 0 {
+		return
+	}
+	next := 0
+	for f, i in s.finds {
+		if f.clip == s.clip && f.index == s.finding {
+			next = (i + 1) % len(s.finds)
+			break
+		}
+	}
+	anim_find_show(s.finds[next])
+}
+
+// At the right of a kind: every one of them is meant.
+@(private = "file")
+anim_problem_head :: proc(_: rawptr, first: int) {
+	s := &app.anim_check
+	kind := s.finds[first].kind
+	names := make([dynamic]string, context.temp_allocator)
+	last := -1
+	for f in s.finds {
+		if f.kind == kind && f.clip != last {
+			last = f.clip
+			append(&names, anim_session().source.clips[f.clip].name)
+		}
+	}
+	if link("anim-meant-all", len(names) == 1 ? "Meant" : fmt.tprintf("Meant in all %d", len(names)), u32(kind), SIZE_SMALL) {
+		changes := make([]usecases.Anim_Change, len(names), context.temp_allocator)
+		for name, i in names {
+			changes[i] = usecases.Anim_Meant{name, kind, true}
+		}
+		anim_say(..changes)
+	}
+	if hovered(clay.ID("anim-meant-all", u32(kind))) {
+		tooltip("It is supposed to be like this: leaves it out in these clips from now on. Undo brings it back.", .Regular)
 	}
 }
 
@@ -153,16 +257,28 @@ anim_clips_panel :: proc(docked: bool) {
 // Findings of one kind listed one by one; more are one line until it is opened.
 @(private = "file")
 MANY :: 8
-
 @(private = "file")
-SIDE_WIDTH :: PANEL_MIN
+MANY_SHOWN :: 40
 
 anim_side :: proc(docked: bool) {
 	s := &app.anim_check
 	if side_panel("anim-side") {
-		if side_scroll("anim-settings") {
-			if !docked && disclosure("anim-clips-section", "Clips", &s.closed.clips) {
-				anim_clips_panel(false)
+		if side_page("anim-clips-page", "Clips") {
+			anim_clips_panel()
+		} else if side_scroll("anim-settings") {
+			if !docked {
+				name := s.clip >= 0 ? fmt.tprintf("%s (%d)", anim_session().source.clips[s.clip].name, len(s.order)) : fmt.tprint(len(s.order))
+				if step := side_page_row("anim-clips-page", "Clips", name); step != 0 {
+					for clip, i in s.order {
+						if clip == s.clip {
+							anim_choose_clip(s.order[clamp(i + step, 0, len(s.order) - 1)])
+							break
+						}
+					}
+				}
+			}
+			if s.acts.open != .None {
+				anim_act_panel()
 			}
 			anim_findings_panel()
 			if disclosure("anim-body", "What its limbs do", &s.closed.body) {
@@ -182,6 +298,13 @@ anim_side :: proc(docked: bool) {
 				}
 			} else {
 				anim_actions()
+				wrong := 0
+				for c in s.counts {
+					wrong += c.faults + c.warnings
+				}
+				if wrong > 0 && s.acts.open == .None && main_button("anim-next", "Next problem", enabled = s.checking == nil) {
+					anim_next_problem()
+				}
 			}
 		}
 	}
@@ -196,11 +319,7 @@ anim_findings_panel :: proc() {
 		return
 	}
 	name := session.source.clips[s.clip].name
-	if row() {
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			label(elide(name, .Semibold, pxu(SIZE_BODY), px(SIDE_WIDTH - 2 * SPACE_2 - 40)), t.text, SIZE_BODY, .Semibold, .None)
-		}
-	}
+	label(elide_middle(strings.contains_rune(name, '|') ? name[strings.last_index_byte(name, '|') + 1:] : name, .Semibold, pxu(SIZE_BODY), px(work_dock_width() - 2 * SPACE_3)), t.text, SIZE_BODY, .Semibold, .None)
 	checked, known := anim_row(s.clip)
 	if !known {
 		muted("Not checked yet", SIZE_SMALL)
@@ -270,15 +389,21 @@ anim_group :: proc(kind: domain.Anim_Kind, found: []domain.Anim_Finding, count: 
 	if clay.UI(id)(mesh_row(id, false)) {
 		rail_icon(open ? .Down : .Right, t.text_muted, 10)
 		anim_dot(anim_color(worst))
-		label(elide(presenters.anim_group_text(kind, count, parts[0], len(parts)), .Regular, pxu(SIZE_SMALL), px(SIDE_WIDTH - 2 * SPACE_2 - 44)), t.text, SIZE_SMALL, wrap = .None)
+		label(elide(presenters.anim_group_text(kind, count, parts[0], len(parts)), .Regular, pxu(SIZE_SMALL), px(work_dock_width() - 2 * SPACE_3 - 44)), t.text, SIZE_SMALL, wrap = .None)
 	}
 	if !open {
 		return
 	}
+	// Forty at a time: a clip can have thousands of one kind.
+	shown, most := 0, s.more[kind] + MANY_SHOWN
 	for f, i in found {
-		if f.kind == kind {
+		if f.kind == kind && (shown < most || i == s.finding) {
 			anim_finding_row(f, i, anim_fps(), 18)
+			shown += 1
 		}
+	}
+	if count > shown && link("anim-more", fmt.tprintf("%d more", count - shown), u32(kind), SIZE_SMALL) {
+		s.more[kind] += MANY_SHOWN
 	}
 }
 
@@ -307,8 +432,13 @@ anim_finding_row :: proc(f: domain.Anim_Finding, index: int, fps, inset: f32) {
 			anim_dot(anim_color(f.severity))
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			room := px(SIDE_WIDTH - 2 * SPACE_2 - 3 * SPACE_1 - 12 - inset)
-			label(break_long_words(presenters.anim_finding_text(f, fps), .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
+			room := px(work_dock_width() - 2 * SPACE_3 - 3 * SPACE_1 - 12 - inset)
+			text := presenters.anim_finding_text(f, fps)
+			if chosen {
+				label(break_long_words(text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
+			} else {
+				label(elide(text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
+			}
 		}
 	}
 	if !chosen {

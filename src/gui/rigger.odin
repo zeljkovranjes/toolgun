@@ -38,6 +38,26 @@ RIGGER_STEP_NAMES := [Rigger_Step]string {
 	.Save  = "Save",
 }
 
+// What the window shows of them: whom it becomes, its points, and the rig to
+// look at and save.
+Rigger_Page :: enum {
+	Character,
+	Points,
+	Save,
+}
+
+rigger_page :: proc(step: Rigger_Step) -> Rigger_Page {
+	switch step {
+	case .File:
+		return .Character
+	case .Body, .Hands:
+		return .Points
+	case .Rig, .Test, .Save:
+		return .Save
+	}
+	return .Character
+}
+
 // What a chain of continue jobs runs to.
 Rigger_Goal :: enum {
 	None,
@@ -199,6 +219,10 @@ Rigger_State :: struct {
 	pose:        presenters.Rig_Preview_Pose,
 	bends:       [dynamic]domain.Rig_Role_Rotation,
 	pose_error:  string,
+	// Sections that are folded.
+	closed: struct {
+		facing, fine, points, files, parts, bone: bool,
+	},
 	// The hand prior, made when the window first opens; whether it is on
 	// (a GUI setting).
 	prior:       ^usecases.Rig_Hand_Prior,
@@ -247,6 +271,7 @@ rigger_open_window :: proc() {
 	}
 	if !s.started {
 		s.started = true
+		s.closed = {true, true, true, true, true, true}
 		s.camera = CAMERA_DEFAULT
 		s.fingers = {.L = -1, .R = -1}
 		s.profile = .Human_Male
@@ -691,7 +716,7 @@ rigger_follow :: proc() {
 rigger_show_result :: proc(step: Rigger_Step) {
 	s := &app.rigger
 	s.open, s.dock.picker, s.dock.properties = step, false, true
-	if scroll := clay.GetScrollContainerData(clay.ID("rigger-inspector", u32(step))); scroll.found {
+	if scroll := clay.GetScrollContainerData(clay.ID("rigger-inspector", u32(rigger_page(step)))); scroll.found {
 		scroll.scrollPosition.y = 0
 	}
 }
@@ -763,6 +788,9 @@ rigger_session_start :: proc(job: ^Job) {
 	s.open = .Body
 	s.camera = CAMERA_DEFAULT
 	rigger_check_start()
+	if _, check, _ := point_counts(false); check == 0 && rigger_shot_until() == "" {
+		rigger_run(.Rig)
+	}
 }
 
 // Forgets the session: its jobs, edits and the preview's buffers.
@@ -925,13 +953,11 @@ rigger_reads :: proc() -> []^Job {
 	return reads[:]
 }
 
-@(private = "file")
 rigger_copy :: proc(job: ^Job, w: ^domain.Rig_Wizard) -> ^domain.Rig_Wizard {
 	return domain.rig_wizard_copy_for_continuation(w, job_allocator(job))
 }
 
 // Runs the session on to a goal.
-@(private = "file")
 rigger_run :: proc(goal: Rigger_Goal) {
 	s := &app.rigger
 	if s.wizard == nil || s.working != nil {
@@ -1199,7 +1225,6 @@ Rigger_Action :: enum {
 	Choose_File,
 	Gmod_Override,
 	Detect_Body,
-	Detect_Hands,
 	Generate,
 	Save,
 }
@@ -1212,33 +1237,31 @@ rigger_action :: proc() -> (action: Rigger_Action, label, blocked: string) {
 	case s.open == .File && s.gmod_source != "":
 		return .Gmod_Override, s.gmod_mode == 0 ? "Extract to folder…" : "Save override…", ""
 	case w == nil:
-		return .Choose_File, "Choose file…", ""
+		return .Choose_File, "Open…", ""
 	case s.open == .File && s.load_error == "" && w.creature == .None && s.strip_rig != s.kept[0].rigger.strip_rig:
-		return .Choose_File, "Choose file…", "Reload to apply the change, or cancel it."
+		return .Choose_File, "Open…", "Read the file again to apply the change, or cancel it."
 	case w.creature == .None && w.step == .Centerline && s.dock.invalid_line:
-		return .Detect_Body, "Detect body points", "Enter a finite number for Centerline X."
+		return .Detect_Body, "Find the points again", "The middle line needs a number."
 	case w.creature == .None && w.step == .Centerline && w.centerline_changed:
-		return .Detect_Body, "Detect body points", ""
-	case w.creature == .None && !hands_detected(w):
-		return .Detect_Hands, "Detect hands", ""
+		return .Detect_Body, "Find the points again", ""
 	case w.rig == nil || rigger_rig_stale():
-		return .Generate, "Generate rig", ""
+		return .Generate, "Make the skeleton", ""
 	}
 	if s.fixes.blocked != "" {
-		return .Save, "Save rig", "Check saved attachments in Test before exporting."
+		return .Save, "Save character", "Look at the attached parts first."
 	}
 	if reason := presenters.rig_save_blocked(w.rig.report); reason != "" {
 		if !domain.rig_report_can_override(w.rig.report) {
-			return .Save, "Save rig", reason
+			return .Save, "Save character", reason
 		}
 		if !s.allow_deformation_errors {
-			return .Save, "Save rig", "Review the rig or select Force export anyway in Rig or Save."
+			return .Save, "Save character", "Look at what is wrong first, or save it all the same."
 		}
 	}
 	if s.saved != nil {
-		return .Save, "Save rig", "Saved. Change the filename or folder to save again."
+		return .Save, "Save character", "Saved. Change the name or the folder to save again."
 	}
-	return .Save, s.allow_deformation_errors ? "Force export" : "Save rig", rigger_save_problem()
+	return .Save, s.allow_deformation_errors ? "Save all the same" : "Save character", rigger_save_problem()
 }
 
 // Whether the rig shown was made with another profile than the one chosen.
@@ -1279,12 +1302,8 @@ rigger_primary :: proc(action: Rigger_Action) {
 		}
 	case .Detect_Body:
 		rigger_run(.Body)
-	case .Detect_Hands:
-		rigger_run(.Hands)
-		app.rigger.open = .Hands
 	case .Generate:
 		rigger_run(.Rig)
-		app.rigger.open = .Rig
 	case .Save:
 		rigger_save()
 	}
@@ -1413,7 +1432,7 @@ rigger_frame :: proc() {
 			rigger_forget_save()
 		}
 	}
-	if ok, _ := step_reachable(s.open); !ok {
+	if !step_reachable(s.open) {
 		s.open = rigger_step_of(s.wizard)
 	}
 	d := &s.dock
@@ -1432,7 +1451,7 @@ rigger_frame :: proc() {
 	switch {
 	case act(.Open):
 		dialog_open_file(.Rigger_File)
-	case s.open == .Test && act(.Undo) && len(s.fixes.undo) > 0 && !rigger_busy():
+	case rigger_page(s.open) == .Save && act(.Undo) && len(s.fixes.undo) > 0 && !rigger_busy():
 		rigger_apply_bindings(s.fixes.undo[len(s.fixes.undo) - 1], true)
 	case s.fixes.picking && key_pressed(sdl.K_ESCAPE):
 		s.fixes.picking = false
@@ -1591,7 +1610,7 @@ rigger_header :: proc(narrow: bool) {
 		work_status(s.work_error, .Error)
 	case s.save_error != "":
 		work_status(s.save_error, .Error)
-	case s.open == .Test && s.pose_error != "":
+	case rigger_page(s.open) == .Save && s.pose_error != "":
 		work_status(s.pose_error, .Error)
 	case blocked != "":
 		work_status(blocked, .Warning)
@@ -1608,14 +1627,20 @@ rigger_foot :: proc() {
 	s := &app.rigger
 	action, primary, blocked := rigger_action()
 	busy := rigger_busy()
-	foot_state(busy)
+	if s.saved != nil {
+		rigger_saved(s.saved)
+	}
 	if s.loading != nil || s.working != nil || s.saving != nil {
-		if button("rigger-stop", "Cancel") {
+		text := ui.work.message
+		if foot_work("rigger-stop", text != "" ? text : rigger_busy_label(), 0, 0) {
 			rigger_cancel()
 		}
-		act_tip(clay.ID("rigger-stop"), .Close)
 		return
 	}
+	if action == .Save {
+		rigger_place()
+	}
+	foot_state(busy)
 	if main_button("rigger-primary", primary, enabled = blocked == "" && !busy) {
 		rigger_primary(action)
 	}
@@ -1633,9 +1658,9 @@ rigger_busy_label :: proc() -> string {
 	case s.saving != nil:
 		return "Saving…"
 	case s.goal == .Rig:
-		return "Generating…"
+		return "Making the skeleton…"
 	case s.working != nil:
-		return "Detecting…"
+		return "Finding the points…"
 	case s.checking != nil:
 		return "Checking…"
 	}
@@ -1646,36 +1671,30 @@ rigger_busy_label :: proc() -> string {
 @(private = "file")
 rigger_panel :: proc(docked: bool) {
 	s := &app.rigger
-	if !side_panel("rigger-panel") {
-		return
-	}
-	if s.dock.picker {
-		rigger_tree(.Picker)
-		return
-	}
-	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(SPACE_3), right = pxu(SPACE_3), top = pxu(SPACE_2)}}}) {
-		if clay.UI()({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = {2, 2, 2, 2}, childGap = pxu(2)}, backgroundColor = ui.theme.field, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-			creature := rigger_is_creature()
-			for step in Rigger_Step {
-				if creature && step == .Hands {
-					continue
+	if side_panel("rigger-panel") {
+		if s.dock.picker {
+			rigger_tree(.Picker)
+			return
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(SPACE_3), right = pxu(SPACE_3), top = pxu(SPACE_2)}}}) {
+			at := int(rigger_page(s.open))
+			if s.wizard != nil && choices("rigger-step", {"Character", "Points", "Check and save"}, &at) {
+				s.open = Rigger_Page(at) == .Character ? .File : Rigger_Page(at) == .Points ? .Body : .Rig
+			}
+		}
+		if !docked && s.wizard != nil && s.open != .File {
+			if ui.height / ui.scale >= 560 {
+				rigger_tree(.Short)
+			} else if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(SPACE_3), top = pxu(SPACE_2)}}}) {
+				if link("rigger-picker", rigger_tree_title(), size = SIZE_SMALL) {
+					s.dock.picker, s.dock.focus_search = true, true
 				}
-				rigger_step_tab(step)
 			}
 		}
-	}
-	if !docked && s.wizard != nil && s.open != .File && s.open != .Save {
-		if ui.height / ui.scale >= 560 {
-			rigger_tree(.Short)
-		} else if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {left = pxu(SPACE_3), top = pxu(SPACE_2)}}}) {
-			if link("rigger-picker", rigger_tree_title(), size = SIZE_SMALL) {
-				s.dock.picker, s.dock.focus_search = true, true
-			}
+		rigger_inspector(s.open)
+		if side_foot() {
+			rigger_foot()
 		}
-	}
-	rigger_inspector(s.open)
-	if side_foot() {
-		rigger_foot()
 	}
 }
 
@@ -1683,115 +1702,21 @@ rigger_field_width :: proc() -> f32 {
 	return work_dock_width() - 2 * SPACE_3
 }
 
-// Whether a step can be opened, and why not.
+// Whether a step can be shown.
 @(private = "file")
-step_reachable :: proc(step: Rigger_Step) -> (ok: bool, reason: string) {
-	s := &app.rigger
-	w := s.wizard
+step_reachable :: proc(step: Rigger_Step) -> bool {
+	w := app.rigger.wizard
 	switch step {
 	case .File:
-		return true, ""
-	case .Body, .Save:
-		if w == nil {
-			return false, "Open a file first"
-		}
+		return true
+	case .Body, .Rig, .Save:
+		return w != nil
 	case .Hands:
-		if w == nil {
-			return false, "Open a file first"
-		}
-		if w.creature != .None {
-			return false, "Creatures skip hand detection"
-		}
-	case .Rig:
-		if w == nil {
-			return false, "Open a file first"
-		}
-		if w.creature == .None && !hands_detected(w) && s.goal != .Rig && !(s.work_error != "" && s.work_step == .Rig) {
-			return false, "Detect the hands first"
-		}
+		return w != nil && w.creature == .None
 	case .Test:
-		if w == nil || w.rig == nil {
-			return false, "Generate the rig first"
-		}
+		return w != nil && w.rig != nil
 	}
-	return true, ""
-}
-
-// A step's state in one line, and its glyph: done, or needing a look.
-@(private = "file")
-step_summary :: proc(step: Rigger_Step) -> (text: string, g: Glyph) {
-	s := &app.rigger
-	w := s.wizard
-	switch step {
-	case .File:
-		if s.loading != nil {
-			return "Reading…", .None
-		}
-		if w == nil {
-			return "No file", .None
-		}
-		return filepath.base(s.kept[0].path), len(w.character.import_warnings) > 0 ? .Warning : .Success
-	case .Body:
-		if w == nil {
-			return "", .None
-		}
-		if w.creature != .None {
-			adjusted := 0
-			for p in w.anatomy.points {
-				if p.corrected {
-					adjusted += 1
-				}
-			}
-			text = presenters.plural(len(w.creature_bones), "joint", "joints")
-			if adjusted > 0 {
-				text = fmt.tprintf("%s, %d adjusted", text, adjusted)
-			}
-			return text, w.rig != nil ? .Success : .None
-		}
-		body, check, adjusted := point_counts(false)
-		text = fmt.tprintf("%d points", body)
-		if adjusted > 0 {
-			text = fmt.tprintf("%s, %d adjusted", text, adjusted)
-		}
-		if check > 0 {
-			return fmt.tprintf("%s, %d to check", text, check), .Warning
-		}
-		return text, hands_detected(w) ? .Success : .None
-	case .Hands:
-		if !hands_detected(w) {
-			return "", .None
-		}
-		_, check, _ := point_counts(true)
-		text = fmt.tprintf("Fingers: %d left, %d right", finger_count(.L), finger_count(.R))
-		if check > 0 {
-			return fmt.tprintf("%s, %d to check", text, check), .Warning
-		}
-		return text, .Success
-	case .Rig:
-		name := w != nil && w.creature != .None ? presenters.rig_creature_label(w.creature) : presenters.RIG_PROFILES[s.profile].name
-		if w == nil || w.rig == nil || rigger_rig_stale() {
-			return name, .None
-		}
-		summary, errors, warnings := presenters.rig_report_summary(w.rig.report)
-		return summary, errors > 0 ? .Error : warnings > 0 ? .Warning : .Success
-	case .Test:
-		if w != nil && w.creature != .None {
-			return s.pose == .Original ? "Original" : "Test pose", .None
-		}
-		return presenters.RIG_PREVIEW_POSES[s.pose], .None
-	case .Save:
-		if s.saved != nil {
-			return presenters.plural(len(s.saved.rigger.files), "file saved", "files saved"), .Success
-		}
-		names := make([dynamic]string, 0, 5, context.temp_allocator)
-		for info, f in presenters.RIG_FORMATS {
-			if f in s.formats {
-				append(&names, info.name)
-			}
-		}
-		return strings.join(names[:], ", ", context.temp_allocator), .None
-	}
-	return "", .None
+	return false
 }
 
 // Points of the body or of the hands: how many, to check, adjusted.
@@ -1837,65 +1762,24 @@ finger_count :: proc(side: domain.Rig_Side) -> (n: int) {
 }
 
 @(private = "file")
-rigger_step_tab :: proc(step: Rigger_Step) {
-	s := &app.rigger
-	t := ui.theme
-	reachable, reason := step_reachable(step)
-	id := clay.ID("rigger-step", u32(step))
-	focused := reachable && focusable(id)
-	if reachable && (clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE))) {
-		focus_on(id)
-		s.open = step
-	}
-	open := s.open == step
-	failed := step == .File && s.load_error != "" || step == .Save && s.save_error != "" ||
-	          step == .Test && s.pose_error != "" || step == s.work_step && s.work_error != ""
-	if clay.UI(id)({
-		layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = choice_fill(id, open, reachable),
-		border = action_focus(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-	}) {
-		ink := !reachable ? t.disabled : open ? t.text : failed ? t.error : t.text_muted
-		label(step == .Body ? "Body" : RIGGER_STEP_NAMES[step], ink, SIZE_SMALL, open ? .Semibold : .Regular, .None)
-	}
-	if hovered(id) {
-		detail := reason
-		if reachable {
-			detail, _ = step_summary(step)
-			if failed {
-				detail = "Failed"
-			}
-		}
-		if detail != "" {
-			tooltip(fmt.tprintf("%s · %s", RIGGER_STEP_NAMES[step], detail), .Regular)
-		}
-	}
-}
-
-@(private = "file")
 rigger_inspector :: proc(step: Rigger_Step) {
 	s := &app.rigger
-	scroll := clay.ID("rigger-inspector", u32(step))
+	page := u32(rigger_page(step))
+	scroll := clay.ID("rigger-inspector", page)
 	start := len(ui.order)
-	if side_scroll("rigger-inspector", u32(step)) {
-		if s.work_error != "" && s.work_step == step {
+	if side_scroll("rigger-inspector", page) {
+		if s.work_error != "" && rigger_page(s.work_step) == rigger_page(step) {
 			if failure_banner("rigger-work", s.work_error) {
 				rigger_retry()
 			}
 		}
-		switch step {
-		case .File:
-			file_step()
-		case .Body:
-			body_step()
-		case .Hands:
-			hands_step()
-		case .Rig:
-			rig_step()
-		case .Test:
-			test_step()
+		switch rigger_page(step) {
+		case .Character:
+			character_page()
+		case .Points:
+			points_page()
 		case .Save:
-			save_step()
+			check_page()
 		}
 	}
 	if s.dock.last_focus != ui.focus {
@@ -1951,22 +1835,37 @@ error_banner :: proc(message: string, g := Glyph.Error) {
 	}
 }
 
+// Whom it becomes, and how the file is read.
 @(private = "file")
-file_step :: proc() {
+character_page :: proc() {
 	s := &app.rigger
-	t := ui.theme
 	if s.gmod_source != "" {
 		rigger_gmod_panel()
 		return
 	}
-	rigger_creature_picker()
-	if s.wizard == nil && s.loading == nil && s.load_error == "" {
-		heading("Character mesh")
-		muted(s.creature == .None ? "Choose a humanoid in a T or A pose." : "Choose a character or creature mesh.", SIZE_SMALL)
-		label("FBX, OBJ, glTF, GLB, Source MDL", t.text_muted, SIZE_SMALL, wrap = .None)
+	idle := !rigger_busy()
+	if s.creature == .None {
+		label("Becomes", ui.theme.text, SIZE_SMALL, wrap = .None)
+		at := int(s.profile)
+		if choices("rigger-profile", {"Citizen", "Human man", "Human woman"}, &at, enabled = idle) {
+			rigger_choose_profile(domain.Rig_Profile_Kind(at))
+			rigger_again()
+		}
+		if _, ok := app.engine.?; !ok {
+			error_banner("The bodies are read from the s&box install, and none was found. Choose it in Settings.", .Warning)
+		}
+	}
+	label("Kind of body", ui.theme.text, SIZE_SMALL, wrap = .None)
+	kinds: [len(domain.Creature_Kind)]string
+	for kind, i in domain.Creature_Kind {
+		kinds[i] = presenters.rig_creature_label(kind)
+	}
+	kind := int(s.creature)
+	if choices("rigger-creature", kinds[:], &kind, enabled = idle) {
+		rigger_choose_creature(domain.Creature_Kind(kind))
 	}
 	if s.loading != nil {
-		busy_line(s.loading, fmt.tprintf("Reading %s and detecting its %s", filepath.base(s.path), s.creature == .None ? "body points" : "joints"))
+		busy_line(s.loading, fmt.tprintf("Reading %s", filepath.base(s.path)))
 	}
 	if s.load_error != "" {
 		if failure_banner("rigger-load", fmt.tprintf("%s: %s", filepath.base(s.path), s.load_error)) {
@@ -1976,83 +1875,88 @@ file_step :: proc() {
 				rigger_read_file(s.path)
 			}
 		}
-		if s.wizard == nil {
-			if row() {
-				if button("rigger-choose-file", "Choose another file…", enabled = s.loading == nil) {
-					dialog_open_file(.Rigger_File)
-				}
-				label("Ctrl+O", t.text_muted, SIZE_SMALL, wrap = .None)
-			}
+	}
+	w := s.wizard
+	if w != nil {
+		rigger_keep_options(idle)
+		for warning in w.character.import_warnings {
+			error_banner(warning, .Warning)
 		}
 	}
-	if s.loading == nil && s.creature == .None {
-		rigger_strip_option()
+	if disclosure("rigger-facing-section", "Which way it stands", &s.closed.facing) {
+		rigger_facing_panel(idle)
 	}
-	if s.loading == nil {
-		if button("gmod-source-file", "GMod addon…", enabled = !rigger_busy()) {
+	if disclosure("rigger-character-fine", "Fine-tune", &s.closed.fine) {
+		if s.loading == nil && s.creature == .None {
+			rigger_strip_option()
+		}
+		if w != nil && w.creature == .None {
+			kept := domain.rig_extras_of(w.character)
+			own := kept != nil && kept.skinned && !s.new_skin
+			if check("rigger-joint-volume", "Keep elbows and knees round", &s.joint_volume, enabled = !own && idle, hint = "Weights for s&box's helper bones, so a bend pinches less. Needs an s&box model and new skin weights.") {
+				rigger_again()
+			}
+		}
+		if s.loading == nil && link("gmod-source-file", "From a GMod addon…", size = SIZE_SMALL) {
 			if strings.equal_fold(filepath.ext(s.path), ".mdl") {
 				rigger_gmod_select(s.path)
 			} else {
 				dialog_open_file(.Rigger_Gmod_Source)
 			}
 		}
-		tip("Extract, convert, re-rig or make a mount fix.")
+		if w != nil {
+			pose := w.creature == .None ? w.anatomy.pose : domain.Rig_Character_Pose.Auto
+			muted(presenters.rig_character_text(w.character^, pose), SIZE_SMALL)
+		}
 	}
-	if s.wizard != nil {
-		path_line("rigger-source", s.kept[0].path, t.text)
-		pose := s.wizard.creature == .None ? s.wizard.anatomy.pose : domain.Rig_Character_Pose.Auto
-		label(presenters.rig_character_text(s.wizard.character^, pose), t.text_muted, SIZE_SMALL)
-		if row() {
-			if button("rigger-choose-file", "Choose another file…", enabled = s.loading == nil) {
-				dialog_open_file(.Rigger_File)
+}
+
+// A choice that changes the rig: a finished one is made again.
+@(private = "file")
+rigger_again :: proc() {
+	s := &app.rigger
+	s.allow_deformation_errors = false
+	rigger_forget_save()
+	if s.wizard != nil && s.wizard.rig != nil && rigger_rig_stale() {
+		rigger_run(.Rig)
+	}
+}
+
+// What of the file's own is kept: its weights and its other bones.
+@(private = "file")
+rigger_keep_options :: proc(idle: bool) {
+	s := &app.rigger
+	kept := domain.rig_extras_of(s.wizard.character)
+	if s.wizard.creature != .None || kept == nil {
+		return
+	}
+	if kept.skinned {
+		own := !s.new_skin
+		if check("rigger-own-skin", "Keep its skin weights", &own, enabled = idle, hint = "They move to the new skeleton, joint for joint. Off, new ones are made from the mesh.") {
+			s.new_skin = !own
+			if own {
+				s.joint_volume = false
 			}
-			label("Ctrl+O", t.text_muted, SIZE_SMALL, wrap = .None)
+			rigger_again()
 		}
-		if s.wizard.creature == .None {
-			rigger_existing_skin()
-		}
-		for warning in s.wizard.character.import_warnings {
-			error_banner(warning, .Warning)
+		rigger_send_character(s.kept[0].path, "Keep its skeleton too: open it in the Retargeter")
+	}
+	if len(kept.bones) > 0 {
+		keep := !s.drop_extras
+		if check("rigger-keep-extras", fmt.tprintf("Keep its %s", presenters.plural(len(kept.bones), "other bone", "other bones")), &keep, enabled = idle, hint = "Tail, hair, skirt and others the body has no place for keep their own skin. Off, the body moves what they moved.") {
+			s.drop_extras = !keep
+			rigger_again()
 		}
 	}
 }
 
 @(private = "file")
-rigger_creature_picker :: proc() {
+rigger_facing_panel :: proc(idle: bool) {
 	s := &app.rigger
 	t := ui.theme
-	idle := s.loading == nil && s.working == nil && s.saving == nil
-	if column(SPACE_1) {
-		label("Anatomy", t.text, SIZE_SMALL, .Semibold, .None)
-		choices: [len(domain.Creature_Kind)]string
-		for kind, i in domain.Creature_Kind {
-			choices[i] = presenters.rig_creature_label(kind)
-		}
-		selected := int(s.creature)
-		inert := ui.inert
-		ui.inert ||= !idle
-		if choice_menu(&s.creature_menu, "rigger-creature", &s.creature_open, choices[:], &selected, rigger_field_width()) {
-			rigger_choose_creature(domain.Creature_Kind(selected))
-		}
-		ui.inert = inert
-		switch s.creature {
-		case .None:
-			muted("Humanoid T or A pose with reference skeleton.", SIZE_SMALL)
-		case .Auto:
-			if s.wizard != nil && s.wizard.creature != .None {
-				muted(fmt.tprintf("Detected: %s. Change anatomy or front direction to reload.", presenters.rig_creature_label(s.wizard.creature)), SIZE_SMALL)
-			} else {
-				muted("Classifies quadrupeds, winged humanoids, birds, dragons, spiders, insects, snakes and generic meshes.", SIZE_SMALL)
-			}
-		case .Existing:
-			muted("Edit rest positions and hierarchy, then rebind weights to the mesh.", SIZE_SMALL)
-		case .Quadruped, .Winged_Humanoid, .Bird, .Dragon, .Spider, .Insect, .Snake, .Generic:
-			muted("Creature skeleton fit. Change anatomy or front direction to reload.", SIZE_SMALL)
-		}
-	}
 	if s.creature == .None {
 		if column(SPACE_1) {
-			label("Up direction", t.text, SIZE_SMALL, .Semibold, .None)
+			label("Its top", t.text, SIZE_SMALL, wrap = .None)
 			choices: [len(domain.Rig_Up)]string
 			for up, i in domain.Rig_Up {
 				choices[i] = presenters.rig_up_label(up)
@@ -2065,11 +1969,11 @@ rigger_creature_picker :: proc() {
 				rigger_turn(domain.Rig_Up(selected), s.facing)
 			}
 			ui.inert = inert
-			muted(s.up == .Auto ? "Turns a character that lies down upright." : "The axis that pointed up in the file is on top now.", SIZE_SMALL)
+			tip("Turns a character that lies down upright.")
 		}
 	}
 	if column(SPACE_1) {
-		label("Front direction", t.text, SIZE_SMALL, .Semibold, .None)
+		label("Its front", t.text, SIZE_SMALL, wrap = .None)
 		@(static) facing_labels := [?]string{"Auto", "+Z", "-Z", "+X", "-X"}
 		facing_i := int(s.facing)
 		if segmented("rigger-facing", facing_labels[:], &facing_i, enabled = idle) {
@@ -2093,13 +1997,12 @@ rigger_strip_option :: proc() {
 	}
 	idle := s.working == nil && s.saving == nil
 	if row() {
-		check("rigger-strip-rig", "Strip existing rig", &s.strip_rig, enabled = idle)
+		check("rigger-strip-rig", "Find a new skeleton from the mesh alone", &s.strip_rig, enabled = idle)
 	}
-	tip("Find joints and calculate weights from the mesh alone. The original file stays unchanged.")
 	if loaded && s.strip_rig != active {
-		muted("Reloading resets your edits to this character.", SIZE_SMALL)
+		muted("Reading it again undoes your changes to this character.", SIZE_SMALL)
 		if row() {
-			if button("rigger-reload", "Reload", enabled = idle) {
+			if button("rigger-reload", "Read again", enabled = idle) {
 				rigger_read_file(s.kept[0].path)
 			}
 			if button("rigger-reload-cancel", "Cancel") {
@@ -2107,28 +2010,6 @@ rigger_strip_option :: proc() {
 			}
 		}
 	}
-}
-
-// Opening the original in the Retargeter keeps the artist's skin. It
-// must not depend on a generated rig passing, or replace work in progress.
-@(private = "file")
-rigger_existing_skin :: proc() {
-	s := &app.rigger
-	if !s.wizard.character.has_existing_skin {
-		return
-	}
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2)},
-		backgroundColor = {255, 211, 48, 44},
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-	}) {
-		glyph(.Warning)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
-			label("This file already has skin weights.", ui.theme.text, SIZE_BODY, .Semibold)
-			label("Keep the file's skin weights uses them as they are. Open the original to keep its skeleton too.", ui.theme.text, SIZE_SMALL)
-		}
-	}
-	rigger_send_character(s.kept[0].path, "Open original in Retargeter")
 }
 
 @(private = "file")
@@ -2145,12 +2026,12 @@ rigger_send_character :: proc(path, caption: string) {
 	if s.confirm_original {
 		muted("Replace unsaved mapping or clip edits in Retargeter?", SIZE_SMALL)
 		if row() {
-			open = button("rigger-replace-target", "Discard edits and open", .Primary)
+			open = button("rigger-replace-target", "Discard them and open")
 			if button("rigger-keep-edits", "Cancel") {
 				s.confirm_original = false
 			}
 		}
-	} else if button("rigger-keep-skin", caption, .Primary, enabled = s.loading == nil && !smartport_busy()) {
+	} else if s.loading == nil && !smartport_busy() && link("rigger-keep-skin", caption, size = SIZE_SMALL) {
 		s.confirm_original = edits
 		open = !edits
 	}
@@ -2167,21 +2048,18 @@ rigger_send_character :: proc(path, caption: string) {
 	}
 }
 
+// The point that is chosen, and the fingers.
 @(private = "file")
-body_step :: proc() {
+points_page :: proc() {
 	s := &app.rigger
-	t := ui.theme
 	w := s.wizard
 	busy := s.working != nil || s.saving != nil
-	busy_line(s.working, w.creature != .None ? "Generating creature rig" : "Detecting points")
+	if s.working != nil {
+		busy_line(s.working, rigger_busy_label())
+	} else if _, check, _ := point_counts(false); w.rig == nil && check > 0 {
+		severity(.Warning, fmt.tprintf("%s not sure. Drag %s to the right place.", check == 1 ? "1 point is" : fmt.tprintf("%d points are", check), check == 1 ? "it" : "them"), SIZE_SMALL)
+	}
 	if w.creature != .None {
-		if row(SPACE_1) {
-			muted(fmt.tprintf("%s · Front %s", presenters.rig_creature_label(w.creature), presenters.rig_facing_label(s.kept[0].rigger.facing)), SIZE_SMALL)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("rigger-change-creature-body", "Change", size = SIZE_SMALL) {
-				s.open = .File
-			}
-		}
 		rigger_point_editor(false)
 		edit_row()
 		creature_armature_editor(busy)
@@ -2191,42 +2069,62 @@ body_step :: proc() {
 		}
 		return
 	}
-	rigger_point_editor(false)
+	hands, _, _ := point_counts(true)
+	rigger_point_editor(s.open == .Hands && hands > 0)
 	edit_row()
-	if s.fixes.pending.version != 0 || s.fixes.problem != "" {
-		muted(s.fixes.message, SIZE_SMALL)
-		if s.fixes.problem != "" {
-			error_banner(s.fixes.problem, .Warning)
-		}
-	}
-	if column(SPACE_1) {
-		if property_row("Centerline X (cm)", 116) {
-			if !busy && w.step == .Centerline {
-				if field("rigger-centerline", &s.centerline_field, invalid = s.dock.invalid_line, width = rigger_field_width() - 116 - GAP) {
-					x, ok := strconv.parse_f32(strings.trim_space(field_text(&s.centerline_field)))
-					s.dock.invalid_line = !ok || math.is_nan(x) || math.is_inf(x)
-					if !s.dock.invalid_line {
-						rigger_move_centerline(x, typed = true)
-					}
-				}
-			} else {
-				label(centerline_text(w.anatomy.symmetry_plane_x), t.text, SIZE_SMALL, .Regular, .None)
-				if !busy && link("rigger-change-centerline", "Change", size = SIZE_SMALL) {
-					for w.step != .Centerline {
-						_ = domain.rig_wizard_back(w)
-					}
-					rigger_view_changed()
+	for side in domain.Rig_Side {
+		if property_row(side == .L ? "Left fingers" : "Right fingers") {
+			choice := s.fingers[side] + 1
+			if segmented(side == .L ? "rigger-fingers-l" : "rigger-fingers-r", HAND_COUNTS[:], &choice, enabled = !busy) {
+				s.fingers[side] = choice - 1
+				detected := hands_detected(w) || w.step == .Left_Hand
+				had := w.rig != nil
+				rw_set_fingers(w, s.fingers)
+				if detected {
+					rigger_run(had ? .Rig : .Hands)
 				}
 			}
+			tip("With the thumb. Auto counts them.")
 		}
-		if s.dock.invalid_line {
-			field_problem("Enter a finite number in centimetres.")
-		} else if w.step == .Centerline && w.centerline_changed {
-			muted("The body points are detected again from this line when you continue.", SIZE_SMALL)
+		if hands_detected(w) && s.fingers[side] < 0 {
+			muted(fmt.tprintf("%s found", presenters.plural(finger_count(side), "finger", "fingers")), SIZE_SMALL)
 		}
+	}
+	if s.fixes.pending.version != 0 || s.fixes.problem != "" {
+		muted(s.fixes.message, SIZE_SMALL)
 	}
 	for warning in w.anatomy.warnings {
 		error_banner(warning, .Warning)
+	}
+	if disclosure("rigger-points-fine", "Fine-tune", &s.closed.points) {
+		if column(SPACE_1) {
+			if property_row("Middle line (cm)") {
+				if !busy && w.step == .Centerline {
+					if field("rigger-centerline", &s.centerline_field, invalid = s.dock.invalid_line) {
+						x, ok := strconv.parse_f32(strings.trim_space(field_text(&s.centerline_field)))
+						s.dock.invalid_line = !ok || math.is_nan(x) || math.is_inf(x)
+						if !s.dock.invalid_line {
+							rigger_move_centerline(x, typed = true)
+						}
+					}
+				} else {
+					label(centerline_text(w.anatomy.symmetry_plane_x), ui.theme.text, SIZE_SMALL, .Regular, .None)
+					if !busy && link("rigger-change-centerline", "Change", size = SIZE_SMALL) {
+						for w.step != .Centerline {
+							_ = domain.rig_wizard_back(w)
+						}
+						rigger_view_changed()
+					}
+				}
+			}
+			if s.dock.invalid_line {
+				field_problem("A number in centimetres.")
+			} else if w.step == .Centerline && w.centerline_changed {
+				muted("The points are found again from this line when you go on.", SIZE_SMALL)
+			}
+		}
+		hand_model_row()
+		rigger_save_fixes_row()
 	}
 }
 
@@ -2428,49 +2326,12 @@ nudge_point :: proc(role: string) {
 @(private = "file")
 HAND_COUNTS := [?]string{"Auto", "0", "1", "2", "3", "4", "5"}
 
-@(private = "file")
-hands_step :: proc() {
-	s := &app.rigger
-	w := s.wizard
-	busy_line(s.working, w.step == .Left_Hand ? "Detecting the right hand" : "Detecting the left hand")
-	if w.step == .Left_Hand || hands_detected(w) {
-		if total, _, _ := point_counts(true); total > 0 {
-			rigger_point_editor(true)
-			edit_row()
-		}
-	}
-	rigger_save_fixes_row()
-	muted("Finger count includes the thumb.", SIZE_SMALL)
-	hand_model_row()
-	for side in domain.Rig_Side {
-		if property_row(side == .L ? "Left hand" : "Right hand", 78) {
-			choice := s.fingers[side] + 1
-			if segmented(side == .L ? "rigger-fingers-l" : "rigger-fingers-r", HAND_COUNTS[:], &choice, enabled = s.working == nil && s.saving == nil) {
-				s.fingers[side] = choice - 1
-				s.fixes.message = "Unsaved fixes"
-				detected := hands_detected(w) || w.step == .Left_Hand
-				rw_set_fingers(w, s.fingers)
-				if detected {
-					rigger_run(.Hands)
-				}
-			}
-		}
-		if hands_detected(w) {
-			text := fmt.tprintf("%s found", presenters.plural(finger_count(side), "finger", "fingers"))
-			if report, ok := w.anatomy.hand_refinements[side].?; ok && report.status != "" {
-				text = fmt.tprintf("%s; hand model: %s", text, report.status)
-			}
-			muted(text, SIZE_SMALL)
-		}
-	}
-}
-
 // The MediaPipe hand model: on or off, and where it stands.
 @(private = "file")
 hand_model_row :: proc() {
 	s := &app.rigger
 	if row() {
-		if check("rigger-hand-model", "Refine with the hand model", &s.prior_on, enabled = s.loading == nil && s.working == nil && s.saving == nil) {
+		if check("rigger-hand-model", "Look at the hands with a model too", &s.prior_on, enabled = s.loading == nil && s.working == nil && s.saving == nil) {
 			gui_set(RIGGER_PRIOR_SETTING, s.prior_on ? "on" : "off")
 			if s.prior_on {
 				usecases.rig_hand_prior_warmup(s.prior)
@@ -2505,153 +2366,53 @@ hand_model_row :: proc() {
 	}
 }
 
+// How the rig turned out, poses to look at it in, and what is saved.
 @(private = "file")
-rig_step :: proc() {
+check_page :: proc() {
 	s := &app.rigger
-	t := ui.theme
 	w := s.wizard
-	busy := s.working != nil || s.saving != nil
-	creature := w.creature != .None
-	if s.working != nil && s.goal == .Rig {
-		busy_line(s.working, s.working.kind == .Rig_Profile ? "Reading the profile" : "Generating the rig")
-	}
-	if creature {
-		if column(SPACE_1) {
-			label("Creature rig", t.text, SIZE_SMALL, .Semibold, .None)
-			muted(fmt.tprintf("%s · %s", presenters.rig_creature_label(w.creature), presenters.plural(len(w.creature_bones), "joint", "joints")), SIZE_SMALL)
-			if w.creature == .Existing {
-				muted("Uses your edited rest positions and hierarchy; weights are rebound to the mesh.", SIZE_SMALL)
-			}
-			if link("rigger-change-creature", "Change anatomy or front direction", size = SIZE_SMALL) {
-				s.open = .File
-			}
-		}
-	} else {
-		if column(SPACE_1) {
-			label("Profile", t.text, SIZE_SMALL, .Semibold, .None)
-			list_id := clay.ID("rigger-profiles")
-			at := int(s.profile)
-			focused, changed := list_keys(list_id, &at, len(domain.Rig_Profile_Kind))
-			if changed && !busy {
-				rigger_choose_profile(domain.Rig_Profile_Kind(at))
-			}
-			if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-				for info, kind in presenters.RIG_PROFILES {
-					rid := clay.ID("rigger-profile", u32(kind))
-					if clicked(rid) && !busy {
-						focus_on(list_id)
-						rigger_choose_profile(kind)
-					}
-					on := s.profile == kind
-					decl := list_row(rid, on)
-					decl.layout.padding = pad(SPACE_2, SPACE_1)
-					decl.layout.childGap = pxu(SPACE_2)
-					if clay.UI(rid)(decl) {
-						radio(on)
-						label(info.name, t.text, SIZE_SMALL, on ? .Semibold : .Regular)
-					}
-				}
-			}
-			muted(presenters.RIG_PROFILES[s.profile].summary, SIZE_SMALL)
-			if _, ok := app.engine.?; !ok {
-				error_banner("The profiles are read from an s&box install, and none was found. Choose one on the Install screen of the toolgun window.", .Warning)
-			}
+	if s.save_error != "" {
+		action, _, blocked := rigger_action()
+		if failure_banner("rigger-save", s.save_error, retry = action == .Save && blocked == "") {
+			rigger_save()
 		}
 	}
-	export_override()
-	if !creature {
-		kept := domain.rig_extras_of(w.character)
-		if kept != nil {
-			idle := s.working == nil && s.saving == nil
-			if kept.skinned {
-				if column(SPACE_1) {
-					if row() {
-						own := !s.new_skin
-						check("rigger-own-skin", "", &own, enabled = idle)
-						if own == s.new_skin {
-							s.new_skin = !own
-							if own {
-								s.joint_volume = false
-							}
-							s.allow_deformation_errors = false
-							rigger_forget_save()
-						}
-						label("Keep the file's skin weights", t.text, SIZE_SMALL)
-					}
-					tip("The weights the file came with move to the reference skeleton, joint for joint. Off, new weights are solved from the mesh.")
-					if !s.new_skin && (kept.bare > 0 || kept.unmapped > 0) {
-						error_banner(fmt.tprintf("Review in Test: %d unweighted vertices and %d unmapped bones fitted by proximity.", kept.bare, kept.unmapped), .Warning)
-					}
-				}
-			}
-			if len(kept.bones) > 0 {
-				if column(SPACE_1) {
-					if row() {
-						keep := !s.drop_extras
-						check("rigger-keep-extras", "", &keep, enabled = idle)
-						if keep == s.drop_extras {
-							s.drop_extras = !keep
-							s.allow_deformation_errors = false
-							rigger_forget_save()
-						}
-						label(fmt.tprintf("Keep the file's %s", presenters.plural(len(kept.bones), "extra bone", "extra bones")), t.text, SIZE_SMALL)
-					}
-					tip("Tail, hair, skirt and other bones the reference skeleton has no equivalent for keep their own skin. Off, what they moved follows the body.")
-				}
-			}
-		}
-		if column(SPACE_1) {
-			own := kept != nil && kept.skinned && !s.new_skin
-			if row() {
-				if check("rigger-joint-volume", "Preserve elbow and knee volume", &s.joint_volume, enabled = !own && s.working == nil && s.saving == nil) {
-					s.allow_deformation_errors = false
-					rigger_forget_save()
-				}
-			}
-			if own {
-				muted("Turn off Keep the file's skin weights to fit Facepunch joint helpers.", SIZE_SMALL)
-			} else {
-				muted("Fit weights to Facepunch helper bones to reduce pinching. Save as VMDL for the bend constraints.", SIZE_SMALL)
-			}
-		}
+	if s.working != nil {
+		busy_line(s.working, rigger_busy_label())
 	}
-	if w.rig == nil {
-		if creature {
-			muted("Generate the rig to bind skin weights and validate deformation.", SIZE_SMALL)
+	if w.rig == nil || rigger_rig_stale() {
+		if s.working == nil {
+			muted("It has no skeleton yet.", SIZE_SMALL)
 		}
 		return
 	}
-	if !creature && rigger_rig_stale() {
-		if profile := s.profiles[s.profile]; profile != nil && w.rig.profile == profile.rigger.profile {
-			muted("Skin or bone options changed. Generate the rig again.", SIZE_SMALL)
-		} else {
-			muted(fmt.tprintf("This rig was made with another profile. Generate again for %s.", presenters.RIG_PROFILES[s.profile].name), SIZE_SMALL)
-		}
-	}
-	if button("rigger-fix-parts", "Fix attachments in Test") {
-		rigger_show_result(.Test)
-	}
 	report := w.rig.report
 	summary, errors, warnings := presenters.rig_report_summary(report)
-	g := errors > 0 ? Glyph.Error : warnings > 0 ? .Warning : .Success
-	if banner(g) {
-		glyph(g)
-		label(summary, t.text, SIZE_BODY, .Semibold)
+	severity(errors > 0 ? .Error : warnings > 0 ? .Warning : .Success, summary, SIZE_BODY)
+	if !report.authored {
+		tip(fmt.tprintf("%s tried, %s put right.", presenters.plural(len(report.stress_tests) + len(report.joint_stress_tests), "pose", "poses"), presenters.plural(report.repairs, "weight", "weights")))
 	}
-	if !report.authored && (!creature || len(report.stress_tests) + len(report.joint_stress_tests) > 0 || report.repairs > 0) {
-		muted(fmt.tprintf("%s, %s.", presenters.plural(len(report.stress_tests) + len(report.joint_stress_tests), "stress pose", "stress poses"), presenters.plural(report.repairs, "weight repair", "weight repairs")), SIZE_SMALL)
-	}
-	if !creature && errors > 0 {
-		rigger_existing_skin()
+	if kept := domain.rig_extras_of(w.character); kept != nil && kept.skinned && !s.new_skin && (kept.bare > 0 || kept.unmapped > 0) {
+		muted(fmt.tprintf("%d points of the skin had no weight and %d bones no place; they follow what is nearest.", kept.bare, kept.unmapped), SIZE_SMALL)
 	}
 	if len(report.issues) > 0 {
 		issues_list(report)
 	}
 	if errors > 0 {
-		muted(presenters.RIG_ERRORS_NEXT, SIZE_SMALL)
-		if link("rigger-adjust-points", "Adjust points", size = SIZE_SMALL) {
+		if link("rigger-adjust-points", "Move the points there", size = SIZE_SMALL) {
 			s.open = .Body
 		}
+	}
+	export_override()
+	test_step()
+	if disclosure("rigger-files-section", "Files and physics", &s.closed.files) {
+		save_step()
+	}
+	if disclosure("rigger-parts-section", "Hang a part on another bone", &s.closed.parts) {
+		rigger_attachment_editor()
+	}
+	if disclosure("rigger-bone-section", "Bend a bone", &s.closed.bone) {
+		rigger_bone_editor()
 	}
 }
 
@@ -2663,29 +2424,24 @@ export_override :: proc() {
 		return
 	}
 	if !domain.rig_report_can_override(w.rig.report) {
-		error_banner("Cannot force export. Fix the required validity errors in Rig first.", .Error)
+		error_banner("It cannot be saved like this. Move the points first.", .Error)
 		return
 	}
 	if column(SPACE_1) {
-		error_banner("Validation did not pass. The model may stretch, fold or follow the wrong bone.", .Warning)
-		if button("rigger-force-export", s.allow_deformation_errors ? "Cancel force export" : "Force export anyway", enabled = !rigger_busy()) {
+		error_banner("It may stretch, fold or follow the wrong bone.", .Warning)
+		if button("rigger-force-export", s.allow_deformation_errors ? "Do not save it like this" : "Save it all the same", enabled = !rigger_busy()) {
 			s.allow_deformation_errors = !s.allow_deformation_errors
-			if s.allow_deformation_errors {
-				s.open = .Save
-			}
 		}
 		if s.allow_deformation_errors {
 			if _, problem, at, known := rigger_save_plan(); known && problem != "" {
 				muted(problem, SIZE_SMALL)
 				if at == .Directory && .Vmdl in s.formats && .Fbx in s.formats {
-					if button("rigger-omit-vmdl", "Export without VMDL", enabled = !rigger_busy()) {
+					if button("rigger-omit-vmdl", "Save without the s&box model", enabled = !rigger_busy()) {
 						s.formats -= {.Vmdl}
 						rigger_forget_save()
 						rigger_check_start()
 					}
 				}
-			} else {
-				muted("Check the destination, then click Force export above to write the files.", SIZE_SMALL)
 			}
 		}
 	}
@@ -2787,7 +2543,7 @@ CREATURE_POSE_NAMES := [?]string{"Original", "Test pose"}
 @(private = "file")
 test_step :: proc() {
 	s := &app.rigger
-	section_label("Preview pose")
+	label("Try a pose", ui.theme.text, SIZE_SMALL, wrap = .None)
 	if rigger_is_creature() {
 		pose := s.pose == .Original ? 0 : 1
 		if segmented("rigger-pose", CREATURE_POSE_NAMES[:], &pose) {
@@ -2804,9 +2560,7 @@ test_step :: proc() {
 	if s.pose_error != "" {
 		error_banner(s.pose_error)
 	}
-	rigger_attachment_editor()
-	rigger_bone_editor()
-	if button("rigger-reset-pose", "Reset pose", enabled = len(s.bends) > 0 || s.pose != .Original) {
+	if (len(s.bends) > 0 || s.pose != .Original) && link("rigger-reset-pose", "Back to its own pose", size = SIZE_SMALL) {
 		s.pose = .Original
 		clear(&s.bends)
 		rigger_view_changed()
@@ -2818,28 +2572,10 @@ save_step :: proc() {
 	s := &app.rigger
 	t := ui.theme
 	busy := s.saving != nil
-	files, problem, at, known := rigger_save_plan()
-	if s.saved != nil {
-		problem, at = "", .None
-		rigger_saved(s.saved)
-	}
-	export_override()
-	if s.fixes.blocked != "" {
-		error_banner(s.fixes.blocked, .Warning)
-	}
-	if len(s.fixes.bindings) > 0 {
-		muted(fmt.tprintf("%d part fixes · review in Test", len(s.fixes.bindings)), SIZE_SMALL)
-	}
-	busy_line(s.saving, "Writing the files")
-	if s.save_error != "" {
-		action, _, blocked := rigger_action()
-		if failure_banner("rigger-save", s.save_error, retry = action == .Save && blocked == "") {
-			rigger_save()
-		}
-	}
+	_, problem, at, _ := rigger_save_plan()
 	changed := false
 	if column(SPACE_1) {
-		label("Formats", t.text, SIZE_SMALL, .Semibold, .None)
+		label("Save as", t.text, SIZE_SMALL, wrap = .None)
 		for info, f in presenters.RIG_FORMATS {
 			if row() {
 				on := f in s.formats
@@ -2864,33 +2600,33 @@ save_step :: proc() {
 				}
 			}
 		}
-		if at == .Formats {
+		if at == .Formats && s.saved == nil {
 			field_problem(problem)
 		}
 	}
 	if column(SPACE_1) {
 		if row() {
-			if check("rigger-meshopt", "Optimize mesh · meshoptimizer", &s.meshopt, enabled = !busy) {
+			if check("rigger-meshopt", "Order the mesh for the graphics card", &s.meshopt, enabled = !busy) {
 				rigger_forget_save()
 			}
 		}
-		tip("Reorder triangles and vertices for GPU reuse. Keeps the same shape and skin weights.")
+		tip("Draws a little faster. The shape and the skin weights stay the same.")
 	}
 	if !rigger_is_creature() {
 		if column(SPACE_1) {
 			if row() {
-				if check("rigger-match-height", "Match profile height", &s.match_height, enabled = !busy) {
+				if check("rigger-match-height", "As tall as the s&box body", &s.match_height, enabled = !busy) {
 					rigger_forget_save()
 				}
 			}
 			if s.wizard != nil && s.wizard.rig != nil && s.wizard.rig.profile != nil && s.wizard.rig.profile.reference != nil {
-				muted(fmt.tprintf("Scale mesh and skeleton to %.1f cm on export. Keeps proportions.", s.wizard.rig.profile.reference.height_cm), SIZE_SMALL)
+				muted(fmt.tprintf("Scaled to %.1f cm when it is saved.", s.wizard.rig.profile.reference.height_cm), SIZE_SMALL)
 			}
 		}
 	}
 	if s.formats & {.Fbx, .Obj} != {} {
 		if column(SPACE_1) {
-			label("Up axis of FBX and OBJ", t.text, SIZE_SMALL, .Semibold, .None)
+			label("Up in FBX and OBJ", t.text, SIZE_SMALL, wrap = .None)
 			@(static) axis_labels := [?]string{"Y", "Z"}
 			axis := int(s.z_up)
 			if segmented("rigger-up-axis", axis_labels[:], &axis, enabled = !busy) {
@@ -2909,9 +2645,7 @@ save_step :: proc() {
 					rigger_forget_save()
 				}
 			}
-			if s.ragdoll_on && .Vmdl in s.formats {
-				muted("Fits physics bodies and hitboxes to the skin in the VMDL.", SIZE_SMALL)
-			}
+			tip("So it falls and can be hit. In the s&box model.")
 		}
 		if column(SPACE_1) {
 			if row() {
@@ -2920,101 +2654,77 @@ save_step :: proc() {
 					rigger_forget_save()
 				}
 			}
-			if s.sway_on && .Vmdl in s.formats {
-				muted("Gives a tail, hair, a skirt and other kept bones bodies and soft joints in the VMDL, so they move on their own. The Sway tool changes them.", SIZE_SMALL)
-			}
-		}
-	}
-	if column(SPACE_1) {
-		// Keep the visible destination in sync with the submitted request.
-		inert := ui.inert
-		ui.inert ||= busy
-		if property_row("Filename", 68) {
-			changed = field("rigger-name", &s.name, "character_rigged", invalid = at == .File_Name, width = rigger_field_width() - 68 - GAP) || changed
-		}
-		if at == .File_Name {
-			field_problem(problem)
-		}
-		if property_row("Folder", 68) {
-			changed = field("rigger-folder", &s.folder, "Folder to write to", invalid = at == .Directory, width = rigger_field_width() - 68 - GAP) || changed
-		}
-		ui.inert = inert
-		if at == .Directory {
-			field_problem(problem)
-		}
-		if button("rigger-choose-folder", "Choose folder…", enabled = !busy) {
-			dialog_open_folder(.Rigger_Folder, field_text(&s.folder))
+			tip("A tail, hair or a skirt moves by itself. In the s&box model; change it in Physics.")
 		}
 	}
 	if changed {
 		rigger_forget_save()
 		rigger_check_start()
 	}
-	switch {
-	case s.saved != nil:
-	case problem != "" && at == .None:
-		field_problem(problem)
-	case problem != "":
-	case !known:
-		muted("Checking the folder…", SIZE_SMALL)
-	case len(files) > 0 && s.saved == nil:
-		if column(SPACE_1) {
-			muted("Writes", SIZE_SMALL)
-			for f in files {
-				label(elide(f, .Regular, pxu(SIZE_SMALL), px(rigger_field_width()), from_start = true), t.text, SIZE_SMALL, .Regular, .None)
-			}
+}
+
+// What was saved, over the button.
+@(private = "file")
+rigger_saved :: proc(job: ^Job) {
+	r := &job.rigger
+	notes := make([dynamic]string, context.temp_allocator)
+	for text in ([2]string{r.ragdoll_text, r.sway_text}) {
+		if text != "" {
+			append(&notes, text)
 		}
+	}
+	main := ""
+	for file in r.files {
+		if main == "" || strings.equal_fold(filepath.ext(file), ".vmdl") {
+			main = file
+		}
+		append(&notes, filepath.base(file))
+	}
+	if len(r.missing_textures) > 0 {
+		append(&notes, "Textures that were not found:")
+		append(&notes, ..r.missing_textures[:])
+	}
+	text := fmt.tprintf("Saved %s", filepath.base(main))
+	if len(r.missing_textures) > 0 {
+		text = fmt.tprintf("%s, without %s", text, presenters.plural(len(r.missing_textures), "missing texture", "missing textures"))
+	}
+	if result_notice("rigger-result", true, text, main, notes[:], {.Publish}) {
+		rigger_forget_save()
+		rigger_check_start()
+		return
+	}
+	if strings.equal_fold(filepath.ext(main), ".vmdl") {
+		rigger_send_character(main, "Put animations on it")
 	}
 }
 
+// Its name and folder, over the button.
 @(private = "file")
-rigger_saved :: proc(job: ^Job) {
-	t := ui.theme
-	folder := job.rigger.request.directory
-	if banner(.Success) {
-		glyph(.Success)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Saved %s in", presenters.plural(len(job.rigger.files), "file", "files")))
-			room := px(rigger_field_width() - 2 * SPACE_3 - SPACE_2 - SIZE_BODY)
-			label(elide(folder, .Mono, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Mono, .None)
-			for f in job.rigger.files {
-				label(elide(filepath.base(f), .Mono, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Mono, .None)
-			}
-			if job.rigger.ragdoll_text != "" {
-				label(break_long_words(job.rigger.ragdoll_text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
-			}
-			if job.rigger.sway_text != "" {
-				label(break_long_words(job.rigger.sway_text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
-			}
+rigger_place :: proc() {
+	s := &app.rigger
+	_, problem, at, _ := rigger_save_plan()
+	if s.saved != nil {
+		problem, at = "", .None
+	}
+	changed := false
+	inert := ui.inert
+	ui.inert ||= s.saving != nil
+	if property_row("Name") {
+		changed = field("rigger-name", &s.name, "character_rigged", invalid = at == .File_Name)
+	}
+	if property_row("Folder") {
+		changed = suggest_field("rigger-folder", &s.folder, .Folder, "Where it goes", needs = false) || changed
+		if button("rigger-choose-folder", "…") {
+			dialog_open_folder(.Rigger_Folder, field_text(&s.folder))
 		}
 	}
-	if missing := job.rigger.missing_textures[:]; len(missing) > 0 {
-		error_banner(fmt.tprintf("Saved without %s. To include them, restore the files beside the original model and save again.", presenters.plural(len(missing), "missing texture", "missing textures")), .Warning)
-		if button("rigger-copy-missing", "Copy missing paths") {
-			copy_text(strings.join(missing, "\n", context.temp_allocator))
-		}
+	ui.inert = inert
+	if changed {
+		rigger_forget_save()
+		rigger_check_start()
 	}
-	for file in job.rigger.files {
-		if strings.equal_fold(filepath.ext(file), ".vmdl") {
-			// Asking about the Retargeter's edits takes the row.
-			if app.rigger.confirm_original {
-				rigger_send_character(file, "Open in Retargeter")
-			} else if row() {
-				rigger_send_character(file, "Open in Retargeter")
-				if button("rigger-publish", "Publish") {
-					publish_open_model(file)
-				}
-			}
-			break
-		}
-	}
-	if row() {
-		if button("rigger-show-folder", show_in_file_manager_label()) {
-			open_path(folder)
-		}
-		if button("rigger-copy-path", "Copy path") {
-			copy_text(folder)
-		}
+	if problem != "" && at != .Formats {
+		work_status(problem, .Error)
 	}
 }
 
@@ -3044,7 +2754,7 @@ show_in_file_manager_label :: proc() -> string {
 rigger_page_show :: proc(page: string) {
 	for name, step in RIGGER_STEP_NAMES {
 		if strings.equal_fold(name, page) {
-			if ok, _ := step_reachable(step); ok {
+			if step_reachable(step) {
 				app.rigger.open = step
 			}
 		}

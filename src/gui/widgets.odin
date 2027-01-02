@@ -10,6 +10,7 @@ import "core:unicode/utf8"
 import sdl "vendor:sdl3"
 
 import "../presenters"
+import "../usecases"
 import clay "../vendor/clay"
 
 grow :: proc() -> clay.SizingAxis {
@@ -142,6 +143,9 @@ main_button :: proc(id: string, text: string, enabled := true) -> (activated: bo
 		if focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
 			activated = true
 		}
+	}
+	if activated {
+		ui.kept.id = 0
 	}
 	t := ui.theme
 	if clay.UI(eid)({
@@ -326,6 +330,22 @@ command_line :: proc(id: string, command: string) {
 	}
 }
 
+// Notes of a run that are drawn at once; the log has them all.
+@(private = "file")
+NOTES_SHOWN :: 200
+
+// A message in three lines at most; the rest is in its tooltip and its copy.
+three_lines :: proc(text: string, room: f32) -> string {
+	if room <= 0 {
+		return ""
+	}
+	broken := break_long_words(text, .Regular, pxu(SIZE_BODY), room)
+	if text_width(broken, .Regular, pxu(SIZE_BODY)) <= room * 2.7 && strings.count(broken, "\n") < 3 {
+		return broken
+	}
+	return break_long_words(elide(strings.join(strings.fields(text, context.temp_allocator), " ", context.temp_allocator), .Regular, pxu(SIZE_BODY), room * 2.6), .Regular, pxu(SIZE_BODY), room)
+}
+
 // What the last run came to, over the button that made it: said in one line
 // with its mark and an X, what it noted, and the ways on. file is what was
 // made; next are the tools that can go on with it.
@@ -339,15 +359,36 @@ result_notice :: proc(id: string, ok: bool, text: string, file := "", notes: []s
 			room := element_width(said)
 			if clay.UI(said)({layout = {sizing = {grow(), fit()}, padding = {top = pxu(3)}}, clip = {horizontal = true}}) {
 				if clay.UI()({layout = {sizing = {room > 0 ? clay.SizingFixed(room) : grow(), fit()}}}) {
-					body(break_long_words(text, .Regular, pxu(SIZE_BODY), room))
+					body(three_lines(text, room))
 				}
+			}
+			if text != "" && three_lines(text, room) != break_long_words(text, .Regular, pxu(SIZE_BODY), room) && hovered(said) {
+				tooltip(text, .Regular)
 			}
 			closed = close_button(id)
 		}
-		for note in notes {
+		details := len(notes) > 0 && (len(notes) > 1 || len(notes[0]) > 90)
+		for note in details ? nil : notes {
 			muted(note, SIZE_SMALL)
 		}
+		shown := ui.work.details == clay.ID(id).id
+		if details && shown {
+			if clay.UI(clay.ID(id, 7))({
+				layout = {sizing = {grow(), clay.SizingFit({max = px(120)})}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				for note in notes[:min(len(notes), NOTES_SHOWN)] {
+					muted(break_long_words(note, .Regular, pxu(SIZE_SMALL), px(work_dock_width() - 2 * SPACE_3)), SIZE_SMALL)
+				}
+				if len(notes) > NOTES_SHOWN {
+					muted(fmt.tprintf("And %d more.", len(notes) - NOTES_SHOWN), SIZE_SMALL)
+				}
+			}
+		}
 		if row(SPACE_3) {
+			if details && link(id, shown ? "Hide details" : fmt.tprintf("Details (%d)", len(notes)), 4, SIZE_SMALL) {
+				ui.work.details = shown ? 0 : clay.ID(id).id
+			}
 			if !ok && link(id, "Copy details", 1, SIZE_SMALL) {
 				copy_text(text)
 			}
@@ -357,6 +398,18 @@ result_notice :: proc(id: string, ok: bool, text: string, file := "", notes: []s
 				}
 				if link(id, "Copy path", 3, SIZE_SMALL) {
 					copy_text(file)
+				}
+				// Looked for once, when the result shows.
+				kept := &ui.kept
+				if kept.id != clay.ID(id).id || kept.file != file {
+					delete(kept.file, ui.ctx.allocator)
+					delete(kept.backup, ui.ctx.allocator)
+					kept^ = {clay.ID(id).id, strings.clone(file, ui.ctx.allocator), usecases.newest_backup(app.services, file, ui.ctx.allocator)}
+				}
+				if kept.backup != "" && link(id, "Put the old one back", 5, SIZE_SMALL) {
+					if usecases.backup_put_back(app.services, file, kept.backup) {
+						closed = true
+					}
 				}
 			}
 		}
@@ -496,9 +549,32 @@ segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true
 	return
 }
 
+// More exclusive choices than this are a drop-down: a grid of buttons has to be
+// read in two directions.
+CHOICES_SEEN :: 5
+
 // The same over the width of a panel, in rows of equal cells when there are
-// more than per_row.
-choices :: proc(id: string, names: []string, selected: ^int, per_row := 4, enabled := true) -> (changed: bool) {
+// more than per_row; a drop-down with more than CHOICES_SEEN that don't fit one
+// row, unless they are tiles that are compared by looking.
+choices :: proc(id: string, names: []string, selected: ^int, per_row := 4, enabled := true, tiles := false, notes: []string = nil, groups: []string = nil, icons: []Maybe(Rail_Icon) = nil) -> (changed: bool) {
+	if len(names) > CHOICES_SEEN && len(names) > per_row && !tiles {
+		eid := clay.ID(id)
+		ui.explains = eid
+		open := ui.choosing == eid.id
+		width := element_width(eid)
+		if width <= 0 {
+			// Its name fits in where it was never seen before; the room is known next.
+			width = px(120)
+			ui.again = true
+		}
+		changed = choice_menu(&ui.choosing_menu, id, &open, names, selected, width / ui.scale, notes, "Choose", groups = groups, icons = icons, enabled = enabled, at_least = 180, fill = true)
+		if open {
+			ui.choosing = eid.id
+		} else if ui.choosing == eid.id {
+			ui.choosing = 0
+		}
+		return
+	}
 	frame := choice_frame({grow(), fit()})
 	frame.layout.layoutDirection = .TopToBottom
 	across := min(per_row, len(names))
@@ -530,7 +606,7 @@ choice_frame :: proc(sizing: clay.Sizing) -> clay.ElementDeclaration {
 	t := ui.theme
 	return {
 		layout = {sizing = sizing, padding = {pxu(2), pxu(2), pxu(2), pxu(2)}, childGap = pxu(2)},
-		backgroundColor = t.field,
+		backgroundColor = t.choice,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 	}
 }
@@ -550,7 +626,7 @@ choice_cell :: proc(id, text: string, at: int, selected: ^int, sizing: clay.Sizi
 		layout = {sizing = sizing, padding = pad(SPACE_1, 0), childAlignment = {x = .Center, y = .Center}},
 		backgroundColor = choice_fill(eid, on, enabled),
 		cornerRadius = clay.CornerRadiusAll(px(CORNER - 1)),
-		border = action_focus(focused),
+		border = on && !focused ? clay.BorderElementConfig{color = t.choice_edge, width = clay.BorderOutside(1)} : action_focus(focused),
 	}) {
 		label(text, !enabled ? t.disabled : on ? t.text : t.text_muted, SIZE_SMALL, on ? .Semibold : .Regular, .None)
 	}
@@ -820,14 +896,16 @@ field_edit :: proc(f: ^Field) -> (changed: bool) {
 	return
 }
 
+@(private = "file")
+KNOB :: 12
+
 // A horizontal slider from 0 to 1: drag or click on it, or the arrow keys
 // while it has the focus. Reports a changed value.
 slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	t := ui.theme
-	eid, knob := clay.ID(id), clay.ID(id, 1)
+	eid := clay.ID(id)
 	focused := focusable(eid)
-	// At an end half of the knob is outside the slider.
-	if ui.pressed && (hovered(eid) || hovered(knob)) {
+	if ui.pressed && hovered(eid) {
 		ui.slider_drag = eid.id
 		focus_on(eid)
 	}
@@ -836,8 +914,8 @@ slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 	}
 	value = clamp(fraction, 0, 1)
 	if ui.slider_drag == eid.id {
-		if data := clay.GetElementData(eid); data.found && data.boundingBox.width > 0 {
-			value = clamp((ui.pointer.x - data.boundingBox.x) / data.boundingBox.width, 0, 1)
+		if data := clay.GetElementData(eid); data.found && data.boundingBox.width > px(KNOB) {
+			value = clamp((ui.pointer.x - data.boundingBox.x - px(KNOB) / 2) / (data.boundingBox.width - px(KNOB)), 0, 1)
 			changed = true
 		}
 	}
@@ -854,16 +932,16 @@ slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
 		border = action_focus(focused),
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.chosen, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-			if clay.UI()({layout = {sizing = {clay.SizingPercent(value), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-				if clay.UI(knob)({
-					layout = {sizing = {fixed(12), fixed(12)}},
-					floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .RightCenter}, clipTo = .AttachedParent},
-					backgroundColor = ui.slider_drag == eid.id || hovered(eid) || hovered(knob) ? t.text : t.text_muted,
-					cornerRadius = clay.CornerRadiusAll(px(6)),
-				}) {}
-			}
-		}
+		// The knob lies between the two parts of the bar, so that it is cut off
+		// with them in a list that scrolls.
+		width := max(element_width(eid) - px(KNOB), 0)
+		if clay.UI()({layout = {sizing = {clay.SizingFixed(math.round(value * width)), fixed(4)}}, backgroundColor = t.accent, cornerRadius = {px(2), 0, px(2), 0}}) {}
+		if clay.UI()({
+			layout = {sizing = {fixed(KNOB), fixed(KNOB)}},
+			backgroundColor = ui.slider_drag == eid.id || hovered(eid) ? t.text : t.text_muted,
+			cornerRadius = clay.CornerRadiusAll(px(KNOB / 2)),
+		}) {}
+		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.chosen, cornerRadius = {0, px(2), 0, px(2)}}) {}
 	}
 	return
 }

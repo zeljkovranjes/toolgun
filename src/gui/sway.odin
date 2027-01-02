@@ -44,7 +44,7 @@ Sway_State :: struct {
 	picked:     [dynamic]bool,
 	cursor:     int,
 	reveal:     bool,
-	filter:     Field,
+	list:       List,
 	// A bone to make a chain of, by name.
 	add:        Field,
 	// The picked chain's name as typed, and the chain it is of (-1 for none).
@@ -58,7 +58,7 @@ Sway_State :: struct {
 	// What is to be said of the sway the model has, until it is written.
 	outdated:   string,
 	closed:     struct {
-		chain, chains, model: bool,
+		chain, model: bool,
 	},
 	output:     Field,
 	// The output as Toolgun filled it in, and the file it was for.
@@ -341,7 +341,7 @@ sway_poll :: proc() {
 				job_drop(&s.opened)
 				s.opened, s.opening = s.opening, nil
 			}
-			field_set(&s.filter, "")
+			field_set(&s.list.filter, "")
 			field_set(&s.add, "")
 			if !written {
 				job_drop(&s.written)
@@ -741,7 +741,7 @@ sway_preview_input :: proc(canvas: clay.ElementId) {
 				if hit >= 0 {
 					s.reveal = true
 					s.closed.chain = false
-					field_set(&s.filter, "")
+					field_set(&s.list.filter, "")
 				}
 			}
 		}
@@ -788,7 +788,7 @@ sway_frame :: proc() {
 				work_tree_toggle()
 				if !ui.hide_tree {
 					if clay.UI(clay.ID("sway-tree"))(list_panel(false)) {
-						sway_chains_panel(true)
+						sway_chains_panel()
 					}
 				}
 			}
@@ -831,7 +831,7 @@ sway_main :: proc() {
 	if clay.UI(clay.ID("sway-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
 		if s.opened == nil && s.opening == nil {
 			if row, shown := model_list_main(.Sway, s.path, true); !shown {
-				empty_view("sway-drop", "Drop a model with a tail, hair or a skirt", "VMDL, FBX, glTF, GLB, VRM or DMX, with bones", .Sway_Model)
+				empty_view("sway-drop", "Drop a model", "VMDL, FBX, glTF, GLB, VRM or DMX, with bones", .Sway_Model)
 			} else if row != nil {
 				sway_open_file(row.path)
 			}
@@ -976,9 +976,14 @@ sway_side :: proc(docked: bool) {
 		return
 	}
 	if side_panel("sway-side") {
-		if side_scroll("sway-settings") {
-			if !docked && disclosure("sway-chains-section", "Loose parts", &s.closed.chains) {
-				sway_chains_panel(false)
+		if side_page("sway-page", "Loose parts", !docked) {
+			sway_chains_panel()
+		} else if side_scroll("sway-settings") {
+			if !docked {
+				if step := side_page_row("sway-page", "Loose parts", s.cursor >= 0 && s.cursor < len(s.chains) ? fmt.tprintf("%s (%d of %d)", s.chains[s.cursor].name, s.cursor + 1, len(s.chains)) : fmt.tprint(len(s.chains))); step != 0 && len(s.chains) > 0 {
+					s.cursor = clamp(s.cursor + step, 0, len(s.chains) - 1)
+					sway_pick_only(s.cursor)
+				}
 			}
 			if sway_picked_count() > 0 {
 				if disclosure("sway-chain-section", sway_picked_count() == 1 ? "Chosen part" : "Chosen parts", &s.closed.chain) {
@@ -1024,13 +1029,10 @@ sway_model_panel :: proc() {
 }
 
 @(private = "file")
-sway_chains_panel :: proc(docked: bool) {
+sway_chains_panel :: proc() {
 	s := &app.sway
-	t := ui.theme
 	if row() {
-		if docked {
-			section_label("Loose parts")
-		}
+		section_label("Loose parts")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("sway-detect", "Detect again", size = SIZE_SMALL) {
 			sway_detect(true)
@@ -1039,99 +1041,29 @@ sway_chains_panel :: proc(docked: bool) {
 			tooltip("Finds the chains again. Those you changed stay as they are.", .Regular)
 		}
 	}
-	list := clay.ID("sway-chains")
-	if field("sway-filter", &s.filter, "Filter by bone or preset", path = true) {
-		if data := clay.GetScrollContainerData(list); data.found {
-			data.scrollPosition.y = 0
-		}
+	of := List_Of {
+		count = len(s.chains), version = u64(uintptr(raw_data(s.chains))),
+		name = proc(_: rawptr, i: int) -> string {c := &app.sway.chains[i]; return c.label != "" ? c.label : c.name},
+		words = proc(_: rawptr, i: int) -> string {c := &app.sway.chains[i]; return fmt_tprint(c.name, " ", presenters.sway_state_text(c^))},
+		tick = proc(_: rawptr, i: int) -> ^bool {return &app.sway.picked[i]},
+		one = "loose part", many = "loose parts",
 	}
-	needle := strings.to_lower(strings.trim_space(field_text(&s.filter)), context.temp_allocator)
-	shown := make([dynamic]int, 0, len(s.chains), context.temp_allocator)
-	for c, i in s.chains {
-		if needle == "" || strings.contains(strings.to_lower(c.name, context.temp_allocator), needle) || strings.contains(strings.to_lower(c.label, context.temp_allocator), needle) || strings.contains(strings.to_lower(presenters.sway_state_text(c), context.temp_allocator), needle) {
-			append(&shown, i)
-		}
-	}
-	if row(SPACE_3) {
-		label(fmt.tprintf("%d picked", sway_picked_count()), t.text_muted, SIZE_SMALL, wrap = .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("sway-pick-shown", needle == "" ? "All" : "All shown", size = SIZE_SMALL) {
-			sway_pick_none()
-			for i in shown {
-				s.picked[i] = true
-				s.cursor = i
-			}
-			s.closed.chain = false
-		}
-		if link("sway-pick-none", "None", size = SIZE_SMALL) {
-			sway_pick_none()
-		}
-	}
-	// The arrow keys move through what is shown.
-	at := -1
-	for i, n in shown {
-		if i == s.cursor {
-			at = n
-		}
-	}
-	if _, changed := list_keys(list, &at, len(shown)); changed && at >= 0 && at < len(shown) {
-		sway_pick_only(shown[at])
-		s.reveal = true
-		s.closed.chain = false
-	}
-	if s.reveal && s.cursor >= 0 {
-		s.reveal = !mesh_reveal(list, clay.ID("sway-chain", u32(s.cursor)))
-	}
-	if clay.UI(list)({
-		layout = {sizing = {grow(), docked ? grow() : fixed(168)}, layoutDirection = .TopToBottom},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		if len(s.chains) == 0 {
-			muted("None found. Add one by its first bone below, or a soft spot over the view.", SIZE_SMALL)
-		} else if len(shown) == 0 {
-			muted("No matching chains", SIZE_SMALL)
-		}
-		for i in shown {
-			c := s.chains[i]
-			id := clay.ID("sway-chain", u32(i))
-			if clicked(id) {
-				focus_on(list)
-				mods := sdl.GetModState()
-				s.choosing = false
-				switch {
-				case mods & CTRL != {}:
-					s.picked[i] = !s.picked[i]
-					s.cursor = i
-				case mods & SHIFT != {} && s.cursor >= 0:
-					low, high := min(s.cursor, i), max(s.cursor, i)
-					for j in shown {
-						if j >= low && j <= high {
-							s.picked[j] = true
-						}
-					}
-				case:
-					sway_pick_only(i)
-				}
-				s.closed.chain = false
-			}
-			if clay.UI(id)(mesh_row(id, s.picked[i])) {
+	if len(s.chains) == 0 {
+		muted("None found. Add one by its first bone below, or a soft spot over the view.", SIZE_SMALL)
+	} else if v, open := list_open("sway-chain", &s.list, of, &s.cursor); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				c := s.chains[i]
 				swatch(sway_color(c), 8)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					if c.label != "" {
-						label(elide(c.label, .Regular, pxu(SIZE_SMALL), px(108)), t.text, SIZE_SMALL, wrap = .None)
-					} else {
-						label(elide(c.name, .Regular, pxu(SIZE_SMALL), px(108)), t.text, SIZE_SMALL, .Regular, .None)
-					}
-				}
-				label(presenters.sway_state_text(c), c.settings.on ? t.text_muted : t.disabled, SIZE_SMALL, wrap = .None)
-				if clay.UI()({layout = {sizing = {fixed(24), fit()}, childAlignment = {x = .Right}}}) {
-					label(fmt.tprintf("%d", len(c.bones)), t.text_muted, SIZE_SMALL, .Regular, .None)
-				}
-			}
-			if hovered(id) {
-				tooltip(fmt.tprintf("%s · %s · %s", c.name, presenters.plural(len(c.bones), "bone", "bones"), c.reason != "" ? fmt.tprintf("taken for this by %s", c.reason) : "says nothing about what it is"), .Regular)
+				list_name(&v, i, c.label != "" ? c.label : c.name, c.settings.on ? fmt.tprintf("%s, %d", presenters.sway_state_text(c), len(c.bones)) : presenters.sway_state_text(c))
 			}
 		}
+		list_shut(&v)
+		if list_chosen(&v, &s.cursor) && !v.ticks && s.cursor >= 0 {
+			sway_pick_only(s.cursor)
+			s.choosing, s.closed.chain = false, false
+		}
+		s.closed.chain &&= !v.ticks
 	}
 	if row() {
 		_ = suggest_field("sway-add", &s.add, .Own, "Add a bone", sway_bone_names())
@@ -1139,7 +1071,7 @@ sway_chains_panel :: proc(docked: bool) {
 			s.error = strings.clone(sway_add_bone(field_text(&s.add)), ui.ctx.allocator)
 			if s.error == "" {
 				field_set(&s.add, "")
-				field_set(&s.filter, "")
+				field_set(&s.list.filter, "")
 				s.closed.chain = false
 			}
 		}

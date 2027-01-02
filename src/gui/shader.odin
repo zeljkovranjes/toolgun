@@ -91,6 +91,7 @@ shader_open_window :: proc() {
 		return
 	}
 	s.started = true
+	s.mode_closed, s.others_closed, s.notes_closed = true, true, true
 	s.bench = true
 	s.symbols_closed = true
 	s.others_closed = true
@@ -599,7 +600,7 @@ shader_main :: proc() {
 			}
 			return
 		}
-		empty_view("shader-drop", "Drop a shader", "A .shader, .slang, .hlsl or Shader Graph. It gets four quality levels, for slower computers too.", .Shader_File)
+		empty_view("shader-drop", "Drop a shader", "A .shader, .slang, .hlsl or Shader Graph", .Shader_File)
 		return
 	}
 	if clay.UI(clay.ID("shader-main"))({

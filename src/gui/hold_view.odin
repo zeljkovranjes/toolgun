@@ -641,7 +641,7 @@ hold_view_panel :: proc() {
 		}
 	}
 	if s.shown == nil && s.opening == nil && s.starting == nil && s.root == "" {
-		empty_view("hold-drop", "Drop an animation", "FBX, glTF, GLB or BVH. Then choose what they hold: a cup, a phone, a tool.", .Hold_Animation)
+		empty_view("hold-drop", "Drop an animation", "FBX, glTF, GLB or BVH, with a character in it", .Hold_Animation)
 		return
 	}
 	if hold_session() != nil {

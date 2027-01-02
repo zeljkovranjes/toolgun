@@ -53,6 +53,7 @@ unity_open_window :: proc() {
 	}
 	s.started = true
 	s.browser.name = "unity"
+	s.hide_options, s.details_closed = true, true
 	s.presets = true
 	s.cursor = -1
 }

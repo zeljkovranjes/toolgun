@@ -1,5 +1,7 @@
 package hold
 
+import "core:strings"
+
 import "core:math"
 
 import "../weapon"
@@ -472,4 +474,45 @@ level_up :: proc(item: ^Item) -> (up: Vec3) {
 	}
 	up[best] = (abs(at[best]) > .3 ? at[best] : toward[best]) < 0 ? -1 : 1
 	return
+}
+
+@(private = "file")
+GUESSES := [?]struct {
+	what:  What,
+	words: string,
+} {
+	{.Smoke, "cigar cigarette cig joint pipe vape"},
+	{.Call, "phone smartphone telephone mobile handset iphone walkie"},
+	{.Drink, "cup mug glass bottle can soda beer tankard coffee tea drink juice flask wine water"},
+	{.Eat, "food apple burger hotdog pizza bread sandwich chip chippacket icecreamcone cone cake cookie fruit banana donut"},
+	{.Read, "book newspaper letter paper map magazine note clipboard"},
+	{.Aim, "gun pistol rifle revolver camera flashlight torch binoculars"},
+	{.Carry_Both, "box crate barrel keg bag basket"},
+}
+
+// What is most likely done with an item of this name; .None when it says
+// nothing.
+what_guess :: proc(name: string) -> What {
+	lower := strings.to_lower(name, context.temp_allocator)
+	for start := 0; start < len(lower); {
+		if lower[start] < 'a' || lower[start] > 'z' {
+			start += 1
+			continue
+		}
+		end := start
+		for end < len(lower) && lower[end] >= 'a' && lower[end] <= 'z' {
+			end += 1
+		}
+		word := lower[start:end]
+		start = end
+		for g in GUESSES {
+			for known in strings.fields(g.words, context.temp_allocator) {
+				// A word of its own, or the last part of one: coffeemug.
+				if word == known || len(known) > 3 && strings.has_suffix(word, known) || word == strings.concatenate({known, "s"}, context.temp_allocator) || len(word) > len(known) && len(known) == 3 && known != "can" && strings.has_suffix(word, known) {
+					return g.what
+				}
+			}
+		}
+	}
+	return .None
 }

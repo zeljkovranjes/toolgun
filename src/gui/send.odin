@@ -45,7 +45,7 @@ Send_State :: struct {
 	// The file that is shown, and its clip in the preview.
 	shown:       ^Job,
 	rig:         Retarget_Rig,
-	clip_search: Field,
+	clip_list:   List,
 	// The clip's length and what is used of it, in seconds, once it is read.
 	measured:    bool,
 	length:      f32,
@@ -232,7 +232,7 @@ send_poll :: proc() {
 			s.rig.mapping, s.rig.profile = s.shown.mapping, s.shown.send.profile
 			view_build(&s.rig.view, &s.shown.source)
 			view_frame(&s.rig.view, &s.shown.source, s.rig.profile)
-			field_set(&s.clip_search, "")
+			field_set(&s.clip_list.filter, "")
 			index := 0
 			for c, i in s.shown.source.clips {
 				if send_shot.clip != "" && c.name == send_shot.clip {
@@ -509,7 +509,7 @@ send_animation_panel :: proc() {
 		for c, i in clips {
 			names[i] = c.name
 		}
-		if picked := movie_clip_list(names, s.rig.clip, &s.clip_search); picked >= 0 {
+		if picked := movie_clip_list(&s.clip_list, names, s.rig.clip); picked >= 0 {
 			send_clip_show(picked)
 		}
 	}

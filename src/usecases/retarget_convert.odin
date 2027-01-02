@@ -178,7 +178,12 @@ Convert_Request :: struct {
 	// proportions through a reference/proportions delta layer, no clip
 	// copied; falls back to retargeting every clip when the skeletons differ.
 	source_proportions: bool,
+	// Counts the clips made, and stops before the next one when cancelled.
+	progress:      ^Progress,
 }
+
+// What a convert ends with when its progress was cancelled.
+CONVERT_STOPPED :: "Stopped."
 
 // A bone's local transform, by name.
 Bone_Pose :: struct {
@@ -275,6 +280,7 @@ Convert_Result :: struct {
 // clip's report, and the last clip retargeted (pieces of one clip share it).
 @(private = "file")
 Convert_Maker :: struct {
+	progress:  ^Progress,
 	from:      Retarget_Rig,
 	presets:   []domain.Preset,
 	preset:    string,
@@ -435,7 +441,7 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	result.setup_seconds = time.duration_seconds(time.tick_since(started))
 
 	maker := new(Convert_Maker, context.temp_allocator)
-	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1, source_range = request.source_range}
+	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1, source_range = request.source_range, progress = request.progress}
 	defer virtual.arena_destroy(&maker.made)
 	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip
 	if f, given := request.finish.?; given {
@@ -485,6 +491,9 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 @(private = "file")
 convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (clip: domain.Clip, error: string) {
 	maker := (^Convert_Maker)(data)
+	if !progress_step(maker.progress) {
+		return {}, CONVERT_STOPPED
+	}
 	if raw_data(maker.onto_for) != raw_data(model.skeleton.bones) {
 		mapping, preset := maker.target.mapping, maker.target.preset
 		if !same_bones(model.skeleton, maker.target.source.skeleton) {

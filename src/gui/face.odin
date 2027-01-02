@@ -55,10 +55,10 @@ Face_State :: struct {
 	selected:   int,
 	// Scroll the shape list to the selected shape on the next frame.
 	reveal:     bool,
-	filter:     Field,
+	list:       List,
 	closed:     struct {
 		heads: [2]bool,
-		shapes, parts, markers, warnings: bool,
+		parts, markers, warnings: bool,
 	},
 	// Parts left out of each head's preview ("mesh (material)"), to see the
 	// eyes behind glasses or hair; the model keeps them.
@@ -296,7 +296,7 @@ face_poll :: proc() {
 			if side == FACE_SOURCE && !again {
 				clear(&s.weights)
 				s.selected = -1
-				field_set(&s.filter, "")
+				field_set(&s.list.filter, "")
 			}
 			// The head with the shapes is only copied from: it is the target
 			// that is worked on.
@@ -536,7 +536,7 @@ face_frame :: proc() {
 				work_tree_toggle()
 				if !ui.hide_tree {
 					if clay.UI(clay.ID("face-tree"))(list_panel(false)) {
-						face_shapes_panel(true)
+						face_shapes_panel()
 					}
 				}
 			}
@@ -894,17 +894,14 @@ face_result_banner :: proc() {
 // Every shape with a slider that poses both heads, how far it moves the
 // target and what is wrong with it.
 @(private = "file")
-face_shapes_panel :: proc(docked: bool) {
+face_shapes_panel :: proc() {
 	s := &app.face
-	t := ui.theme
 	result := face_result()
 	if result == nil {
 		return
 	}
 	if row() {
-		if docked {
-			section_label("Shapes")
-		}
+		section_label("Shapes")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("face-shapes-reset", "All to rest", size = SIZE_SMALL) {
 			for &w in s.weights {
@@ -913,55 +910,28 @@ face_shapes_panel :: proc(docked: bool) {
 			face_preview_pose()
 		}
 	}
-	list := clay.ID("face-shape-list")
-	if field("face-filter", &s.filter, "Filter shapes", path = true) {
-		if data := clay.GetScrollContainerData(list); data.found {
-			data.scrollPosition.y = 0
-		}
-	}
 	shapes := result.transfer.shapes
-	indices, count, changed := mesh_list_keys(list, shapes, &s.filter, &s.selected)
-	if changed {
-		s.reveal = true
-	}
-	if s.reveal && s.selected >= 0 {
-		s.reveal = !mesh_reveal(list, clay.ID("face-shape-row", u32(s.selected)))
-	}
-	if clay.UI(list)({
-		layout = {sizing = {grow(), docked ? grow() : fixed(168)}, layoutDirection = .TopToBottom},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		if count == 0 {
-			muted("No matching shapes", SIZE_SMALL)
-		}
-		for n in 0 ..< count {
-			i := indices == nil ? n : indices[n]
-			sh := &shapes[i]
-			id := clay.ID("face-shape-row", u32(i))
-			weight := fmt.tprintf("face-weight-%d", i)
-			if clicked(id) && !hovered(clay.ID(weight)) {
-				focus_on(list)
-				s.selected = i
-			}
-			if clay.UI(id)(mesh_row(id, s.selected == i)) {
-				if clay.UI()({layout = {sizing = {fixed(116), fit()}}}) {
-					label(elide(sh.name, .Regular, pxu(SIZE_SMALL), px(116)), t.text, SIZE_SMALL, .Regular, .None)
-				}
+	if v, open := list_open("face-shape", &s.list, list_of(shapes, "shape", "shapes"), &s.selected); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				sh := &shapes[i]
+				list_name(&v, i, sh.name)
 				if clay.UI()({layout = {sizing = {fixed(16), fit()}}}) {
 					if domain.face_quality_alarming(sh.quality) {
 						glyph(.Warning, SIZE_SMALL)
 					}
 				}
-				if v, moved := slider(weight, s.weights[i]); moved {
-					s.weights[i] = v
-					s.selected = i
-					face_preview_pose()
+				if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
+					if at, moved := slider(fmt.tprintf("face-weight-%d", i), s.weights[i]); moved {
+						s.weights[i] = at
+						v.selected = int(i)
+						face_preview_pose()
+					}
 				}
 			}
-			if hovered(id) && !ui.down {
-				tooltip(fmt.tprintf("%s · %.0f%%", sh.name, s.weights[i] * 100))
-			}
 		}
+		list_shut(&v)
+		_ = list_chosen(&v, &s.selected)
 	}
 	if s.selected >= 0 && s.selected < len(shapes) {
 		sh := &shapes[s.selected]
@@ -982,10 +952,15 @@ face_side :: proc(docked: bool) {
 	}
 	fitted := face_result() != nil
 	if side_panel("face-side") {
-		if side_scroll("face-settings") {
+		if side_page("face-page", "Shapes", fitted && !docked) {
+			face_shapes_panel()
+		} else if side_scroll("face-settings") {
 			if fitted {
-				if !docked && disclosure("face-shapes-section", "Shapes", &s.closed.shapes) {
-					face_shapes_panel(false)
+				if !docked {
+					shapes := face_result().transfer.shapes
+					if step := side_page_row("face-page", "Shapes", s.selected >= 0 && s.selected < len(shapes) ? fmt.tprintf("%s (%d of %d)", shapes[s.selected].name, s.selected + 1, len(shapes)) : fmt.tprint(len(shapes))); step != 0 && len(shapes) > 0 {
+						s.selected = clamp(s.selected + step, 0, len(shapes) - 1)
+					}
 				}
 				if disclosure("face-warnings-section", "To look at", &s.closed.warnings) {
 					face_warnings_panel()

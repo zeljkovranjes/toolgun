@@ -2,6 +2,7 @@ package main
 
 import "base:runtime"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 
@@ -169,7 +170,12 @@ app_frame :: proc() {
 	if ui.dropped != "" {
 		// A restart is coming: nothing opens under the download.
 		if app.self_update.download == nil {
-			project_open(ui.dropped)
+			if slice.contains(domain.MODEL_FILES[:], strings.to_lower(filepath.ext(ui.dropped), context.temp_allocator)) {
+				go(.Home)
+				home_model_set(ui.dropped)
+			} else {
+				project_open(ui.dropped)
+			}
 		}
 		ui.dropped = ""
 	}
@@ -350,6 +356,8 @@ Dialog :: enum {
 	None,
 	Projects_Folder,
 	Open_Project,
+	// A model for which a tool is chosen after.
+	Home_Model,
 	Install_Folder,
 	New_Project_Folder,
 	Retarget_Source,
@@ -730,6 +738,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	case .Gibs_Inside:
 		@(static) insides := [1]sdl.DialogFileFilter{{name = "Picture or s&box material", pattern = "png;jpg;jpeg;tga;webp;psd;tif;tiff;bmp;vmat"}}
 		filters = insides[:]
+	case .Home_Model:
+		filters = lod_models[:]
 	case .Converter_File:
 		filters = converter_files[:]
 	case .Converter_Model:
@@ -878,6 +888,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		context = ui.ctx
 		ui.again = true
 		project_open(path)
+	case .Home_Model:
+		home_model_set(path)
 	case .Install_Folder:
 		install_use_folder(path)
 	case .New_Project_Folder:

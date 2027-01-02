@@ -41,7 +41,7 @@ Movie_Link :: struct {
 	movie_list: Choice_Menu,
 	// The projects opened in Toolgun that were seen.
 	followed:  int,
-	search:    Field,
+	people, others: List,
 	// Whether the ones that are not in the movie are listed.
 	outside:   bool,
 	timer:     sdl.TimerID,
@@ -285,54 +285,27 @@ movie_project_panel :: proc(m: ^Movie_Link, browse: Dialog) -> (typed: string, c
 	return
 }
 
-// A list longer than this scrolls and can be searched.
-MOVIE_LIST_ROWS :: 8
-
 // As high as its rows; a longer one shows half a row, so it is seen to scroll.
 hold_list_box :: proc(rows: int) -> clay.ElementDeclaration {
-	height := rows > MOVIE_LIST_ROWS ? MOVIE_LIST_ROWS + .5 : f32(rows)
+	MOST :: 8
+	height := rows > MOST ? MOST + .5 : f32(rows)
 	return {layout = {sizing = {grow(), clay.SizingFixed(px(height * ROW_HEIGHT))}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}
 }
 
-@(private = "file")
-movie_matches :: proc(search: string, names: ..string) -> bool {
-	for n in names {
-		if strings.contains(strings.to_lower(n, context.temp_allocator), search) {
-			return true
-		}
-	}
-	return search == ""
-}
-
 // The clips of a file, the chosen one marked. Gives the one clicked, or -1.
-movie_clip_list :: proc(names: []string, chosen: int, search: ^Field = nil) -> (picked: int) {
+movie_clip_list :: proc(list: ^List, names: []string, chosen: int) -> (picked: int) {
 	picked = -1
-	section_label("Clips")
-	needle := ""
-	if search != nil && len(names) > MOVIE_LIST_ROWS {
-		field("hold-clip-search", search, fmt.tprintf("Search %d clips", len(names)))
-		needle = strings.to_lower(strings.trim_space(field_text(search)), context.temp_allocator)
-	}
-	found := 0
-	for name in names {
-		found += movie_matches(needle, name) ? 1 : 0
-	}
-	if found == 0 {
-		muted("No clip matches.", SIZE_SMALL)
-		return
-	}
-	if clay.UI(clay.ID("hold-clips"))(hold_list_box(found)) {
-		for name, i in names {
-			if !movie_matches(needle, name) {
-				continue
+	at := chosen
+	of := List_Of{count = len(names), version = u64(uintptr(raw_data(names[0]))), data = raw_data(names), name = proc(data: rawptr, i: int) -> string {return ([^]string)(data)[i]}, one = "clip", many = "clips"}
+	if v, open := list_open("hold-clips", list, of, &at, 8); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				list_name(&v, i, names[i])
 			}
-			row_id := clay.ID("hold-clip", u32(i))
-			if clicked(row_id) && hovered(clay.ID("hold-panel")) && i != chosen {
-				picked = i
-			}
-			if clay.UI(row_id)(list_row(row_id, i == chosen)) {
-				label(name, ui.theme.text, wrap = .None)
-			}
+		}
+		list_shut(&v)
+		if list_chosen(&v, &at) {
+			picked = at
 		}
 	}
 	return
@@ -398,73 +371,64 @@ movie_characters_panel :: proc(m: ^Movie_Link, entries: []usecases.Hold_Entry, c
 			append(&rows, Row{name = e.title, folder = e.folder})
 		}
 	}
-	section_label(live ? "Characters in s&box" : "Characters")
-	search := ""
-	if len(rows) + len(outside) > MOVIE_LIST_ROWS {
-		field("hold-search", &m.search, fmt.tprintf("Search %d characters", len(rows) + len(outside)))
-		search = strings.to_lower(strings.trim_space(field_text(&m.search)), context.temp_allocator)
+	// What a list asks for is read from here; it lives as long as the frame.
+	Of :: struct {
+		rows:    []Row,
+		outside: []usecases.Hold_Live_Character,
 	}
-	found := 0
-	for r in rows {
-		found += movie_matches(search, r.name, r.holds) ? 1 : 0
+	data := new(Of, context.temp_allocator)
+	data^ = {rows[:], outside[:]}
+	free := m.asked == "" && m.movie == "" && !m.movie_open
+	at := -1
+	for r, i in rows {
+		if r.folder == chosen {
+			at = i
+		}
 	}
-	if found > 0 {
-		if clay.UI(clay.ID("hold-list"))(hold_list_box(found)) {
-			for r, i in rows {
-				if !movie_matches(search, r.name, r.holds) {
-					continue
-				}
-				row_id := clay.ID("hold-character", u32(i))
-				// Rows scrolled out of the panel are not under the pointer.
-				if clicked(row_id) && hovered(clay.ID("hold-panel")) && m.asked == "" && m.movie == "" && !m.movie_open && (r.live || r.folder != chosen) {
-					picked, in_movie = r.folder, r.live
-				}
-				if clay.UI(row_id)(list_row(row_id, r.folder == chosen)) {
-					label(r.name, ui.theme.text, wrap = .None)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-					note := r.folder == m.asked ? waiting : r.live ? r.holds : live ? "Not open" : ""
-					if note != "" {
-						label(note, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-					}
-				}
+	was := at
+	of := List_Of {
+		count = len(rows), version = u64(len(m.live_text)) ~ u64(len(entries)) << 32, data = data,
+		name = proc(data: rawptr, i: int) -> string {return (^Of)(data).rows[i].name},
+		words = proc(data: rawptr, i: int) -> string {return (^Of)(data).rows[i].holds},
+		one = "character", many = "characters",
+	}
+	if v, open := list_open("hold-list", &m.people, of, &at, 8); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				r := rows[i]
+				list_name(&v, i, r.name, r.folder == m.asked ? waiting : r.live ? r.holds : live ? "Not open" : "")
 			}
 		}
+		list_shut(&v)
+		if list_chosen(&v, &at) && free && at >= 0 && (rows[at].live || at != was) {
+			picked, in_movie = rows[at].folder, rows[at].live
+		}
 	}
-	missing := 0
-	for c in outside {
-		missing += movie_matches(search, c.name) ? 1 : 0
-	}
-	if missing > 0 {
+	if len(outside) > 0 {
 		// Without one in the movie yet, the others are what there is to click.
 		first := len(rows) == 0
-		if !first && button("hold-outside", fmt.tprintf(m.outside ? "Hide the %d not in the movie" : "%d not in the movie", missing)) {
+		if !first && link("hold-outside", fmt.tprintf(m.outside ? "Hide the %d not in the movie" : "%d not in the movie", len(outside)), size = SIZE_SMALL) {
 			m.outside = !m.outside
 		}
-		if m.outside || first || search != "" {
+		if m.outside || first {
 			muted(why, SIZE_SMALL)
-			if clay.UI(clay.ID("hold-outside-list"))(hold_list_box(missing)) {
-				for c, i in outside {
-					if !movie_matches(search, c.name) {
-						continue
+			add := -1
+			away := List_Of{count = len(outside), version = u64(len(m.live_text)), data = data, name = proc(data: rawptr, i: int) -> string {return (^Of)(data).outside[i].name}, one = "character", many = "characters"}
+			if v, open := list_open("hold-outside-list", &m.others, away, &add, 6); open {
+				for i in v.rows {
+					if list_entry(&v, i) {
+						c := outside[i]
+						list_name(&v, i, c.name, m.joining && m.movie == c.object && c.object != "" ? "Adding…" : "")
 					}
-					row_id := clay.ID("hold-outside-character", u32(i))
-					if clicked(row_id) && hovered(clay.ID("hold-panel")) && c.object != "" && m.movie == "" && m.asked == "" && !m.movie_open {
-						movie_switch(m, c.object, adding = true)
-					}
-					if clay.UI(row_id)(list_row(row_id, false)) {
-						label(c.name, ui.theme.text_muted, wrap = .None)
-						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-						if m.joining && m.movie == c.object && c.object != "" {
-							label("Adding…", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-						}
-					}
+				}
+				list_shut(&v)
+				if list_chosen(&v, &add) && free && add >= 0 && outside[add].object != "" {
+					movie_switch(m, outside[add].object, adding = true)
 				}
 			}
 		}
 	}
 	switch {
-	case search != "" && found + missing == 0:
-		muted("No character matches.", SIZE_SMALL)
 	case m.live.message != "":
 		if m.live.message != said {
 			muted(m.live.message, SIZE_SMALL)

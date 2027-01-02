@@ -52,10 +52,12 @@ Asset_Check_State :: struct {
 	error:          string,
 	// The install the last check read its mounts from.
 	engine_for:     string,
-	// Severities shown; kinds whose every finding is listed.
+	// Severities left out.
 	hidden:         bit_set[ac.Severity],
-	all:            bit_set[ac.Kind],
-	closed:         [ac.Kind]bool,
+	list:           List,
+	// The findings by what is wrong, and whose order it is.
+	order:          [dynamic]int,
+	ordered:        [^]ac.Finding,
 	only_fixable:   bool,
 	finding:        int,
 	notes_closed, changes_closed: bool,
@@ -68,9 +70,6 @@ Asset_Check_State :: struct {
 	using browser:  Browser,
 }
 
-// Findings a kind lists before "Show all".
-@(private = "file")
-ASSET_CHECK_ROWS :: 25
 @(private = "file")
 ASSET_CHECK_THUMB :: 32
 
@@ -541,7 +540,7 @@ asset_check_main :: proc() {
 		if s.model_mode {
 			empty_view("check-drop-model", "Drop a model and its rules", "A .vmdl, and a .json that says what it has to have", .Asset_Check_Model)
 		} else {
-			empty_view("check-drop", "Drop a project folder", "Finds missing, broken, unused, doubled and oversized files, and fixes them", .Asset_Check_Project, folder = true)
+			empty_view("check-drop", "Drop a project folder", "The folder with the .sbproj in it", .Asset_Check_Project, folder = true)
 		}
 		return
 	}
@@ -555,7 +554,6 @@ asset_check_main :: proc() {
 				}
 				if clay.UI(clay.ID("check-main"))({
 					layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-					clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 				}) {
 					asset_check_list(report)
 				}
@@ -617,19 +615,45 @@ asset_check_list :: proc(report: ^usecases.Asset_Check_Report) {
 	if len(report.findings) == 0 {
 		severity(.Success, "No problems found")
 	}
-	if s.finding >= 0 && !asset_check_shown(report.findings[s.finding]) {
-		s.finding = -1
-	}
-	found := len(report.findings) == 0
-	for kind in presenters.kind_order(report.findings) {
-		found = asset_check_group(report, kind) || found
-	}
-	if !found {
-		if row() {
-			muted("Nothing of what you chose to see.")
-			if link("check-reset", "Show all") {
-				s.only_fixable, s.hidden = false, {}
+	if s.ordered != raw_data(report.findings) || len(s.order) != len(report.findings) {
+		// By what is wrong, the worst first.
+		s.ordered = raw_data(report.findings)
+		clear(&s.order)
+		for kind in presenters.kind_order(report.findings) {
+			for f, i in report.findings {
+				if f.kind == kind {
+					append(&s.order, i)
+				}
 			}
+		}
+	}
+	at := -1
+	for i, k in s.order {
+		if i == s.finding {
+			at = k
+		}
+	}
+	of := List_Of {
+		count = len(s.order), version = u64(uintptr(s.ordered)) * 64 + u64(transmute(u8)s.hidden) * 2 + (s.only_fixable ? 1 : 0),
+		name = proc(_: rawptr, i: int) -> string {return asset_check_report().findings[app.asset_check.order[i]].file},
+		words = proc(_: rawptr, i: int) -> string {return asset_check_report().findings[app.asset_check.order[i]].reason},
+		group = proc(_: rawptr, i: int) -> string {return ac.KINDS[asset_check_report().findings[app.asset_check.order[i]].kind].title},
+		skip = proc(_: rawptr, i: int) -> bool {return !asset_check_shown(asset_check_report().findings[app.asset_check.order[i]])},
+		head = asset_check_head,
+		one = "finding", many = "findings", height = 40,
+	}
+	if v, open := list_open("check-row", &s.list, of, &at); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				asset_check_row(&v, report, i)
+			}
+		}
+		list_shut(&v)
+		if list_chosen(&v, &at) || at < 0 && v.list.matches > 0 {
+			s.finding = at >= 0 ? s.order[at] : -1
+		}
+		if v.list.matches == 0 && len(v.list.filter.text) == 0 && len(report.findings) > 0 && link("check-reset", "Show all") {
+			s.only_fixable, s.hidden = false, {}
 		}
 	}
 	if len(report.notes) > 0 && disclosure("check-notes", fmt.tprintf("Notes (%d)", len(report.notes)), &s.notes_closed) {
@@ -684,129 +708,52 @@ asset_check_summary_row :: proc(report: ^usecases.Asset_Check_Report) {
 	}
 }
 
+// At the right of a group's name: its fixes, to look at before they are made.
 @(private = "file")
-asset_check_group :: proc(report: ^usecases.Asset_Check_Report, kind: ac.Kind) -> bool {
+asset_check_head :: proc(_: rawptr, first: int) {
 	s := &app.asset_check
-	total, fixable := 0, 0
+	report := asset_check_report()
+	kind := report.findings[s.order[first]].kind
+	chosen := make([dynamic]int, context.temp_allocator)
 	for f, i in report.findings {
-		if f.kind == kind && asset_check_shown(f) {
-			if s.finding < 0 && !s.closed[kind] {
-				s.finding = i
-			}
-			total += 1
-			if f.fix.kind != .None {
-				fixable += 1
-			}
+		if f.kind == kind && f.fix.kind != .None && asset_check_shown(f) {
+			append(&chosen, i)
 		}
 	}
-	if total == 0 {
-		return false
-	}
-	info := ac.KINDS[kind]
-	if column(4) {
-		if !disclosure(fmt.tprintf("check-kind-%d", int(kind)), fmt.tprintf("%s (%d)", info.title, total), &s.closed[kind]) {
-			return true
+	if len(chosen) > 0 && asset_check_can_fix() {
+		if link("check-kind-fix", len(chosen) == 1 ? "Look at the fix" : fmt.tprintf("Look at %d fixes", len(chosen)), index = u32(kind), size = SIZE_SMALL) {
+			asset_check_ask(chosen[:])
 		}
-		if fixable > 0 && info.fix != "" {
-			if row() {
-				muted(info.fix, SIZE_SMALL)
-				if fixable > 1 && asset_check_can_fix() && link("check-kind-fix", fmt.tprintf("Review %d fixes", fixable), index = u32(kind), size = SIZE_SMALL) {
-					chosen := make([dynamic]int, 0, fixable, context.temp_allocator)
-					for f, i in report.findings {
-						if f.kind == kind && f.fix.kind != .None && asset_check_shown(f) {
-							append(&chosen, i)
-						}
-					}
-					asset_check_ask(chosen[:])
-				}
-			}
-		}
-		group := clay.ID("check-group", u32(kind))
-		if clay.UI(group)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-			// An expanded group can contain thousands of unused files.
-			// Reserve its full height but request thumbnails only near the view.
-			count := kind in s.all ? total : min(ASSET_CHECK_ROWS, total)
-			first, last := 0, count
-			height := px(40)
-			if count > ASSET_CHECK_ROWS {
-				view := clay.GetElementData(clay.ID("check-main"))
-				box := clay.GetElementData(group)
-				if view.found && box.found {
-					offset := view.boundingBox.y - box.boundingBox.y
-					first = clamp(int(offset / height) - 4, 0, count)
-					last = clamp(int((offset + view.boundingBox.height) / height) + 5, first, count)
-				} else {
-					last = ASSET_CHECK_ROWS
-					ui.again = true
-				}
-			}
-			if first > 0 {
-				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(first) * height)}}}) {}
-			}
-			shown := 0
-			for f, i in report.findings {
-				if shown >= last {
-					break
-				}
-				if f.kind != kind || !asset_check_shown(f) {
-					continue
-				}
-				if shown >= first {
-					asset_check_row(report, i)
-				}
-				shown += 1
-			}
-			if last < count {
-				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(count - last) * height)}}}) {}
-			}
-			if total > ASSET_CHECK_ROWS {
-				if link("check-show-all", count < total ? fmt.tprintf("Show all %d", total) : "Show fewer", index = u32(kind), size = SIZE_SMALL) {
-					s.all ~= {kind}
-				}
-			}
+		if hovered(clay.ID("check-kind-fix", u32(kind))) {
+			tooltip(ac.KINDS[kind].fix, .Regular)
 		}
 	}
-	return true
 }
 
 @(private = "file")
-asset_check_row :: proc(report: ^usecases.Asset_Check_Report, i: int) {
+asset_check_row :: proc(v: ^List_View, report: ^usecases.Asset_Check_Report, entry: i32) {
 	s := &app.asset_check
 	t := ui.theme
+	i := s.order[entry]
 	f := report.findings[i]
-	id := clay.ID("check-row", u32(i))
-	focused := focusable(id)
-	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-		s.finding = i
-		focus_on(id)
+	if f.preview != "" {
+		if s.thumb_state[i] == 0 {
+			append(&s.wanted, i)
+		}
+		browser_thumb(&s.browser, i, ASSET_CHECK_THUMB)
+	} else {
+		if clay.UI()({layout = {sizing = {fixed(ASSET_CHECK_THUMB), fit()}}}) {}
 	}
-	item := list_row(id, s.finding == i)
-	item.layout.sizing.height = fixed(40)
-	item.layout.padding = pad(8, 0)
-	item.layout.childGap = pxu(8)
-	if focused {
-		item.border = list_frame(true)
+	glyph(f.severity == .Error ? .Error : f.severity == .Warning ? .Warning : .Info, SIZE_SMALL)
+	over := int(entry) == v.selected || hovered(clay.ID("check-row", u32(entry) + 1))
+	if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+		place := f.line > 0 ? fmt.tprintf("%s:%d", f.file, f.line) : f.file
+		room := px(asset_check_list_width() - ASSET_CHECK_THUMB - (over ? 180 : 80))
+		label(elide(place, .Regular, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Regular, .None)
+		label(elide(f.reason, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
 	}
-	if clay.UI(id)(item) {
-		if f.preview != "" {
-			if s.thumb_state[i] == 0 {
-				append(&s.wanted, i)
-			}
-			browser_thumb(&s.browser, i, ASSET_CHECK_THUMB)
-		} else {
-			if clay.UI()({layout = {sizing = {fixed(ASSET_CHECK_THUMB), fit()}}}) {}
-		}
-		if clay.UI()({layout = {sizing = {fixed(76), fit()}}}) {
-			g := f.severity == .Error ? Glyph.Error : f.severity == .Warning ? Glyph.Warning : Glyph.Info
-			severity(g, ac.SEVERITY_NAMES[f.severity], SIZE_SMALL)
-		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-			place := f.line > 0 ? fmt.tprintf("%s:%d", f.file, f.line) : f.file
-			room := px(asset_check_list_width() - 296)
-			label(elide(place, .Regular, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Regular, .None)
-			label(elide(f.reason, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		if f.fix.kind != .None && button("check-fix", "Fix", enabled = asset_check_can_fix() && len(s.confirm) == 0, index = u32(i)) {
+	if over {
+		if f.fix.kind != .None && button("check-fix", "Fix…", enabled = asset_check_can_fix() && len(s.confirm) == 0, index = u32(i)) {
 			asset_check_ask({i})
 		}
 		if link("check-copy", "Copy", u32(i), size = SIZE_SMALL) {

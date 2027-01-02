@@ -142,6 +142,9 @@ Hold_State :: struct {
 	save_own:  bool,
 	saved:     bool,
 	saved_to:  string,
+	clip_list: List,
+	// The choice of an item is open.
+	picks:     bool,
 }
 
 HOLD_KINDS := [5]hold.Block_Kind{.Left, .Right, .Both, .Use, .Free}
@@ -336,16 +339,40 @@ hold_take_up :: proc(what: hold.What, round := false) {
 // Asks for the model of one of the two items.
 hold_pick_item :: proc(which: int) {
 	app.hold.picking = which
-	dialog_open_file(.Hold_Model)
+	app.hold.picks = true
 }
 
 @(private = "file")
+HOLD_USED :: "hold_items_used"
+
+// The items taken last, the newest first.
+hold_items_used :: proc() -> []string {
+	return strings.split_lines(gui_setting(HOLD_USED), context.temp_allocator)
+}
+
+@(private = "file")
+hold_item_remember :: proc(path: string) {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, path)
+	kept := 1
+	for used in hold_items_used() {
+		if used != "" && used != path && kept < 5 {
+			strings.write_string(&b, "\n")
+			strings.write_string(&b, used)
+			kept += 1
+		}
+	}
+	gui_set(HOLD_USED, strings.to_string(b))
+}
+
 hold_use_model :: proc(path: string, which: int) {
 	s := &app.hold
 	session := hold_session()
 	if session == nil || s.adding != nil {
 		return
 	}
+	s.picks = false
+	hold_item_remember(path)
 	job := job_new(.Hold_Add)
 	job.engine = app.engine
 	job.hold.which = session.item_path == "" ? 0 : which
@@ -1288,7 +1315,9 @@ hold_frame :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 				hold_view_panel()
-				hold_strip()
+				if hold_session() != nil {
+					hold_strip()
+				}
 			}
 			hold_panel()
 		}

@@ -31,6 +31,7 @@ Gibs_Job :: struct {
 }
 
 Gibs_State :: struct {
+	pieces, cuts_list, parts_list: List,
 	started:     bool,
 	path:        string,
 	opening:     ^Job,
@@ -436,7 +437,7 @@ gibs_frame :: proc() {
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
-					if clay.UI(clay.ID("gibs-tree"))(list_panel()) {
+					if clay.UI(clay.ID("gibs-tree"))(list_panel(false)) {
 						gibs_tree()
 					}
 				}
@@ -492,7 +493,7 @@ gibs_main :: proc() {
 		}
 		if s.opened == nil && s.opening == nil {
 			if row, shown := model_list_main(.Gibs, s.path, true); !shown {
-				empty_view("gibs-drop", "Drop a model to break", "VMDL, FBX, glTF, GLB, OBJ or DMX", .Gibs_Model)
+				empty_view("gibs-drop", "Drop a model", "VMDL, FBX, glTF, GLB, OBJ or DMX", .Gibs_Model)
 			} else if row != nil {
 				gibs_open_file(row.path)
 			}
@@ -718,7 +719,15 @@ gibs_side :: proc(docked: bool) {
 	result := gibs_result()
 	character := result != nil && result.character
 	if side_panel("gibs-side") {
-		if side_scroll("gibs-settings") {
+		if side_page("gibs-page", "Pieces", result != nil && !docked) {
+			gibs_tree()
+		} else if side_scroll("gibs-settings") {
+			if !docked && result != nil {
+				at := s.selected >= 0 ? fmt.tprintf("Piece %d of %d", s.selected + 1, len(result.bodies)) : presenters.plural(len(result.bodies), "piece", "pieces")
+				if step := side_page_row("gibs-page", "Pieces", at); step != 0 && len(result.bodies) > 0 {
+					gibs_piece_pick(clamp(s.selected + step, 0, len(result.bodies) - 1))
+				}
+			}
 			gibs_placed_note()
 			if gibs_edit_selected() && disclosure("gibs-part-section", gibs_edit_title(), &s.closed.part, remember = false) {
 				gibs_edit_panel()
@@ -746,9 +755,6 @@ gibs_side :: proc(docked: bool) {
 			}
 			if disclosure("gibs-game-section", "In the game", &s.closed.game) {
 				gibs_game_panel()
-			}
-			if !docked && result != nil {
-				gibs_tree()
 			}
 			if disclosure("gibs-model-section", "Model", &s.closed.model) {
 				gibs_model_panel()
@@ -818,7 +824,7 @@ gibs_presets_panel :: proc() {
 		.Explosive_Barrel = "Explosive",
 	}
 	at := -1
-	if choices("gibs-preset", slice.enumerated_array(&names), &at, 3) {
+	if choices("gibs-preset", slice.enumerated_array(&names), &at, 3, tiles = true) {
 		gibs_use(usecases.gibs_preset(usecases.Gibs_Preset(at), s.settings))
 	}
 	tip("Like one of these: fills in all the settings. Change any of them after.")
@@ -839,6 +845,9 @@ gibs_cut_panel :: proc() {
 		style := 0
 		for k, at in styles {
 			style = k == o.style ? at : style
+			if o.style == .Auto && result != nil && k == result.cut.style && k != .Auto {
+				names[0] = fmt_tprint("Auto: ", names[at])
+			}
 		}
 		if choices("gibs-style", names[:], &style) {
 			o.style = styles[style]
@@ -1114,41 +1123,32 @@ gibs_model_panel :: proc() {
 
 gibs_pieces :: proc() {
 	s := &app.gibs
-	t := ui.theme
 	result := gibs_result()
-	list := clay.ID("gibs-list")
-	if _, changed := list_keys(list, &s.selected, len(result.bodies)); changed {
-		gibs_piece_pick(s.selected)
-		windows[.Gibs].again = true
+	of := List_Of {
+		count = len(result.bodies),
+		version = u64(uintptr(raw_data(result.bodies))),
+		name = proc(_: rawptr, i: int) -> string {return fmt.tprintf("Piece %d %s", i + 1, gibs_result().bodies[i].surface)},
+		one = "piece", many = "pieces",
 	}
-	if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_1, SPACE_1), childGap = pxu(SPACE_1)}}) {
-			column_head("Piece", 52)
-			column_head("Size", 60)
-			column_head("Mass", 0)
-		}
-		for b, i in result.bodies {
-			id := clay.ID("gibs-row", u32(i))
-			if clicked(id) {
-				focus_on(list)
-				gibs_piece_pick(s.selected == i ? -1 : i)
-			}
-			p := result.cut.pieces[i]
-			if clay.UI(id)(mesh_row(id, s.selected == i)) {
-				c := gibs_color(i)
+	at := s.selected
+	if v, open := list_open("gibs-row", &s.pieces, of, &at); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				b := &result.bodies[i]
+				c := gibs_color(int(i))
 				if clay.UI()({layout = {sizing = {fixed(8), fixed(8)}}, backgroundColor = {c.r * 255, c.g * 255, c.b * 255, 255}, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
-				if clay.UI()({layout = {sizing = {fixed(40), fit()}}}) {
-					label(fmt.tprintf("%d%s", i + 1, len(b.pieces) > 0 ? " +" : ""), t.text, SIZE_SMALL, .Regular, .None)
+				again := len(b.pieces) > 0 ? fmt.tprintf(", breaks into %d", len(b.pieces)) : ""
+				list_name(&v, i, fmt.tprintf("%d%s", i + 1, again))
+				label(presenters.gibs_inches(domain.fracture_size(result.cut.pieces[i])), ui.theme.text, SIZE_SMALL, wrap = .None)
+				if clay.UI()({layout = {sizing = {fixed(56), fit()}, childAlignment = {x = .Right}}}) {
+					label(presenters.gibs_kilograms(b.mass), ui.theme.text_muted, SIZE_SMALL, wrap = .None)
 				}
-				if clay.UI()({layout = {sizing = {fixed(60), fit()}}}) {
-					label(presenters.gibs_inches(domain.fracture_size(p)), t.text, SIZE_SMALL, .Regular, .None)
-				}
-				label(presenters.gibs_kilograms(b.mass), t.text_muted, SIZE_SMALL, .Regular, .None)
 			}
-			if hovered(id) {
-				again := len(b.pieces) > 0 ? fmt.tprintf(" · breaks into %d", len(b.pieces)) : ""
-				tooltip(fmt.tprintf("%s · %s · %s · %s%s", b.surface, presenters.lod_shapes_text(b.shapes), presenters.plural(len(p.mesh.indices) / 3, "triangle", "triangles"), b.local ? "each player's own" : "shared over the network", again), .Regular)
-			}
+		}
+		list_shut(&v)
+		if list_chosen(&v, &at) {
+			gibs_piece_pick(at)
+			windows[.Gibs].again = true
 		}
 	}
 }

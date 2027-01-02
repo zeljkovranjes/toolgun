@@ -270,6 +270,8 @@ Job :: struct {
 	smartport:         usecases.Smartport_Progress,
 	smartport_result:  usecases.Smartport_Result,
 	stock:             usecases.Stock_Catalog,
+	// Look for the ones that are the same.
+	stock_once: bool,
 	mocap:             usecases.Mocap_Request,
 	mocap_stream:      ^Mocap_Stream,
 	actionmesh:        usecases.Actionmesh_Request,
@@ -654,7 +656,7 @@ job_run :: proc(job: ^Job) {
 		job.ok = job.error == ""
 	case .Stock_List:
 		engine := job.engine.? or_else {}
-		job.stock, job.error = usecases.stock_animations(s, {engine = engine.path, duplicates = true}, job_allocator(job))
+		job.stock, job.error = usecases.stock_animations(s, {engine = engine.path, duplicates = job.stock_once}, job_allocator(job))
 		job.ok = job.error == ""
 	case .Move_Plan:
 		job.move_plan = usecases.move_plan(s, job.move)

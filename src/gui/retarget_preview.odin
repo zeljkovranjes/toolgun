@@ -518,9 +518,11 @@ retarget_center :: proc() {
 			if segmented("retarget-angle", PREVIEW_ANGLES[:], &angle) {
 				camera.angle = View_Angle(angle)
 			}
-			extras_layout_switch()
-			if !both {
-				side_switch("retarget-preview-side")
+			if !stock_picker_shown() {
+				extras_layout_switch()
+				if !both {
+					side_switch("retarget-preview-side")
+				}
 			}
 			if view_menu() {
 				_ = check("retarget-show-mesh", "Mesh", &camera.show_mesh)
@@ -747,7 +749,7 @@ timeline :: proc(rig: ^Retarget_Rig) {
 	if source == nil || len(source.clips) == 0 {
 		if source != nil {
 			if row() {
-				muted("This file has no clips: the source shows its rest pose.", SIZE_SMALL)
+				muted("This file has no clips.", SIZE_SMALL)
 			}
 		}
 		return
@@ -771,23 +773,18 @@ timeline :: proc(rig: ^Retarget_Rig) {
 			frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
 			label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Regular, .None)
 		}
+		extras_play_controls(clip)
 		// E opens the clip editor too, unless a field (here or in a column
 		// laid out after this one) is being typed in.
 		if button("retarget-edit-clip", "Edit clip…", enabled = clip != nil) || clip != nil && !ui.text_field && !ui.text_input && key_pressed(sdl.K_E) {
 			clip_editor_start(rig.clip)
 		}
-	}
-	if row() {
-		extras_play_controls(clip)
-	}
-	if row() {
-		label(source.clips[max(rig.clip, 0)].name, t.text, SIZE_SMALL, .Regular, .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if edits != nil && len(edits.done) > 0 {
-			muted(presenters.trims_text(edits.done[:]), SIZE_SMALL)
-		} else {
-			muted("Edit clip… (E) trims, cuts and splits it.", SIZE_SMALL)
+		if hovered(clay.ID("retarget-edit-clip")) {
+			tooltip("Trims, cuts and splits it (E)", .Regular)
 		}
+	}
+	if edits != nil && len(edits.done) > 0 {
+		muted(presenters.trims_text(edits.done[:]), SIZE_SMALL)
 	}
 }
 
@@ -1204,11 +1201,11 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 		if row() {
 			switch {
 			case s.preview != nil && !job_done(s.preview):
-				muted("Retargeting the source's clip…", SIZE_SMALL)
+				muted("Moving it onto this body…", SIZE_SMALL)
 			case s.preview != nil && !s.preview.ok:
 				muted(s.preview.error, SIZE_SMALL)
 			case:
-				muted("The target shows its rest pose until the source has a clip to retarget.", SIZE_SMALL)
+				muted(stock_picker_shown() ? "Click an animation to see it on your character." : "Open an animation to see it on this body.", SIZE_SMALL)
 			}
 		}
 		return
@@ -1226,23 +1223,22 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 		}
 		frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
 		label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Regular, .None)
-	}
-	if row() {
 		extras_play_controls(clip)
-	}
-	if report := &s.preview_shown.retarget_report; report.check_before.hit != nil || report.check.hit != nil {
-		if row() {
-			muted(fmt.tprintf("Penetrating frames: %d before steps 3-5 (faint), %d after (strong).", report.check_before.penetrating, report.check.penetrating), SIZE_SMALL)
+		if !stock_picker_shown() && link("retarget-strip-details", s.strip_details ? "Less" : "Details", size = SIZE_SMALL) {
+			s.strip_details = !s.strip_details
 		}
 	}
-	if row() {
-		p := s.preview_shown
-		label(p.title, t.text, SIZE_SMALL, .Regular, .None)
-		report := &p.retarget_report
-		step := .Patch_Match in report.passes_run ? presenters.patch_text(report.patch_match) : presenters.baseline_text(report.baseline)
-		muted(fmt.tprintf("retargeted in %.1f ms; %s", p.map_ms, step), SIZE_SMALL)
+	if !s.strip_details || stock_picker_shown() {
+		return
 	}
-	if report := &s.preview_shown.retarget_report; .Reach in report.passes_run {
+	p := s.preview_shown
+	report := &p.retarget_report
+	if report.check_before.hit != nil || report.check.hit != nil {
+		muted(fmt.tprintf("Skin inside skin: %s before it was put right (faint), %d after (strong).", presenters.plural(report.check_before.penetrating, "frame", "frames"), report.check.penetrating), SIZE_SMALL)
+	}
+	step := .Patch_Match in report.passes_run ? presenters.patch_text(report.patch_match) : presenters.baseline_text(report.baseline)
+	muted(fmt.tprintf("%s: made in %.1f ms; %s", p.title, p.map_ms, step), SIZE_SMALL)
+	if .Reach in report.passes_run {
 		muted(presenters.reach_text(report.reach), SIZE_SMALL)
 	}
 }

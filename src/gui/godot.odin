@@ -53,6 +53,7 @@ godot_open_window :: proc() {
 	}
 	s.started = true
 	s.browser.name = "godot"
+	s.hide_options, s.details_closed = true, true
 	s.presets = true
 	s.cursor = -1
 }

@@ -55,6 +55,7 @@ unreal_open_window :: proc() {
 	}
 	s.started = true
 	s.browser.name = "unreal"
+	s.hide_options, s.details_closed = true, true
 	s.cursor = -1
 }
 

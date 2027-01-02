@@ -30,7 +30,7 @@ Seek :: struct {
 }
 
 @(private = "file")
-FINDER_WIDTH :: 344
+FINDER_WIDTH :: 520
 
 finder_shown :: proc() -> bool {
 	return finder.open && finder.where_ == ui.kind
@@ -166,13 +166,13 @@ finder_popup :: proc() {
 			}
 			category := Maybe(presenters.Tool_Category){}
 			for item, i in found {
-				name, detail := "", ""
+				name, detail, purpose := "", "", ""
 				switch what in item {
 				case presenters.Tool_Link:
 					info := &presenters.TOOLS[what.tool]
-					name = info.name
+					name, purpose = info.name, info.summary
 					if part, named := what.part.?; named {
-						detail = presenters.TOOL_PARTS[part].choice
+						detail, purpose = presenters.TOOL_PARTS[part].choice, presenters.tool_part_purpose(part)
 					}
 					if typed == "" && category != info.category {
 						category = info.category
@@ -182,7 +182,7 @@ finder_popup :: proc() {
 					name = what.name
 					detail = presenters.TOOLS[presenters.TOOL_PARTS[what.part].tool].name
 				}
-				if finder_row(i, name, detail) {
+				if finder_row(i, name, detail, purpose) {
 					picked = i
 				}
 			}
@@ -236,13 +236,17 @@ finder_group :: proc(text: string) {
 }
 
 @(private = "file")
-finder_row :: proc(at: int, name: string, detail := "") -> bool {
+finder_row :: proc(at: int, name: string, detail := "", purpose := "") -> bool {
 	id := clay.ID("finder-row", u32(at))
 	decl := list_row(id, finder.at == at)
 	decl.cornerRadius = clay.CornerRadiusAll(px(CORNER))
 	if clay.UI(id)(decl) {
-		label(name, ui.theme.text, wrap = .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(0, purpose != "" ? 2 : 0), layoutDirection = .TopToBottom}}) {
+			label(name, ui.theme.text, wrap = .None)
+			if purpose != "" {
+				label(elide(purpose, .Regular, pxu(SIZE_SMALL), px(FINDER_WIDTH - 2 * SPACE_2 - 2 * SPACE_2) - text_width(detail, .Regular, pxu(SIZE_SMALL))), ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+			}
+		}
 		if detail != "" {
 			label(detail, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
 		}
@@ -253,6 +257,9 @@ finder_row :: proc(at: int, name: string, detail := "") -> bool {
 @(private = "file")
 finder_keys_list :: proc() {
 	for info, a in ACTS {
+		if a not_in ui.acts_asked {
+			continue
+		}
 		if clay.UI()({layout = {sizing = {grow(), fixed(ROW_HEIGHT)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}}}) {
 			label(info.what, ui.theme.text, SIZE_SMALL, wrap = .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}

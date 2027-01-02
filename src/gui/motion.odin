@@ -2294,7 +2294,7 @@ motion_frame :: proc() {
 			if banner(.Error) {
 				glyph(.Error)
 				banner_body("motion-error", s.error)
-				if button("motion-error-dismiss", "Dismiss") {
+				if close_button("motion-error-dismiss") {
 					motion_keep(&s.error, "")
 				}
 			}

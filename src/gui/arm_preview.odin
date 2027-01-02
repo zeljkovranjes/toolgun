@@ -455,9 +455,6 @@ arm_preview_popup :: proc(delta: f32) {
 		windows[.Arm].again = true
 	}
 	switch {
-	case key_pressed(sdl.K_ESCAPE):
-		preview.open, preview.playing = false, false
-		return
 	case key_pressed(sdl.K_SPACE):
 		preview.playing = !preview.playing
 	case key_pressed(sdl.K_RIGHT):
@@ -488,6 +485,9 @@ arm_preview_popup :: proc(delta: f32) {
 					label(title_text, t.text_muted, SIZE_SMALL, .Regular)
 				}
 				_ = segmented("arm-preview-view", {"First person", "Third person"}, &preview.first)
+				if close_button("arm-preview-close") {
+					preview.open, preview.playing = false, false
+				}
 			}
 			preview_toolbar()
 			preview_canvas()
@@ -509,10 +509,6 @@ arm_preview_popup :: proc(delta: f32) {
 					preview.open, preview.playing = false, false
 					arm_convert_start(preview.row)
 				}
-				if button("arm-preview-close", "Close") {
-					preview.open, preview.playing = false, false
-				}
-				label("Esc", t.text_muted, SIZE_SMALL, wrap = .None)
 				if blocked != "" {
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 						muted(blocked, SIZE_SMALL)

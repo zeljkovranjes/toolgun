@@ -394,10 +394,13 @@ actionmesh_frame :: proc() {
 			border = {color = t.window_border, width = {left = 1}},
 		}) {
 			if row() {
-				heading("ActionMeshV2")
+				heading("A video or words, by ActionMesh")
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				if link("actionmesh-web-demo", "Open web demo", size = SIZE_SMALL) {
 					open_url(ACTIONMESH_DEMO_URL)
+				}
+				if !running && close_button("actionmesh-close") {
+					actionmesh_close()
 				}
 				if link("actionmesh-setup-guide", "Setup guide", size = SIZE_SMALL) {
 					open_url(ACTIONMESH_REPO_URL)
@@ -832,9 +835,6 @@ actionmesh_footer :: proc(running: bool, room: f32) {
 		muted(break_long_words(problem, .Regular, pxu(SIZE_SMALL), room), SIZE_SMALL)
 	}
 	if row() {
-		if button("actionmesh-close", "Close") || ui.work.editing == 0 && key_pressed(sdl.K_ESCAPE) {
-			actionmesh_close()
-		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		primary := p.mode == .Extract ? "Extract" : (p.hosted ? "Generate on Space" : "Generate")
 		enabled := problem == ""

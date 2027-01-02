@@ -268,7 +268,13 @@ smartport_frame :: proc() {
 			backgroundColor = t.surface,
 			border = {color = t.border, width = {left = 1}},
 		}) {
-			heading("Smart Port")
+			if row() {
+				heading("A whole animation setup of s&box")
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if !running && close_button("smart-port-close") {
+					smartport_close()
+				}
+			}
 			if clay.UI(clay.ID("smart-port-body"))({
 				layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -289,9 +295,6 @@ smartport_frame :: proc() {
 			divider()
 			smartport_actions(running)
 		}
-	}
-	if !running && key_pressed(sdl.K_ESCAPE) {
-		smartport_close()
 	}
 }
 
@@ -533,8 +536,6 @@ smartport_actions :: proc(running: bool) {
 			if button("smart-port-cancel", "Cancel") {
 				job_drop(&p.job)
 			}
-		} else if button("smart-port-close", "Close") {
-			smartport_close()
 		}
 		if problem != "" {
 			muted(problem, SIZE_SMALL)

@@ -1,9 +1,11 @@
 package main
 
+import "core:fmt"
 import "core:path/filepath"
 
 import sdl "vendor:sdl3"
 
+import "../presenters"
 import clay "../vendor/clay"
 
 // The interrupted state of a tool stays in its own SDL window. Tabs raise it
@@ -26,6 +28,10 @@ Workspace :: struct {
 	// foot_state has shown the message.
 	said: bool,
 	view_open, reset_view: bool,
+	// The result whose notes are open.
+	details: u32,
+	// The list that is open in place of the settings (side_page).
+	page: u32,
 }
 
 // The room a page or a tool has: the main window's own list is beside it.
@@ -117,11 +123,70 @@ side_scroll :: proc(id: string, index: u32 = 0) -> bool {
 	return true
 }
 
+// A list that has no room beside the view: a row in the settings that says what
+// is chosen, and a page of its own in their place once it is opened. if
+// side_page(ID, TITLE) { the list } else if side_scroll(…) { side_page_row(…) … }.
+@(deferred_out = side_page_end)
+side_page :: proc(id, title: string, there := true) -> bool {
+	w := &ui.work
+	if !there || w.page != clay.ID(id).id || work_docks() && !ui.hide_tree {
+		return false
+	}
+	clay._OpenElementWithId(clay.ID(id, 1))
+	clay.ConfigureOpenElement({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}})
+	if row() {
+		if link(id, fmt_tprint("‹ ", title), 2) || act(.Close) {
+			w.page = 0
+			ui.again = true
+		}
+	}
+	return true
+}
+
+@(private = "file")
+side_page_end :: proc(open: bool) {
+	if open {
+		clay._CloseElement()
+	}
+}
+
+// Steps by the arrow keys, without opening it.
+side_page_row :: proc(id, title, value: string) -> (step: int) {
+	t := ui.theme
+	eid := clay.ID(id)
+	focused := focusable(eid)
+	if clicked(eid) || focused && key_pressed(sdl.K_RETURN) {
+		focus_on(eid)
+		ui.work.page = eid.id
+		ui.again = true
+	}
+	if focused {
+		step = key_pressed(sdl.K_DOWN) ? 1 : key_pressed(sdl.K_UP) ? -1 : 0
+	}
+	if clay.UI(eid)({
+		layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = action_fill(eid, false, t.widget),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = action_focus(focused),
+	}) {
+		label(title, t.text, SIZE_SMALL, .Semibold, .None)
+		name := clay.ID(id, 3)
+		if clay.UI(name)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+			if room := element_width(name); room > 0 {
+				label(elide_middle(value, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+		}
+		rail_icon(.Right, t.text_muted, 10)
+	}
+	return
+}
+
 @(deferred_none = clay._CloseElement)
 side_foot :: proc() -> bool {
 	clay._OpenElementWithId(clay.ID("side-foot"))
 	clay.ConfigureOpenElement({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		// Never so tall that it pushes its own button out.
+		layout = {sizing = {grow(), clay.SizingFit({max = ui.height * .55})}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		border = {color = ui.theme.border, width = {top = 1}},
 	})
 	return true
@@ -146,6 +211,27 @@ foot_state :: proc(busy := false) {
 			label(w.message, w.level == .None ? ui.theme.text_muted : ui.theme.text, SIZE_SMALL)
 		}
 	}
+}
+
+// Long work in the foot, in place of its button: how far it is, and a way to
+// stop it. Gives whether that was pressed.
+foot_work :: proc(id, text: string, done, total: int) -> (stop: bool) {
+	ui.work.said = true
+	if row(SPACE_2) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			line := text
+			if total > 1 {
+				line = fmt.tprintf("%s %s of %s", text, presenters.thousands(min(done + 1, total)), presenters.thousands(total))
+			} else if done > 0 {
+				line = fmt.tprintf("%s, %s done", text, presenters.thousands(done))
+			}
+			label(line, ui.theme.text, SIZE_SMALL, wrap = .None)
+		}
+		stop = link(id, "Stop", size = SIZE_SMALL)
+		act_tip(clay.ID(id), .Close)
+	}
+	progress_bar(total > 1 ? done * 1000 / total : -1)
+	return
 }
 
 // The strip over a view, or under it.
@@ -200,14 +286,14 @@ view_menu_end :: proc(open: bool) {
 		ui.again = true
 	}
 	if hovered(clay.ID("view-reset")) {
-		tooltip("Home", .Regular)
+		tooltip(act_key(.Reset_View), .Regular)
 	}
 	clay._CloseElement()
 }
 
 // Whether the view is asked to go back to how it opened.
 view_reset_asked :: proc() -> bool {
-	asked := ui.work.reset_view || !ui.text_field && ui.work.editing == 0 && key_pressed(sdl.K_HOME, CTRL)
+	asked := ui.work.reset_view || act(.Reset_View)
 	ui.work.reset_view = false
 	return asked
 }
@@ -261,6 +347,7 @@ workspace_frame :: proc(delta: f32) {
 	if !modal {
 		finder_keys()
 	}
+	ui.play_asked = !modal && !ui.keyed && !ui.text_input && w.editing == 0 && key_pressed(sdl.K_SPACE)
 	if clay.UI(clay.ID("workstation"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 		if ui.kind == .Main {
 			ui.inert = modal || app.self_update.open || finder_shown()
@@ -383,8 +470,11 @@ empty_view :: proc(id, title, reads: string, ask: Dialog, folder := false) {
 		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
 		backgroundColor = ui.dragging ? t.selection : t.viewport,
 	}) {
-		label(title, t.text, SIZE_TITLE, .Semibold)
-		muted(reads)
+		if part, is_tool := window_part(ui.kind).?; is_tool {
+			label(presenters.tool_part_purpose(part), t.text, SIZE_TITLE, .Semibold)
+		}
+		label(title, t.text)
+		label(reads, t.text_muted, SIZE_SMALL)
 		open := clay.ID(id, 1)
 		if button(id, "Open…", .Primary, index = 1) {
 			if folder {
@@ -445,6 +535,10 @@ save_place :: proc(id: string, f: ^Field, ask: Dialog, mode: ^int = nil, name :=
 
 // Undo and Redo, at the right of the bar in every tool that has them.
 undo_buttons :: proc(back, on: bool) -> (undo, redo: bool) {
+	// Nothing to take back: nothing to read.
+	if !back && !on {
+		return
+	}
 	undo = button("work-undo", "Undo", enabled = back)
 	act_tip(clay.ID("work-undo"), .Undo)
 	redo = button("work-redo", "Redo", enabled = on)

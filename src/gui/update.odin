@@ -159,12 +159,6 @@ update_modal :: proc() {
 		return
 	}
 	running := m.running != nil && !job_done(m.running)
-	if key_pressed(sdl.K_ESCAPE) && !running {
-		job_drop(&m.running)
-		m.open = false
-		ui.again = true
-		return
-	}
 	caption := ""
 	switch m.mode {
 	case .Update:
@@ -174,12 +168,15 @@ update_modal :: proc() {
 	case .Sync_Editor:
 		caption = "Update sbox-editor"
 	}
-	if maintenance_dialog("update-overlay", "update-card", caption, UPDATE_WIDTH) {
+	if maintenance_dialog("update-overlay", "update-card", caption, UPDATE_WIDTH, running ? nil : &m.open) {
 		if m.running != nil {
 			update_progress_view()
 		} else {
 			update_choice_view()
 		}
+	}
+	if !m.open {
+		job_drop(&m.running)
 	}
 }
 
@@ -197,10 +194,6 @@ update_choice_view :: proc() {
 		}
 	}
 	if maintenance_actions() {
-		if button("update-cancel", "Cancel") {
-			m.open = false
-			return
-		}
 		if !ready {
 			return
 		}
@@ -350,12 +343,7 @@ update_progress_view :: proc() {
 		}
 	}
 	if maintenance_actions() {
-		if done {
-			if button("update-close", "Close", .Primary) {
-				m.open = false
-				job_drop(&m.running)
-			}
-		} else {
+		if !done {
 			muted("Steam continues downloads already started.", SIZE_SMALL)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if button("update-stop", "Stop") {

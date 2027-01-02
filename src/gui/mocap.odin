@@ -265,7 +265,13 @@ mocap_frame :: proc() {
 			backgroundColor = t.background,
 			border = {color = t.window_border, width = {left = 1}},
 		}) {
-			heading("Third-person motion capture")
+			if row() {
+				heading("A video, by motion capture")
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if !running && close_button("mocap-close") {
+					mocap_close()
+				}
+			}
 			if running {
 				if clay.UI(clay.ID("mocap-progress"))({
 					layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
@@ -316,9 +322,6 @@ mocap_frame :: proc() {
 						usecases.progress_cancel(&p.job.progress)
 					}
 				} else {
-					if button("mocap-close", "Close") || ui.work.editing == 0 && key_pressed(sdl.K_ESCAPE) {
-						mocap_close()
-					}
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 					if mocap_can_send() {
 						if button("mocap-preview", "Open in Retargeter") {

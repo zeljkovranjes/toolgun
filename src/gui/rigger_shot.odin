@@ -173,7 +173,7 @@ rigger_shot_drive :: proc() {
 		switch rig_shot.until {
 		case "hands":
 			if w.creature == .None {
-				rigger_shot_run(.Detect_Hands)
+				rigger_run(.Hands)
 			}
 		case "rig", "save":
 			rigger_shot_run(.Generate)
@@ -218,4 +218,9 @@ rigger_shot_run :: proc(action: Rigger_Action) {
 		shot.waited_until = sdl.GetTicks() + rig_shot.snap_after
 		rig_shot.phase = 4
 	}
+}
+
+// How far a shot's rig goes; "" for what the window does by itself.
+rigger_shot_until :: proc() -> string {
+	return shot.path != "" ? rig_shot.until : ""
 }

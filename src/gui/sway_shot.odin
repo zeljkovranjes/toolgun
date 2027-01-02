@@ -147,7 +147,7 @@ sway_shot_drive :: proc() {
 			}
 		}
 		sway_pick_none()
-		field_set(&s.filter, sway_shot.filter)
+		field_set(&s.list.filter, sway_shot.filter)
 		if sway_shot.to != "" {
 			field_set(&s.output, sway_shot.to)
 		}

@@ -183,7 +183,7 @@ toolgun_update_modal :: proc() {
 	if problem == "" && job_done(u.check) {
 		problem = u.check.error
 	}
-	if maintenance_dialog("toolgun-overlay", "toolgun-card", "Update Toolgun", 440) {
+	if maintenance_dialog("toolgun-overlay", "toolgun-card", "Update Toolgun", 440, u.download == nil ? &u.open : nil) {
 		if maintenance_body("toolgun-progress") {
 			switch {
 			case u.download != nil:
@@ -217,9 +217,6 @@ toolgun_update_modal :: proc() {
 					usecases.progress_cancel(&u.download.progress)
 				}
 			case:
-				if button("toolgun-update-close", available != "" ? "Not now" : "Close") || key_pressed(sdl.K_ESCAPE) {
-					u.open, u.problem, ui.again = false, "", true
-				}
 				if available != "" {
 					if button("toolgun-update-install", "Update and restart", .Primary) {
 						toolgun_install_start()
@@ -232,5 +229,8 @@ toolgun_update_modal :: proc() {
 				}
 			}
 		}
+	}
+	if !u.open {
+		u.problem = ""
 	}
 }

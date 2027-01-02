@@ -19,6 +19,8 @@ import "../presenters"
 // screen is checked at each scale and theme without anyone at the window.
 Shot :: struct {
 	path:   string,
+	// --check-layout NAME: the picture's layout is checked too (layout_check.odin).
+	layout: string,
 	// The OS whose setup plan and offer the window shows, for shots of
 	// another OS's flow: its plan is made from a fresh machine's facts.
 	setup_host: Maybe(runtime.Odin_OS_Type),
@@ -88,6 +90,8 @@ shot_parse :: proc(args: []string) {
 		switch args[i] {
 		case "--screenshot":
 			shot.path = value
+		case "--check-layout":
+			shot.layout = value
 		case "--input":
 			for part in strings.split(value, ";", ui.ctx.allocator) {
 				step := strings.trim_space(part)

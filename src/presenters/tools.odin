@@ -79,7 +79,11 @@ TOOL_CATEGORIES := [Tool_Category]Tool_Category_Info {
 
 Tool_Info :: struct {
 	name:     string,
+	// What it is for and what one gets, in one plain line: under its name in
+	// every list of tools and at the top of its empty window.
 	summary:  string,
+	// More words it is looked for by, never shown.
+	words:    string,
 	// Its key in the GUI settings' "pinned_tools" object, and what opens it
 	// from outside.
 	key:      string,
@@ -89,79 +93,92 @@ Tool_Info :: struct {
 TOOLS := [Tool]Tool_Info {
 	.Import = {
 		name = "Import",
-		summary = "Brings Unity, Unreal and Godot projects, packages and games into s&box.",
+		summary = "Brings models, materials and scenes from Unity, Unreal and Godot into s&box.",
+		words = "unity unreal godot game assets models bring in",
 		key = "import",
 		category = .Import,
 	},
 	.Convert = {
 		name = "Convert",
-		summary = "Turns models and animations into another format, and materials and textures into s&box materials.",
+		summary = "Turns a model, an animation or its materials into the format you need.",
+		words = "fbx glb gltf obj vmdl format file material texture",
 		key = "convert",
 		category = .Import,
 	},
 	.Weapon = {
 		name = "Weapon",
-		summary = "Turns a weapon model (FBX, GLB or glTF) into an s&box weapon with its viewmodel, action graph and prefabs.",
+		summary = "Makes a weapon you can hold and fire in s&box out of a 3D model.",
+		words = "gun rifle pistol sword melee viewmodel first person",
 		key = "weapon_importer",
 		category = .Import,
 	},
 	.Rigger = {
 		name = "Rigger",
-		summary = "Rig an FBX, OBJ, glTF, GLB or Source MDL for s&box, or replace an existing rig.",
+		summary = "Gives a character bones, so that it can be animated.",
+		words = "skeleton bones character humanoid weights skin",
 		key = "rigger",
 		category = .Character,
 	},
 	.Face_Shapes = {
 		name = "Face shapes",
-		summary = "Copies a head's expressions, visemes and blend shapes onto another head, so s&box lipsync and morphs drive it.",
+		summary = "Makes a face talk and smile, with expressions copied from another face.",
+		words = "morphs blendshapes talk lips expressions character",
 		key = "face_shapes",
 		category = .Character,
 	},
 	.Physics = {
 		name = "Physics",
-		summary = "Gives a character a ragdoll and hitboxes, and makes tails, hair and skirts sway.",
+		summary = "Lets a character fall down, be hit, and have hair and clothes that swing.",
+		words = "ragdoll hitboxes cloth hair tail jiggle collision character",
 		key = "physics",
 		category = .Character,
 	},
 	.Retargeter = {
 		name = "Retargeter",
-		summary = "Moves animations onto an s&box armature, humans and animals alike, and onto first-person arms.",
+		summary = "Puts an animation made for one character on another.",
+		words = "mocap motion capture video stock clips animation character walk run",
 		key = "retargeter",
 		category = .Animation,
 	},
 	.Anim_Check = {
 		name = "Animation check",
-		summary = "Looks through a model's clips for trembling, sliding feet, floating and parts that overlap.",
+		summary = "Finds shaking, sliding feet and floating in animations, and fixes them.",
+		words = "sliding feet fix walk glitch",
 		key = "anim_check",
 		category = .Animation,
 	},
 	.Movie_Maker = {
 		name = "Movie Maker",
-		summary = "Sends an animation to a character in your movie, and makes it hold items.",
+		summary = "Puts animations on the characters of your movie, and things in their hands.",
+		words = "hold item cup phone film scene send",
 		key = "movie_maker",
 		category = .Animation,
 	},
 	.Lod = {
 		name = "LODs and collision",
-		summary = "Makes levels of detail and convex collision for any model, from a quick prop to a million-triangle scan.",
+		summary = "Makes a model fast to draw from afar, and solid to the touch.",
+		words = "polygons triangles simplify performance collider hull",
 		key = "lod",
 		category = .Model,
 	},
 	.Gibs = {
 		name = "Gibs",
-		summary = "Cuts props and characters into pieces: props shatter, limbs come off when shot, and you slice where you want.",
+		summary = "Cuts a model into pieces, so that it can break or lose its limbs.",
+		words = "break shatter destroy pieces fracture",
 		key = "gibs",
 		category = .Model,
 	},
 	.Project_Check = {
 		name = "Project check",
-		summary = "Finds missing, broken and unused assets and slow shaders in a project, and fixes them.",
+		summary = "Finds what is missing, broken or unused in your project, and fixes it.",
+		words = "errors missing unused duplicate files shader quality",
 		key = "project_check",
 		category = .Finish,
 	},
 	.Publish = {
 		name = "Publish",
-		summary = "Puts a model on sbox.game for everyone to use, without the editor open: log in with Steam, pick a team, press Publish.",
+		summary = "Puts your model on sbox.game for everyone to use.",
+		words = "upload share sbox.game release",
 		key = "publish",
 		category = .Finish,
 	},
@@ -188,25 +205,25 @@ Tool_Part_Info :: struct {
 }
 
 TOOL_PARTS := [Tool_Part]Tool_Part_Info {
-	.Unity_Importer = {.Import, "unity_importer", "unity", "Unity", "Unity importer", "Unity packages, projects and built games: models, prefabs, scenes, materials and humanoid animations."},
-	.Unreal_Importer = {.Import, "unreal_importer", "unreal", "Unreal", "Unreal importer", "Unreal projects and cooked games: meshes with LODs and collision, materials, animations, physics assets and levels with terrain."},
-	.Godot_Importer = {.Import, "godot_importer", "godot", "Godot", "Godot importer", "Godot 3 and 4 projects and exported games: scenes, prefabs, models with clips, materials, lights and collision."},
-	.Converter = {.Convert, "converter", "convert", "Models and clips", "File converter", "FBX, BVH, glTF, GLB and MikuMikuDance files into FBX, glTF, GLB or BVH, with skeleton, motion, mesh, weights and materials."},
-	.Material = {.Convert, "material", "material", "Materials", "Material converter", "glTF, FBX, OBJ, Unity and Unreal materials and loose texture sets into s&box materials, terrain and decals."},
+	.Unity_Importer = {.Import, "unity_importer", "unity", "Unity", "Unity importer", "Brings models, animations and scenes from a Unity project or game into s&box."},
+	.Unreal_Importer = {.Import, "unreal_importer", "unreal", "Unreal", "Unreal importer", "Brings models, animations and levels from an Unreal project or game into s&box."},
+	.Godot_Importer = {.Import, "godot_importer", "godot", "Godot", "Godot importer", "Brings models, animations and scenes from a Godot project or game into s&box."},
+	.Converter = {.Convert, "converter", "convert", "Models and clips", "File converter", "Turns a model or an animation into another kind of file."},
+	.Material = {.Convert, "material", "material", "Materials", "Material converter", "Makes s&box materials out of pictures and materials from anywhere."},
 	.Weapon_Importer = {tool = .Weapon, key = "weapon_importer", window = "weapon", name = "Weapon Importer"},
 	.Rigger = {tool = .Rigger, key = "rigger", window = "rigger"},
 	.Face_Shapes = {tool = .Face_Shapes, key = "face_shapes", window = "face"},
-	.Ragdoll = {.Physics, "ragdoll", "ragdoll", "Ragdoll", "Ragdoll and hitboxes", "Fits physics bodies, joints with limits and hitboxes to any rigged character, so it can ragdoll and take damage."},
-	.Sway = {.Physics, "sway", "sway", "Sway", "Sway", "Makes tails, hair, skirts and other loose parts move on their own: finds their bones and gives them physics bodies and soft joints."},
-	.Retargeter = {.Retargeter, "retargeter", "retarget", "Character", "Retargeter", "Moves animations from FBX, glTF, BVH or VMDL rigs onto an s&box armature, humans and animals alike."},
-	.Arm_Retargeter = {.Retargeter, "arm_retargeter", "arm", "FPS arms", "Arm Retargeter", "Moves first-person hand and arm animations onto your FPS arms, weapons and their graphs included."},
+	.Ragdoll = {.Physics, "ragdoll", "ragdoll", "Ragdoll", "Ragdoll and hitboxes", "Lets a character fall down limp, and be hit where it is shot."},
+	.Sway = {.Physics, "sway", "sway", "Sway", "Sway", "Makes hair, tails and clothes swing by themselves."},
+	.Retargeter = {.Retargeter, "retargeter", "retarget", "Character", "Retargeter", "Puts an animation made for one character on another."},
+	.Arm_Retargeter = {.Retargeter, "arm_retargeter", "arm", "FPS arms", "Arm Retargeter", "Puts first-person animations on your own arms."},
 	.Anim_Check = {tool = .Anim_Check, key = "anim_check", window = "anim"},
-	.Hold_Item = {.Movie_Maker, "hold_item", "hold", "Hold item", "Hold item", "Makes a character hold any item properly in a Movie Maker animation: one hand, both hands or in use."},
-	.Send_Movie = {.Movie_Maker, "send_movie", "send", "Send animation", "Send to Movie Maker", "Puts a mocap or animation file onto a character in your movie."},
+	.Hold_Item = {.Movie_Maker, "hold_item", "hold", "Hold item", "Hold item", "Puts a cup, a phone or a tool in a character's hands."},
+	.Send_Movie = {.Movie_Maker, "send_movie", "send", "Send animation", "Send to Movie Maker", "Puts an animation on a character in your movie."},
 	.Lod = {tool = .Lod, key = "lod", window = "lod"},
 	.Gibs = {tool = .Gibs, key = "gibs", window = "gibs"},
-	.Asset_Check = {.Project_Check, "asset_check", "check", "Assets", "Asset check", "Finds missing, broken, stale, oversized, duplicate and unused assets in a project, and fixes them with an undo."},
-	.Shader_Quality = {.Project_Check, "shader_quality", "shader", "Shaders", "Shader quality", "Finds what makes a shader expensive and gives it quality tiers that follow the video settings, measured in s&box."},
+	.Asset_Check = {.Project_Check, "asset_check", "check", "Assets", "Asset check", "Finds what is missing, broken or unused in your project, and fixes it."},
+	.Shader_Quality = {.Project_Check, "shader_quality", "shader", "Shaders", "Shader quality", "Makes a heavy shader run fast on slower computers too."},
 	.Publish = {tool = .Publish, key = "publish", window = "publish"},
 	.Motion = {tool = .Motion, key = "motionbricks", window = "motion"},
 }
@@ -214,6 +231,12 @@ TOOL_PARTS := [Tool_Part]Tool_Part_Info {
 // Whether a tool is offered in lists of tools.
 tool_listed :: proc(tool: Tool) -> bool {
 	return tool != .Motion || MOTIONBRICKS
+}
+
+// What a part of a tool is for, in one plain line.
+tool_part_purpose :: proc(part: Tool_Part) -> string {
+	info := TOOL_PARTS[part]
+	return info.summary != "" ? info.summary : TOOLS[info.tool].summary
 }
 
 // A tool asked for from outside, and the part of it when one was named.

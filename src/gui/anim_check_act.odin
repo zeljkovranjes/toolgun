@@ -78,24 +78,26 @@ anim_acts_start :: proc() {
 
 anim_actions :: proc() {
 	s := &app.anim_check
-	if s.clip < 0 {
+	if s.clip < 0 || s.acts.open != .None {
 		return
 	}
-	a := &s.acts
-	if a.open == .None {
-		names := [?]string{ACT_NAMES[.Weight], ACT_NAMES[.Film], ACT_NAMES[.Sounds]}
-		if row(SPACE_2) {
-			for name, k in names {
-				if button("anim-act", name, index = u32(k + 1)) {
-					a.open = Anim_Act(k + 1)
-				}
-				if hovered(clay.ID("anim-act", u32(k + 1))) {
-					tooltip(ACT_TIPS[Anim_Act(k + 1)], .Regular)
-				}
+	names := [?]string{ACT_NAMES[.Weight], ACT_NAMES[.Film], ACT_NAMES[.Sounds]}
+	if row(SPACE_2) {
+		for name, k in names {
+			if button("anim-act", name, index = u32(k + 1)) {
+				s.acts.open = Anim_Act(k + 1)
+				ui.work.page = 0
+			}
+			if hovered(clay.ID("anim-act", u32(k + 1))) {
+				tooltip(ACT_TIPS[Anim_Act(k + 1)], .Regular)
 			}
 		}
-		return
 	}
+}
+
+// The one that is open, over the findings.
+anim_act_panel :: proc() {
+	a := &app.anim_check.acts
 	if row(SPACE_2) {
 		heading(ACT_TITLES[a.open])
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
@@ -113,6 +115,7 @@ anim_actions :: proc() {
 	case .Sounds:
 		anim_sounds_panel(a)
 	}
+	divider()
 }
 
 // The names of the clips an action is for; none for every clip.

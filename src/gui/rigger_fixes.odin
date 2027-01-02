@@ -283,7 +283,6 @@ rigger_attachment_editor :: proc() {
 	f := &s.fixes
 	rig := s.wizard.rig
 	idle := !rigger_busy() && !rigger_rig_stale()
-	section_label("Fix attachments")
 	if f.blocked != "" {
 		error_banner(f.blocked, .Warning)
 		if button("rigger-drop-bindings", "Clear incompatible bindings", enabled = idle) {

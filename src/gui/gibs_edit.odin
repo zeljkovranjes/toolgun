@@ -1075,60 +1075,44 @@ gibs_edit_strip :: proc() {
 gibs_tree :: proc() {
 	s := &app.gibs
 	result := gibs_result()
-	t := ui.theme
 	if len(s.settings.cut.slices) > 0 && disclosure("gibs-cuts-section", "Cuts", &s.closed.cuts) {
-		list := clay.ID("gibs-cuts")
-		if _, changed := list_keys(list, &s.cut, len(s.settings.cut.slices)); changed {
-			s.part, s.selected = -1, -1
-			windows[.Gibs].again = true
-		}
-		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-			for _, i in s.settings.cut.slices {
-				id := clay.ID("gibs-cut-row", u32(i))
-				if clicked(id) {
-					focus_on(list)
-					s.cut = s.cut == i ? -1 : i
-					s.part, s.selected = -1, -1
-					s.mode = .Select
-					if s.cut >= 0 {
-						s.explode = 0
-						gibs_unsmash()
-					}
+		of := List_Of{count = len(s.settings.cut.slices), name = proc(_: rawptr, i: int) -> string {return cut_name(i)}, one = "cut", many = "cuts"}
+		at := s.cut
+		if v, open := list_open("gibs-cut-row", &s.cuts_list, of, &at, 6); open {
+			for i in v.rows {
+				if list_entry(&v, i) {
+					nothing := int(i) < len(result.cut.sliced) && !result.cut.sliced[i].cut
+					list_name(&v, i, cut_name(int(i)), nothing ? "cuts nothing" : "")
 				}
-				if clay.UI(id)(mesh_row(id, s.cut == i)) {
-					label(cut_name(i), t.text, SIZE_SMALL, wrap = .None)
-					if i < len(result.cut.sliced) && !result.cut.sliced[i].cut {
-						label("cuts nothing", t.text_muted, SIZE_SMALL, wrap = .None)
-					}
-				}
+			}
+			list_shut(&v)
+			if list_chosen(&v, &at) {
+				s.cut, s.part, s.selected = at, -1, -1
+				s.mode, s.explode = .Select, 0
+				gibs_unsmash()
+				windows[.Gibs].again = true
 			}
 		}
 	}
 	if len(result.cut.sections) > 1 && disclosure("gibs-parts-section", "Parts", &s.closed.parts) {
-		list := clay.ID("gibs-parts-list")
-		if _, changed := list_keys(list, &s.part, len(result.cut.sections)); changed {
-			s.cut, s.selected, s.part_at = -1, -1, {}
-			windows[.Gibs].again = true
+		counts := make([]int, len(result.cut.sections), context.temp_allocator)
+		for p in result.cut.pieces {
+			if p.section >= 0 && p.section < len(counts) {
+				counts[p.section] += 1
+			}
 		}
-		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-			counts := make([]int, len(result.cut.sections), context.temp_allocator)
-			for p in result.cut.pieces {
-				if p.section >= 0 && p.section < len(counts) {
-					counts[p.section] += 1
+		of := List_Of{count = len(result.cut.sections), version = u64(uintptr(raw_data(result.cut.sections))), name = proc(_: rawptr, i: int) -> string {return part_name(gibs_result(), i)}, one = "part", many = "parts"}
+		at := s.part
+		if v, open := list_open("gibs-part-row", &s.parts_list, of, &at, 6); open {
+			for i in v.rows {
+				if list_entry(&v, i) {
+					list_name(&v, i, part_name(result, int(i)), fmt.tprintf("%s%s", result.cut.sections[i].choice >= 0 ? "its own, " : "", presenters.plural(counts[i], "piece", "pieces")))
 				}
 			}
-			for section, i in result.cut.sections {
-				id := clay.ID("gibs-part-row", u32(i))
-				if clicked(id) {
-					focus_on(list)
-					s.part = s.part == i ? -1 : i
-					s.cut, s.selected, s.part_at = -1, -1, {}
-				}
-				if clay.UI(id)(mesh_row(id, s.part == i)) {
-					label(part_name(result, i), t.text, SIZE_SMALL, wrap = .None)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-					label(fmt.tprintf("%s%s", section.choice >= 0 ? "its own · " : "", presenters.plural(counts[i], "piece", "pieces")), t.text_muted, SIZE_SMALL, wrap = .None)
-				}
+			list_shut(&v)
+			if list_chosen(&v, &at) {
+				s.part, s.cut, s.selected, s.part_at = at, -1, -1, {}
+				windows[.Gibs].again = true
 			}
 		}
 	}

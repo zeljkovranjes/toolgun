@@ -229,3 +229,13 @@ check_what :: proc(t: ^testing.T, name: string, what: hold.What, session: ^useca
 		}
 	}
 }
+
+@(test)
+a_name_says_what_is_done_with_an_item :: proc(t: ^testing.T) {
+	for want in ([?]struct {
+			name: string,
+			what: hold.What,
+		}{{"coffeemug01", .Drink}, {"Cigarette_lit", .Smoke}, {"old phone", .Call}, {"hotdog01", .Eat}, {"newspaper01", .Read}, {"cardboardbox01", .Carry_Both}, {"sodacan01", .Drink}, {"candle", .None}, {"statue_02", .None}}) {
+		testing.expectf(t, hold.what_guess(want.name) == want.what, "%s: %v", want.name, hold.what_guess(want.name))
+	}
+}

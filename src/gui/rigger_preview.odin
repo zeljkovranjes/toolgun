@@ -258,7 +258,7 @@ rigger_view_release :: proc() {
 @(private)
 showing_pose :: proc() -> bool {
 	s := &app.rigger
-	return s.wizard != nil && s.wizard.rig != nil && s.open == .Test
+	return s.wizard != nil && s.wizard.rig != nil && rigger_page(s.open) == .Save
 }
 
 // Poses the mesh when what it shows changed.
@@ -555,7 +555,7 @@ rigger_overlay :: proc() {
 		if s.loading != nil || s.gmod_source != "" {
 			view_says(s.gmod_source != "" ? "A Garry's Mod addon. It stays as it is." : "Reading the character…")
 		} else {
-			empty_view("rigger-drop", "Drop a character", "FBX, glTF, GLB, OBJ or VMDL. It gets bones, hands and a skin that moves.", .Rigger_File)
+			empty_view("rigger-drop", "Drop a character", "FBX, glTF, GLB, OBJ or VMDL", .Rigger_File)
 		}
 		return
 	}

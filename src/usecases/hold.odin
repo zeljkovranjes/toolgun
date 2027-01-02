@@ -72,11 +72,21 @@ hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kin
 	case ".fbx", ".glb", ".gltf":
 	case:
 		conversion: Conversion
-		conversion.source, error = retarget_open(s, path, context.temp_allocator, engine, static_meshes = true)
+		lower := strings.to_lower(path, context.temp_allocator)
+		if compiled := strings.has_suffix(lower, ".vmdl_c"); compiled {
+			// s&box's own things come without their sources.
+			found: bool
+			conversion.source, found, error = compiled_model_reading(s, path[:len(path) - 2], context.temp_allocator)
+			if error == "" && !found {
+				error = fmt.tprintf("Cannot read %s.", filepath.base(path))
+			}
+		} else {
+			conversion.source, error = retarget_open(s, path, context.temp_allocator, engine, static_meshes = true)
+		}
 		if error != "" {
 			return item, strings.clone(error)
 		}
-		if strings.equal_fold(filepath.ext(path), ".vmdl") {
+		if strings.has_suffix(lower, ".vmdl") || strings.has_suffix(lower, ".vmdl_c") {
 			// Whatever its mesh files say, a model is in inches.
 			conversion.source.skeleton.unit_meters = .0254
 		}

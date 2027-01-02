@@ -27,6 +27,7 @@ Converter_Job :: struct {
 }
 
 Converter_State :: struct {
+	list: List,
 	started:    bool,
 	path:       string,
 	// The model an MMD motion moves, "" for the one beside it.
@@ -450,27 +451,16 @@ converter_contents :: proc(session: ^usecases.Conversion) {
 @(private = "file")
 converter_clip_list :: proc(session: ^usecases.Conversion) {
 	s := &app.converter
-	t := ui.theme
-	if len(session.clips) > 1 {
-		if row() {
-			if link("converter-clips-all", "All", size = SIZE_SMALL) {
-				for &on in s.clips {
-					on = true
-				}
-			}
-			if link("converter-clips-none", "None", size = SIZE_SMALL) {
-				for &on in s.clips {
-					on = false
-				}
+	of := list_of(session.clips, "clip", "clips")
+	of.tick = len(session.clips) > 1 ? proc(_: rawptr, i: int) -> ^bool {return &app.converter.clips[i]} : nil
+	if v, open := list_open("converter-clips", &s.list, of); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				clip := &session.clips[i]
+				list_name(&v, i, clip.name, fmt.tprintf("%.2f s", f32(max(clip.frames - 1, 0)) / clip.fps))
 			}
 		}
-	}
-	for clip, i in session.clips {
-		if row(SPACE_2) {
-			_ = check("converter-clip", clip.name, &s.clips[i], index = u32(i))
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			label(fmt.tprintf("%.2f s", f32(max(clip.frames - 1, 0)) / clip.fps), t.text_muted, SIZE_SMALL, wrap = .None)
-		}
+		list_shut(&v)
 	}
 }
 

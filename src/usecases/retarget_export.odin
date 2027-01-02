@@ -1733,6 +1733,29 @@ backup_path :: proc(s: Services, file, stamp: string) -> string {
 	return path
 }
 
+// The newest backup of a file a write left beside it, "" for none.
+newest_backup :: proc(s: Services, file: string, allocator := context.allocator) -> string {
+	entries, ok := s.files.list_directory(filepath.dir(file), context.temp_allocator)
+	if !ok {
+		return ""
+	}
+	head := strings.concatenate({filepath.base(file), "."}, context.temp_allocator)
+	best := ""
+	for e in entries {
+		// The stamps are in the order of time.
+		if e.kind == .File && strings.has_prefix(e.name, head) && strings.has_suffix(e.name, ".bak") && e.name > best {
+			best = e.name
+		}
+	}
+	return best != "" ? join({filepath.dir(file), best}, allocator) : ""
+}
+
+// Puts a backup back in the place of its file. The backup stays.
+backup_put_back :: proc(s: Services, file, backup: string) -> bool {
+	data, ok := s.files.read_file(backup, context.temp_allocator)
+	return ok && s.files.write_file(file, data)
+}
+
 @(private)
 write_bytes :: proc(s: Services, path: string, data: []byte) -> bool {
 	return s.files.make_directory(filepath.dir(path)) && s.files.write_file(path, data)

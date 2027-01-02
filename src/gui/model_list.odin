@@ -37,6 +37,7 @@ Model_List_Id :: enum u8 {
 	Face_Target,
 	Weapon,
 	Shader,
+	Hold,
 }
 
 Model_List_Info :: struct {
@@ -145,6 +146,10 @@ MODEL_LISTS := [Model_List_Id]Model_List_Info {
 		window = .Shader, title = "Shaders", drop = "Or drop a shader or Shader Graph here.", open = "Open…", dialog = .Shader_File,
 		kinds = {.Shader}, reads = SHADER_LIST_READS[:],
 		of = shader_list_jobs, changes = shader_list_changes,
+	},
+	.Hold = {
+		window = .Hold, title = "In this project",
+		kinds = {.Prop, .Weapon}, first = {.Prop},
 	},
 }
 
@@ -517,7 +522,6 @@ model_lists_release :: proc(window: Window) {
 	}
 }
 
-@(private = "file")
 model_thumb :: proc(row: domain.Project_Model_Row) {
 	s := &model_thumbs[ui.kind]
 	key := row_key(row)
@@ -546,7 +550,6 @@ model_thumb :: proc(row: domain.Project_Model_Row) {
 }
 
 // Takes the pictures that are ready and asks for those the rows in view miss.
-@(private = "file")
 model_thumbs_poll :: proc() {
 	s := &model_thumbs[ui.kind]
 	if job := s.making; job != nil {

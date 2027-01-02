@@ -75,8 +75,7 @@ Arm_State :: struct {
 	started:      bool,
 	files:        [dynamic]Arm_File,
 	rows:         [dynamic]Arm_Row,
-	filter:       Field,
-	visible:      [dynamic]int,
+	list:         List,
 	selected:     int,
 	target_closed, output_closed, options_closed: bool,
 	// The rows are made once a file is read.
@@ -130,6 +129,7 @@ arm_open_window :: proc() {
 	}
 	context.allocator = windows[.Arm].ctx.allocator
 	s.started = true
+	s.options_closed = true
 	s.options = usecases.arm_default_request()
 	field_set(&s.fps, "30")
 	model := gui_setting(ARM_MODEL_SETTING)
@@ -745,7 +745,6 @@ arm_command :: proc() -> (command: string, api: bool) {
 
 arm_frame :: proc() {
 	s := &app.arm
-	converting := s.converting
 	arm_poll()
 	arm_mapping_poll()
 	arm_preview_poll()
@@ -763,15 +762,8 @@ arm_frame :: proc() {
 	switch {
 	case act(.Open):
 		dialog_open_file(.Arm_Sources, many = true)
-	case act(.Search):
-		focus_on(clay.ID("arm-filter"))
-		s.filter.anchor, s.filter.cursor = 0, len(s.filter.text)
 	case key_pressed(sdl.K_ESCAPE):
-		if ui.focus == clay.ID("arm-filter").id && len(s.filter.text) > 0 {
-			field_set(&s.filter, "")
-		} else {
-			arm_convert_cancel()
-		}
+		arm_convert_cancel()
 	case act(.Main):
 		if arm_blocked() == "" && s.converting == nil {
 			arm_convert_start()
@@ -780,11 +772,7 @@ arm_frame :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("arm-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		api := arm_header()
-		if s.converting != converting {
-			if data := clay.GetScrollContainerData(clay.ID("arm-main")); data.found {
-				data.scrollPosition.y = 0
-			}
-		}
+
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			arm_main()
 			arm_side(api)
@@ -826,72 +814,97 @@ arm_header :: proc() -> (api: bool) {
 @(private = "file")
 arm_main :: proc() {
 	s := &app.arm
-	t := ui.theme
-	list := clay.ID("arm-main")
-	if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
-		if clay.UI()({
-			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-			backgroundColor = t.surface,
-			border = {color = t.divider, width = {bottom = 1}},
-		}) {
-			if field("arm-filter", &s.filter, "Search clips and files") {
-				s.selected = 0
-				if data := clay.GetScrollContainerData(list); data.found {
-					data.scrollPosition.y = 0
-				}
+	files, waiting := 0, 0
+	for f, i in s.files {
+		if !f.removed {
+			files += 1
+			if source := arm_source_of(i); source == nil || len(source.clips) == 0 {
+				waiting += 1
 			}
-			arm_filter_rows()
-			if len(s.visible) > 0 {
-				if link("arm-all", "All", size = SIZE_SMALL) {
-					arm_tick(s.visible[:], true)
-				}
-				if link("arm-none", "None", size = SIZE_SMALL) {
-					arm_tick(s.visible[:], false)
+		}
+	}
+	if files == 0 {
+		empty_view("arm-drop", "Drop first-person clips", "FBX, VMDL or VMDL_C, several at once", .Arm_Sources)
+		return
+	}
+	if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}, backgroundColor = ui.dragging ? ui.theme.selection : ui.theme.background}) {
+		if s.converting == nil && s.converted != nil {
+			if clay.UI(clay.ID("arm-report"))({
+				layout = {sizing = {grow(), clay.SizingFit({max = ui.height * .4})}, layoutDirection = .TopToBottom},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				arm_conversion()
+			}
+		}
+		if waiting > 0 {
+			if clay.UI(clay.ID("arm-waiting"))({
+				layout = {sizing = {grow(), clay.SizingFit({max = px(160)})}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				for f, i in s.files {
+					if source := arm_source_of(i); !f.removed && (source == nil || len(source.clips) == 0) {
+						arm_file_state(i)
+					}
 				}
 			}
 		}
-		if len(s.visible) > 0 && ui.focus == clay.ID("arm-filter").id && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_DOWN)) {
-			focus_on(list)
+		if len(s.rows) == 0 {
+			return
 		}
-		s.selected = clamp(s.selected, 0, max(0, len(s.visible) - 1))
-		focused, changed := list_keys(list, &s.selected, len(s.visible))
+		of := List_Of {
+			count = len(s.rows), version = u64(len(s.files)) << 32 ~ u64(len(s.rows)),
+			name = proc(_: rawptr, i: int) -> string {r := app.arm.rows[i]; return arm_source_of(r.file).clips[r.clip].name},
+			group = proc(_: rawptr, i: int) -> string {return filepath.base(arm_source_of(app.arm.rows[i].file).path)},
+			tick = proc(_: rawptr, i: int) -> ^bool {return &app.arm.rows[i].on},
+			head = arm_file_head,
+			one = "clip", many = "clips",
+		}
+		v, open := list_open("arm-row", &s.list, of, &s.selected)
+		if !open {
+			return
+		}
 		remove := -1
-		if focused && len(s.visible) > 0 {
-			r := s.visible[s.selected]
-			if changed {
-				arm_reveal(list, clay.ID("arm-row", u32(r)))
-			}
-			switch {
-			case key_pressed(sdl.K_A, CTRL):
-				arm_tick(s.visible[:], true)
-			case key_pressed(sdl.K_SPACE):
-				s.rows[r].on = !s.rows[r].on
-			case key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER):
-				arm_preview_open(r)
-			case key_pressed(sdl.K_M):
-				arm_mapping_open(s.rows[r].file)
-			case key_pressed(sdl.K_DELETE):
-				remove = r
-			}
-		}
-		if clay.UI(list)({
-			layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-			backgroundColor = ui.dragging ? t.selection : t.background,
-		}) {
-			if s.converting == nil && s.converted != nil {
-				if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), layoutDirection = .TopToBottom}}) {
-					arm_conversion()
+		for entry in v.rows {
+			if list_entry(&v, entry) {
+				i := int(entry)
+				clip := arm_source_of(s.rows[i].file).clips[s.rows[i].clip]
+				list_name(&v, entry, clip.name, clip.fps > 0 ? fmt.tprintf("%.1f s", f32(clip.frames) / clip.fps) : fmt.tprintf("%d frames", clip.frames))
+				if i == v.selected || hovered(clay.ID("arm-row", u32(i) + 1)) {
+					if link("arm-row-preview", "Look at it", u32(i), size = SIZE_SMALL) {
+						v.pressed = i
+					}
+					if remove_button("arm-row-remove", u32(i), "Take it off the list") {
+						remove = i
+					}
 				}
 			}
-			if r := arm_sources(); r >= 0 {
-				remove = r
+		}
+		list_shut(&v)
+		_ = list_chosen(&v, &s.selected)
+		if v.focused && s.selected >= 0 && s.selected < len(s.rows) {
+			switch {
+			case key_pressed(sdl.K_M):
+				arm_mapping_open(s.rows[s.selected].file)
+			case act(.Delete):
+				remove = s.selected
 			}
+		}
+		if v.pressed >= 0 {
+			arm_preview_open(v.pressed)
 		}
 		if remove >= 0 {
 			arm_remove_row(remove)
-			focus_on(list)
 		}
+	}
+}
+
+// At the right of a file's name: how its bones were understood.
+@(private = "file")
+arm_file_head :: proc(_: rawptr, first: int) {
+	file := app.arm.rows[first].file
+	arm_mapping_chip(arm_file_mapping(file))
+	if link("arm-row-mapping", "Bones…", u32(file), SIZE_SMALL) {
+		arm_mapping_open(file)
 	}
 }
 
@@ -907,11 +920,6 @@ arm_reveal :: proc(list, item: clay.ElementId) {
 			ui.again = true
 		}
 	}
-}
-
-@(private = "file")
-arm_side_width :: proc() -> f32 {
-	return work_dock_width() + 4
 }
 
 @(private = "file")
@@ -958,119 +966,6 @@ arm_ticked :: proc() -> (on: int) {
 
 // ---- sources ----------------------------------------------------------------------------------
 
-@(private = "file")
-arm_filter_rows :: proc() {
-	s := &app.arm
-	if s.visible == nil {
-		s.visible = make([dynamic]int, ui.ctx.allocator)
-	}
-	clear(&s.visible)
-	filter := strings.to_lower(strings.trim_space(field_text(&s.filter)), context.temp_allocator)
-	file := -1
-	match := false
-	for item, r in s.rows {
-		if filter != "" {
-			if file != item.file {
-				file = item.file
-				match = strings.contains(strings.to_lower(filepath.base(s.files[file].path), context.temp_allocator), filter)
-			}
-			if !match {
-				clip := arm_source_of(file).clips[item.clip]
-				if !strings.contains(strings.to_lower(clip.name, context.temp_allocator), filter) {
-					continue
-				}
-			}
-		}
-		append(&s.visible, r)
-	}
-}
-
-@(private = "file")
-arm_tick :: proc(indices: []int, on: bool) {
-	for r in indices {
-		app.arm.rows[r].on = on
-	}
-}
-
-@(private = "file")
-arm_sources :: proc() -> (remove: int) {
-	s := &app.arm
-	t := ui.theme
-	remove = -1
-	files := 0
-	for &f, i in s.files {
-		if f.removed {
-			continue
-		}
-		files += 1
-		if source := arm_source_of(i); source == nil || len(source.clips) == 0 {
-			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-				arm_file_state(i)
-			}
-		}
-	}
-	if files == 0 {
-		empty_view("arm-drop", "Drop first-person clips", "FBX, VMDL or VMDL_C, several at once", .Arm_Sources)
-		return
-	}
-	if len(s.visible) == 0 && len(s.rows) > 0 {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_3)}}) {
-			muted("No clips or files match the filter.")
-		}
-	}
-	// Mapping belongs to the rig, not the individual clip.
-	first := 0
-	for first < len(s.visible) {
-		file := s.rows[s.visible[first]].file
-		last, on := first, 0
-		for last < len(s.visible) && s.rows[s.visible[last]].file == file {
-			if s.rows[s.visible[last]].on {
-				on += 1
-			}
-			last += 1
-		}
-		source := arm_source_of(file)
-		if clay.UI()({
-			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-			border = {color = t.divider, width = {bottom = 1}},
-		}) {
-			all := on == last - first
-			if check("arm-file-check", "", &all, index = u32(file)) {
-				arm_tick(s.visible[first:last], all)
-			}
-			id := clay.ID("arm-file-name", u32(file))
-			if clay.UI(id)({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-				label(elide(filepath.base(source.path), .Semibold, pxu(SIZE_BODY), element_width(id), from_start = true), t.text, SIZE_BODY, .Semibold, .None)
-			}
-			if hovered(id) {
-				tooltip(source.path)
-			}
-			label(fmt.tprintf("%d/%d", on, last - first), t.text_muted, SIZE_SMALL, .Regular, .None)
-			if workspace_width() >= 920 {
-				label(usecases.arm_graph_text(source.graph), t.text_muted, SIZE_SMALL, wrap = .None)
-			}
-			arm_mapping_chip(arm_file_mapping(file))
-			if button("arm-row-mapping", "Bones…", index = u32(file)) {
-				arm_mapping_open(file)
-			}
-		}
-		if workspace_width() < 920 {
-			if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1)}, backgroundColor = t.surface}) {
-				muted(usecases.arm_graph_text(source.graph), SIZE_SMALL)
-			}
-		}
-		for i in first ..< last {
-			r := s.visible[i]
-			if arm_row(&s.rows[r], r, i) {
-				remove = r
-				s.selected = i
-			}
-		}
-		first = last
-	}
-	return
-}
-
 // A file being read, or the reason it could not be.
 @(private = "file")
 arm_file_state :: proc(i: int) {
@@ -1115,55 +1010,6 @@ arm_file_state :: proc(i: int) {
 			}
 		}
 	}
-}
-
-// Clip selection controls the keyboard, independently of the conversion ticks.
-@(private = "file")
-arm_row :: proc(item: ^Arm_Row, r, visible: int) -> (remove: bool) {
-	s := &app.arm
-	t := ui.theme
-	clip := arm_source_of(item.file).clips[item.clip]
-	id := clay.ID("arm-row", u32(r))
-	list := clay.ID("arm-main")
-	selected := s.selected == visible && ui.focus == list.id
-	if clay.UI(id)({
-		layout = {sizing = {grow(), fixed(24)}, padding = {left = pxu(32), right = pxu(SPACE_3)}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = selected ? t.selection : (hovered(id) ? t.hover : clay.Color{}),
-	}) {
-		if check("arm-row-on", "", &item.on, index = u32(r)) {
-			s.selected = visible
-		}
-		cell := clay.ID("arm-clip", u32(r))
-		if clicked(cell) {
-			s.selected = visible
-			focus_on(list)
-			if ui.double {
-				arm_preview_open(r)
-			}
-		}
-		length := clip.fps > 0 ? fmt.tprintf("%df · %g fps", clip.frames, clip.fps) : fmt.tprintf("%df", clip.frames)
-		if clay.UI(cell)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}}) {
-			// Shortened, not clipped: Clay clips 100 elements at most, and a
-			// file can have more clips.
-			room := px(workspace_width() - arm_side_width() - 32 - 16 - SPACE_3 - 4 * SPACE_2) - text_width(length, .Regular, pxu(SIZE_SMALL))
-			for word in ([?]string{"Preview", "Remove"}) {
-				room -= text_width(word, .Regular, pxu(SIZE_SMALL))
-			}
-			shown := elide(clip.name, .Regular, pxu(SIZE_SMALL), room)
-			label(shown, item.on ? t.text : t.text_muted, SIZE_SMALL, .Regular, .None)
-			if shown != clip.name && hovered(cell) {
-				tooltip(clip.name)
-			}
-		}
-		label(length, t.text_muted, SIZE_SMALL, .Regular, .None)
-		if selected || hovered(id) {
-			if link("arm-row-preview", "Preview", u32(r), size = SIZE_SMALL) {
-				arm_preview_open(r)
-			}
-			remove = link("arm-row-remove", "Remove", u32(r), size = SIZE_SMALL, plain = true)
-		}
-	}
-	return
 }
 
 arm_mapping_chip :: proc(mapping: domain.Hand_Mapping) {

@@ -517,7 +517,7 @@ follow_theme :: proc() {
 	if colorblind {
 		accessible_palette(&theme)
 	}
-	show_stats = gui_setting("viewport_stats") != "off"
+	show_stats = gui_setting("viewport_stats") == "on"
 	show_emission = gui_setting("selection_emission") != "off"
 	show_footfalls = gui_setting("footfall_pulses") != "off"
 	for &w in windows {
@@ -594,6 +594,9 @@ window_frame :: proc(w: ^Ui) {
 	_ = sdl.SetRenderDrawColorFloat(w.renderer, bg.r / 255, bg.g / 255, bg.b / 255, 1)
 	_ = sdl.RenderClear(w.renderer)
 	render(&commands)
+	if shot.capture && ui.kind == shot.window {
+		layout_report(&commands)
+	}
 	shot_capture()
 	_ = sdl.RenderPresent(w.renderer)
 

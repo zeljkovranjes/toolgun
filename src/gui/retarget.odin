@@ -36,9 +36,7 @@ Retarget_Output :: enum {
 	Existing,
 }
 
-Clip_List :: enum {Source, Batch, Planned, Quality}
 
-CLIPS_PER_PAGE :: 10
 
 // A rig the window shows: the open file, the mapping as the user edits it, and
 // what follows from that mapping.
@@ -64,7 +62,7 @@ Retarget_Rig :: struct {
 	// Clips picked for retargeting, the filter over a long list, the one
 	// previewed and its frames.
 	picked:   [dynamic]bool,
-	clip_filter: Field,
+	clip_list:   List,
 	tree:     Retarget_Tree,
 	clip:     int,
 	clip_job: ^Job,
@@ -76,6 +74,8 @@ Retarget_Rig :: struct {
 
 Retarget_State :: struct {
 	pending_character: string,
+	// A model to put stock clips on, from Home.
+	pending_stock: string,
 	// The Rigger supplies the character, not the animation source.
 	rigger_target: bool,
 	rigs:         [Retarget_Side]Retarget_Rig,
@@ -92,7 +92,10 @@ Retarget_State :: struct {
 	seen:         int,
 	project:      string,
 	output_mode:  Retarget_Output,
-	clip_pages:   [Clip_List]int,
+	planned:      [dynamic]string,
+	planned_for:  u64,
+	planned_list: List,
+	strip_details: bool,
 	output_folder: Field,
 	output_name:  Field,
 	folder_edited: bool,
@@ -234,7 +237,7 @@ retarget_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Retarget, "toolgun · Retargeter", size, {1024, 640}) {
+	if !window_open(.Retarget, "toolgun · Retargeter", size, {720, 480}) {
 		return
 	}
 	if !s.started {
@@ -405,8 +408,7 @@ retarget_window_closed :: proc() {
 	retarget_preview_release()
 	job_drop(&smart_port.job)
 	smart_port = {}
-	job_drop(&stock_picker.job)
-	stock_picker = {}
+	stock_picker_drop()
 	patch_ui = {}
 	review = {}
 	reach_split = {}
@@ -770,7 +772,7 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 	for _ in job.source.clips {
 		append(&rig.picked, len(job.source.clips) <= PICK_ALL_UP_TO)
 	}
-	field_set(&rig.clip_filter, "")
+	field_set(&rig.clip_list.filter, "")
 	rig.clip = -1
 	if len(job.source.clips) > 0 {
 		index := 0
@@ -802,8 +804,7 @@ rig_show :: proc(rig: ^Retarget_Rig, job: ^Job) {
 	}
 	if rig == &app.retarget.rigs[.Source] {
 		model_export_reset(&s.model_export, &job.source)
-		app.retarget.clip_pages[.Source] = max(0, rig.clip) / CLIPS_PER_PAGE
-		app.retarget.clip_pages[.Planned] = 0
+		rig.clip_list.reveal = true
 	} else {
 		app.retarget.adjust = {}
 	}
@@ -935,6 +936,12 @@ retarget_frame :: proc() {
 		retarget_open_character(s.pending_character)
 		s.pending_character = ""
 	}
+	if s.pending_stock != "" {
+		s.duo.on = false
+		retarget_open_target(s.pending_stock)
+		s.pending_stock = ""
+		stock_picker_start()
+	}
 	output_copy_defaults()
 	s.hover_role, s.picker_bone = -1, -1
 	now := sdl.GetTicks()
@@ -956,9 +963,7 @@ retarget_frame :: proc() {
 		dialog_open_file(.Retarget_Source)
 	}
 	if !s.duo.on && act(.Search) {
-		if stock_picker_shown() {
-			focus_on(clay.ID("stock-search"))
-		} else {
+		if !stock_picker_shown() {
 			ui.hide_tree = false
 			focus_on(clay.ID("retarget-tree-filter"))
 		}
@@ -988,7 +993,6 @@ retarget_frame :: proc() {
 			}
 			if retarget_tree_docked() {
 				if clay.UI(clay.ID("retarget-outliner"))(list_panel(false)) {
-					side_switch("retarget-tree-side")
 					retarget_tree()
 				}
 			}
@@ -1014,16 +1018,9 @@ retarget_header :: proc() {
 			duo_state()
 			return
 		}
-		open_button("retarget-open-source", .Retarget_Source)
+		open_button("retarget-open-source", stock_picker_shown() ? .Retarget_Target : .Retarget_Source)
 		retarget_get_menu()
-		work_file(s.rigs[.Source].path)
-		duo_mode_switch()
-		if button("retarget-smart-port", "Smart Port…") {
-			smartport_start()
-		}
-		if hovered(clay.ID("retarget-smart-port")) {
-			tooltip("A whole animation setup of s&box onto another character", .Regular)
-		}
+		work_file(s.rigs[stock_picker_shown() ? .Target : .Source].path)
 		rig := &s.rigs[s.side]
 		problem := convert_problem()
 		switch {
@@ -1038,7 +1035,7 @@ retarget_header :: proc() {
 		case s.writing != nil && !job_done(s.writing):
 			work_status("Saving…")
 		case s.preview != nil && !job_done(s.preview):
-			work_status("Moving it onto the new body…")
+			work_status(stock_picker_shown() ? "Shown on s&box's own body until yours is ready." : "Moving it onto the new body…")
 		case s.preview != nil && !s.preview.ok:
 			work_status(s.preview.error, .Error)
 		case rig_source(&s.rigs[.Source]) != nil && problem != "":
@@ -1067,7 +1064,7 @@ retarget_get_menu :: proc() {
 		return
 	}
 	if clay.UI(panel)(menu_panel(id)) {
-		if link("retarget-stock", "s&box's own animations") {
+		if link("retarget-stock", "Stock clips") {
 			s.get_open = false
 			if !stock_picker_shown() {
 				stock_picker_start()
@@ -1080,6 +1077,15 @@ retarget_get_menu :: proc() {
 		if link("retarget-actionmesh", "A video or words, by ActionMesh") {
 			s.get_open = false
 			actionmesh_open()
+		}
+		divider()
+		if link("retarget-duo-mode", "Two characters that touch") {
+			s.get_open, s.duo.on = false, true
+			duo_start_ui()
+		}
+		if link("retarget-smart-port", "A whole animation setup of s&box") {
+			s.get_open = false
+			smartport_start()
 		}
 	}
 }
@@ -1158,25 +1164,45 @@ divider :: proc() {
 	if clay.UI()({layout = {sizing = {grow(), fixed(1)}}, backgroundColor = ui.theme.border}) {}
 }
 
+// Stock clips: the list, the character, and where they go.
 @(private = "file")
 retarget_stock_browser :: proc() {
-	t := ui.theme
-	if !ui.inert && key_pressed(sdl.K_ESCAPE) && ui.focus != clay.ID("stock-search").id {
-		stock_picker.open = false
-		ui.again = true
-	}
-	// One live preview, not a thumbnail renderer per catalog row.
-	if clay.UI(clay.ID("stock-browser"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1)},
-		backgroundColor = t.window_border,
-	}) {
-		if clay.UI(clay.ID("stock-library"))({
-			layout = {sizing = {fixed(clamp(workspace_width() * 0.32, 320, 480)), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-			backgroundColor = t.background,
-		}) {
-			stock_picker_panel()
+	stock_view()
+	if clay.UI(clay.ID("stock-browser"))({layout = {sizing = {grow(), grow()}}}) {
+		docked := work_docks()
+		if docked {
+			d := list_panel(false)
+			d.layout.sizing.width = fixed(STOCK_LIST_WIDTH)
+			if clay.UI(clay.ID("stock-library"))(d) {
+				stock_list()
+			}
 		}
 		retarget_center()
+		if side_panel("stock-right") {
+			if docked {
+				if side_scroll("stock-settings") {
+					stock_side()
+				}
+			} else if clay.UI(clay.ID("stock-narrow"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+				stock_list()
+				if stock_picker.open && stock_picker.selected >= 0 {
+					stock_side()
+				}
+			}
+			if side_foot() {
+				if stock_has_character() {
+					output_panel()
+				} else {
+					muted("Whom should they go on?", SIZE_SMALL)
+					if main_button("stock-open-character", "Open your character…", enabled = app.retarget.rigs[.Target].loading == nil) {
+						dialog_open_file(.Retarget_Target)
+					}
+					if rig_source(&app.retarget.rigs[.Target]) != nil && link("stock-own-body", fmt_tprint("Use s&box's own, ", filepath.stem(app.retarget.rigs[.Target].path)), size = SIZE_SMALL) {
+						app.retarget.target_default = false
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -1218,26 +1244,17 @@ source_panel :: proc() {
 			muted("The file has no clips.", SIZE_SMALL)
 			return
 		}
-		picked := 0
-		for p in rig.picked {
-			picked += p ? 1 : 0
-		}
-		if len(source.clips) > PICK_ALL_UP_TO && field("retarget-clip-filter", &rig.clip_filter, fmt.tprintf("Search %d clips", len(source.clips))) {
-			s.clip_pages[.Source] = 0
-		}
-		if len(source.clips) > 1 {
-			if row() {
-				muted(fmt.tprintf("%d of %d ticked", picked, len(source.clips)), SIZE_SMALL)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if picked < len(source.clips) && link("retarget-clips-all", "Tick all", size = SIZE_SMALL) {
-					clips_pick(rig, source, true)
-				}
-				if picked > 0 && link("retarget-clips-none", "None", size = SIZE_SMALL) {
-					clips_pick(rig, source, false)
-				}
+		if work_docks() && !ui.hide_tree || len(source.clips) < LIST_SEARCH_FROM {
+			clips_list(rig, source, false)
+		} else {
+			picked := 0
+			for p in rig.picked {
+				picked += p ? 1 : 0
+			}
+			if step := side_page_row("retarget-clips-page", "Clips", fmt.tprintf("%s (%d of %d ticked)", source.clips[max(rig.clip, 0)].name, picked, len(source.clips))); step != 0 {
+				rig_preview_clip(rig, clamp(max(rig.clip, 0) + step, 0, len(source.clips) - 1))
 			}
 		}
-		clips_list(rig, source)
 		if edits := clip_edits(max(rig.clip, 0)); edits != nil {
 			_ = check("retarget-mirror", "Mirrored too", &edits.mirror, hint = fmt.tprintf("Left and right swapped, saved beside %s as %s%s", source.clips[max(rig.clip, 0)].name, source.clips[max(rig.clip, 0)].name, usecases.MIRROR_SUFFIX))
 		}
@@ -1261,131 +1278,52 @@ rig_status :: proc(rig: ^Retarget_Rig) {
 @(private = "file")
 PICK_ALL_UP_TO :: 8
 
-// Whether a clip shows under the clip filter.
-@(private = "file")
-clip_shown :: proc(rig: ^Retarget_Rig, clip: usecases.Clip_Info) -> bool {
-	filter := strings.trim_space(field_text(&rig.clip_filter))
-	return filter == "" || strings.contains(strings.to_lower(clip.name, context.temp_allocator), strings.to_lower(filter, context.temp_allocator))
-}
-
-// Ticks or clears every clip the filter shows.
-@(private = "file")
-clips_pick :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, on: bool) {
-	for clip, i in source.clips {
-		if clip_shown(rig, clip) {
-			rig.picked[i] = on
-		}
-	}
-}
-
-// Only the displayed range changes. Selection and conversion keep original indices.
-clip_page :: proc(list: Clip_List, count: int) -> (first, end: int) {
-	page := &app.retarget.clip_pages[list]
-	last := max(0, count - 1) / CLIPS_PER_PAGE
-	page^ = min(page^, last)
-	if last == 0 {
-		return 0, count
-	}
-	if row(SPACE_1) {
-		if button("retarget-page-prev", "Prev", enabled = page^ > 0, index = u32(list)) {
-			page^ -= 1
-			ui.again = true
-		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		label(fmt.tprintf("Page %d / %d", page^ + 1, last + 1), ui.theme.text_muted, SIZE_SMALL, .Regular, .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if button("retarget-page-next", "Next", enabled = page^ < last, index = u32(list)) {
-			page^ += 1
-			ui.again = true
-		}
-	}
-	first = page^ * CLIPS_PER_PAGE
-	return first, min(first + CLIPS_PER_PAGE, count)
-}
-
 // The clips of a file: ticked ones are retargeted, the selected one plays in
 // the preview; Edit… (or a double-click) opens one in the clip editor. Each
 // row shows what the editor made of it: its length kept and the clips a split
 // makes.
 @(private = "file")
-clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
-	t := ui.theme
-	list_id := clay.ID("retarget-clips")
-	selected := max(rig.clip, 0)
-	indices, count, changed := mesh_list_keys(list_id, source.clips, &rig.clip_filter, &selected)
-	if changed {
-		rig_preview_clip(rig, selected)
-		at := selected
-		if indices != nil {
-			for i, k in indices[:count] {
-				if i == selected {
-					at = k
-					break
-				}
-			}
-		}
-		app.retarget.clip_pages[.Source] = at / CLIPS_PER_PAGE
-	}
-	first, last := clip_page(.Source, count)
-	if count == 0 {
-		muted("No matching clips.", SIZE_SMALL)
-		return
+clips_list :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source, full: bool) {
+	of := list_of(source.clips, "clip", "clips")
+	if len(source.clips) > 1 {
+		of.tick = proc(_: rawptr, i: int) -> ^bool {return &app.retarget.rigs[.Source].picked[i]}
 	}
 	loaded := rig_clip(rig)
-	if clay.UI(list_id)({
-		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},
-		border = list_frame(ui.focus == list_id.id),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-	}) {
-		for at in first ..< last {
-			i := indices == nil ? at : indices[at]
-			clip := source.clips[i]
-			id := clay.ID("retarget-clip", u32(i))
-			on_control := hovered(clay.ID("retarget-clip-pick", u32(i))) || hovered(clay.ID("retarget-clip-edit", u32(i)))
-			if clicked(id) && !on_control {
-				focus_on(list_id)
-				rig_preview_clip(rig, i)
-				if ui.double {
-					clip_editor_start(i)
-				}
-			}
+	at := max(rig.clip, 0)
+	v, open := list_open("retarget-clips", &rig.clip_list, of, &at, full ? nil : 8)
+	if !open {
+		return
+	}
+	cut := list_shared_start(&of)
+	for entry in v.rows {
+		if list_entry(&v, entry) {
+			i := int(entry)
 			// A clip loaded for the preview knows its length.
-			info := clip
+			info := source.clips[i]
 			if i == rig.clip && loaded != nil {
 				info.frames, info.fps = loaded.frames, loaded.fps
 			}
-			decl := list_row(id, i == rig.clip)
-			decl.layout.sizing.height = fixed(CONTROL_HEIGHT + SPACE_1)
-			if clay.UI(id)(decl) {
-				_ = check("retarget-clip-pick", "", &rig.picked[i], index = u32(i))
-				name_id := clay.ID("retarget-clip-name", u32(i))
-				if clay.UI(name_id)({layout = {sizing = {grow(), fit()}, childAlignment = {y = .Center}}}) {
-					room := max(0, element_width(name_id) - px(SPACE_2))
-					detail := edited_clip_text(i, info)
-					if markup := presenters.clip_markup_text(source.clip_sources[i]); markup != "" {
-						detail = fmt.tprintf("%s · %s", markup, detail)
-					}
-					if pieces := split_pieces(i, source); len(pieces) > 0 {
-						names := make([]string, len(pieces), context.temp_allocator)
-						for p, k in pieces {
-							names[k] = p.name
-						}
-						detail = fmt.tprintf("%s · Split into %s", detail, strings.join(names, ", ", context.temp_allocator))
-					}
-					name := elide(clip.name, .Regular, pxu(SIZE_SMALL), room * 0.6)
-					shown := elide(detail, .Regular, pxu(SIZE_SMALL), room - text_width(name, .Regular, pxu(SIZE_SMALL)))
-					label(name, t.text, SIZE_SMALL, .Regular, .None)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-					label(shown, t.text_muted, SIZE_SMALL, .Regular, .None)
-					if (name != clip.name || shown != detail) && hovered(name_id) {
-						tooltip(fmt.tprintf("%s\n%s", clip.name, detail))
-					}
-				}
-				if button("retarget-clip-edit", "Edit…", index = u32(i)) {
+			detail := edited_clip_text(i, info)
+			if markup := presenters.clip_markup_text(source.clip_sources[i]); markup != "" {
+				detail = fmt.tprintf("%s, %s", markup, detail)
+			}
+			if pieces := split_pieces(i, source); len(pieces) > 0 {
+				detail = fmt.tprintf("%s, %d pieces", detail, len(pieces))
+			}
+			list_name(&v, entry, info.name[cut:], elide(detail, .Regular, pxu(SIZE_SMALL), px(112)))
+			if i == rig.clip || hovered(clay.ID("retarget-clips", u32(i) + 1)) {
+				if link("retarget-clip-edit", "Edit…", u32(i), SIZE_SMALL) {
 					clip_editor_start(i)
 				}
 			}
 		}
+	}
+	list_shut(&v)
+	if list_chosen(&v, &at) {
+		rig_preview_clip(rig, at)
+	}
+	if v.pressed >= 0 {
+		clip_editor_start(v.pressed)
 	}
 }
 
@@ -1474,6 +1412,10 @@ radio :: proc(on: bool) {
 		}
 	}
 }
+
+// Wider than the other lists: names in words, and how many there are of each.
+@(private = "file")
+STOCK_LIST_WIDTH :: 300
 
 @(private = "file")
 COPY_FOLDER_PROBLEM :: "To copy this target, browse to a folder inside your s&box project's Assets."
@@ -1625,54 +1567,92 @@ output_panel :: proc() {
 			}
 		}
 	}
-	foot_state(busy || s.preview != nil && !job_done(s.preview) || rig.loading != nil || onto.loading != nil)
+	foot_state(s.preview != nil && !job_done(s.preview) || rig.loading != nil || onto.loading != nil)
+	if busy && s.writing.kind == .Retarget_Convert {
+		clips := 0
+		for from in s.writing.batch_request.sources {
+			clips += len(from.clips)
+		}
+		if foot_work("retarget-stop", usecases.progress_cancelled(&s.writing.progress) ? "Stopping, after clip" : "Saving clip", usecases.progress_count(&s.writing.progress), len(s.writing.batch_request.sources) > 1 ? 0 : clips) {
+			usecases.progress_cancel(&s.writing.progress)
+		}
+		return
+	}
 	problem := convert_problem()
 	can_plain := plain && !busy && rigs_ready() && blocked == "" && (s.output_mode == .Existing || path != "")
 	switch {
-	case s.rigger_target && len(picked) == 0 && s.output_mode == .New_File:
+	case s.rigger_target && len(picked) == 0 && s.output_mode == .New_File && !stock_picker_shown():
 		can := path != "" && !busy && rigs_ready() && target != nil && target.kind != .VMDL && len(target.meshes) > 0
 		if main_button("retarget-export", "Save character", enabled = can) {
 			output_start(.Retarget_Export, path)
 		}
-	case target == nil && onto.loading == nil && source != nil:
+	case target == nil && onto.loading == nil && source != nil && !stock_picker_shown():
 		if main_button("retarget-export", "Save as a model", enabled = can_plain) {
 			output_start(.Retarget_Export, path)
 		}
 	case:
-		if main_button("retarget-convert", len(picked) > 0 ? fmt.tprintf("Convert %s", presenters.plural(len(picked), "clip", "clips")) : "Convert", enabled = problem == "") {
+		if main_button("retarget-convert", convert_text(len(picked)), enabled = problem == "") {
 			convert_start()
 		}
-		if can_plain && link("retarget-append", "Save on their own bones instead", size = SIZE_SMALL) {
+		if can_plain && !stock_picker_shown() && link("retarget-append", "Save on their own bones instead", size = SIZE_SMALL) {
 			output_start(s.output_mode == .Existing ? .Retarget_Append : .Retarget_Export, s.output_mode == .Existing ? s.output_path : path)
 		}
 	}
 }
 
-// The picked clips by the names they will get, with their trims and cuts.
+@(private = "file")
+convert_text :: proc(count: int) -> string {
+	switch {
+	case stock_picker_shown():
+		return count > 0 ? fmt.tprintf("Add %d to my character", count) : "Add to my character"
+	case count > 0:
+		return fmt.tprintf("Convert %s", presenters.plural(count, "clip", "clips"))
+	}
+	return "Convert"
+}
+
+// The names the picked clips will get. Worked out again only when the picks are
+// others: with thousands of them it is no work for every frame.
 @(private = "file")
 planned_list :: proc(source: ^usecases.Retarget_Source, picked: []int, existing: []usecases.Clip_Info) {
-	t := ui.theme
-	first, last := clip_page(.Planned, len(picked))
-	// Earlier names still participate in collision resolution on later pages.
-	names := presenters.planned_names(source.clips, picked[:last], source.path, existing)
-	for k in first ..< last {
-		p := names[k]
-		if row(SPACE_2) {
-			label(elide(p.name, .Regular, pxu(SIZE_SMALL), px(148)), t.text, SIZE_SMALL, .Regular, .None)
-			if p.renamed {
-				label(fmt_tprint("(", p.from, " is taken)"), t.warning, SIZE_SMALL)
+	s := &app.retarget
+	key := u64(uintptr(source)) ~ u64(len(existing)) << 32
+	for i in picked {
+		key = (key ~ u64(i)) * 1099511628211
+	}
+	if key != s.planned_for || s.planned == nil {
+		allocator := ui.ctx.allocator
+		for name in s.planned {
+			delete(name, allocator)
+		}
+		clear(&s.planned)
+		if s.planned == nil {
+			s.planned = make([dynamic]string, allocator)
+		}
+		s.planned_for = key
+		for p in presenters.planned_names(source.clips, picked, source.path, existing) {
+			append(&s.planned, strings.clone(p.renamed ? fmt.tprintf("%s (%s is taken)", p.name, p.from) : p.name, allocator))
+		}
+	}
+	of := List_Of{count = len(s.planned), version = key, name = proc(_: rawptr, i: int) -> string {return app.retarget.planned[i]}, one = "clip", many = "clips"}
+	if v, open := list_open("retarget-planned", &s.planned_list, of, most = 8); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				more := ""
+				edits := clip_edits(picked[i])
+				if edits != nil && len(edits.done) > 0 {
+					more = presenters.trims_text(edits.done[:])
+				}
+				if edits != nil && edits.mirror || s.variants.mirror {
+					more = fmt_tprint(more, " +", usecases.MIRROR_SUFFIX)
+				}
+				if s.variants.additive != .None {
+					more = fmt_tprint(more, " +", usecases.DELTA_SUFFIX)
+				}
+				list_name(&v, i, s.planned[i], more)
 			}
-			if edits := clip_edits(picked[k]); edits != nil && len(edits.done) > 0 {
-				label(presenters.trims_text(edits.done[:]), t.text_muted, SIZE_SMALL)
-			}
 		}
-		edits := clip_edits(picked[k])
-		if (edits != nil && edits.mirror) || app.retarget.variants.mirror {
-			label(fmt_tprint(p.name, usecases.MIRROR_SUFFIX), t.text, SIZE_SMALL, .Regular, .None)
-		}
-		if app.retarget.variants.additive != .None {
-			label(fmt_tprint(p.name, usecases.DELTA_SUFFIX), t.text, SIZE_SMALL, .Regular, .None)
-		}
+		list_shut(&v)
 	}
 }
 
@@ -1703,7 +1683,34 @@ output_result :: proc() {
 		}
 	}
 	append(&notes, ..w.notes)
-	if result_notice("retarget-result", true, fmt.tprintf("Saved %s", filepath.base(w.vmdl)), w.vmdl, notes[:], {.Anim_Check}) {
+	r := &s.writing.batch
+	text := fmt.tprintf("Saved %s", filepath.base(w.vmdl))
+	if s.writing.kind == .Retarget_Convert {
+		text = fmt.tprintf("%s in %s", presenters.plural(r.clips, "clip", "clips"), filepath.base(w.vmdl))
+		if r.stopped {
+			text = fmt_tprint("Stopped. ", text)
+		}
+		if r.failed > 0 {
+			text = fmt.tprintf("%s, %d not", text, r.failed)
+			for item in r.items {
+				if item.error != "" {
+					append(&notes, fmt.tprintf("%s: %s", item.clip != "" ? item.clip : filepath.base(item.source), item.error))
+				}
+			}
+		}
+	}
+	if result_notice("retarget-result", r.failed == 0, text, w.vmdl, notes[:], {.Anim_Check}) {
+		job_drop(&s.writing)
+		return
+	}
+	source := rig_source(&s.rigs[.Source])
+	if r.failed > 0 && source != nil && source.path == s.writing.path && link("retarget-choose-failed", fmt.tprintf("Tick those %d", r.failed), size = SIZE_SMALL) {
+		for &picked, i in s.rigs[.Source].picked {
+			picked = false
+			for item in r.items {
+				picked ||= item.error != "" && item.clip == source.clips[i].name
+			}
+		}
 		job_drop(&s.writing)
 	}
 }
@@ -1881,7 +1888,10 @@ retarget_right :: proc() {
 				s.tab = tabs[at]
 			}
 		}
-		if side_scroll("retarget-tab-body", u32(s.tab)) {
+		source := rig_source(&s.rigs[.Source])
+		if side_page("retarget-clips-page", "Clips", source != nil && len(source.clips) > 0) {
+			clips_list(&s.rigs[.Source], source, true)
+		} else if side_scroll("retarget-tab-body", u32(s.tab)) {
 			switch s.tab {
 			case .Files:
 				retarget_files()
@@ -2023,6 +2033,8 @@ convert_start :: proc() {
 		preset  = job_text(job, from.preset),
 	}
 	job.batch_request = extras_batch_request(job, first, request)
+	job.batch_request.portion = 50
+	job.batch_request.convert.progress = &job.progress
 	job.path = first.path
 	job.folder = request.to != "" ? request.to : request.append_to
 	s.writing = job_go(job)
@@ -2033,10 +2045,23 @@ options_changed :: proc() {
 	app.retarget.options_version += 1
 }
 
+// Opens with a model and the animations that come with s&box to put on it.
+retarget_give_character :: proc(path: string) {
+	retarget_open_window()
+	if windows[.Retarget].window != nil {
+		app.retarget.pending_stock = strings.clone(path, windows[.Retarget].ctx.allocator)
+		windows[.Retarget].again = true
+	}
+}
+
 // Opens the step a setting is on.
 retarget_page_show :: proc(page: string) {
 	s := &app.retarget
 	s.duo.on, stock_picker.open = false, false
+	if page == "stock" {
+		stock_picker_start()
+		return
+	}
 	for name, tab in ([Retarget_Tab]string{.Files = "files", .Mapping = "map", .Body = "body", .Options = "options", .Clips = "clips", .Export = "export"}) {
 		if name == page {
 			s.tab = tab

@@ -130,7 +130,20 @@ doctor_move_view :: proc() {
 		return
 	}
 	if column(SPACE_2) {
-		section_label("Move project to a fast disk")
+		if row() {
+			section_label("Move project to a fast disk")
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if s.moving == nil || job_done(s.moving) {
+				if close_button("doctor-move-close") {
+					if s.moving != nil {
+						job_drop(&s.moving)
+						doctor_run()
+					}
+					job_drop(&s.move_plan)
+					return
+				}
+			}
+		}
 		if s.move_plan != nil {
 			if !job_done(s.move_plan) {
 				muted("Looking at the project, the disk it goes to and who has files open in it…")
@@ -147,9 +160,6 @@ doctor_move_view :: proc() {
 			if row() {
 				if button("doctor-move-go", "Move", .Primary, plan.problem == "") {
 					doctor_move_start()
-				}
-				if button("doctor-move-cancel", "Cancel") {
-					job_drop(&s.move_plan)
 				}
 			}
 			return
@@ -168,10 +178,6 @@ doctor_move_view :: proc() {
 			if row() {
 				if button("doctor-move-copy", "Copy log") {
 					copy_text(log_text(job))
-				}
-				if button("doctor-move-close", "Close") {
-					job_drop(&s.moving)
-					doctor_run()
 				}
 			}
 		}

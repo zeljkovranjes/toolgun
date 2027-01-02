@@ -121,7 +121,6 @@ duo_value :: proc(o: ^domain.Duo_Options, n: Duo_Number) -> ^f32 {
 
 Duo_Draw :: struct {}
 
-@(private = "file")
 duo_start_ui :: proc() {
 	d := &app.retarget.duo
 	if d.started {
@@ -137,9 +136,8 @@ duo_start_ui :: proc() {
 // One / Two characters, in the header.
 duo_mode_switch :: proc() {
 	d := &app.retarget.duo
-	if button("retarget-duo-mode", d.on ? "Back to one" : "Two at once") {
-		d.on = !d.on
-		duo_start_ui()
+	if button("retarget-duo-back", "Back to one") {
+		d.on = false
 	}
 }
 

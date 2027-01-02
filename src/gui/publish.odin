@@ -434,12 +434,13 @@ publish_team_ident :: proc() -> string {
 	return team >= 0 && team < len(orgs) ? orgs[team].ident : ""
 }
 
-// The team last used, or the first.
+// The team last used, or the only one.
 @(private = "file")
 publish_team_pick :: proc() {
 	s := &app.publish
 	orgs := publish_orgs()
-	s.team = len(orgs) > 0 ? 0 : -1
+	// With several and none used before, whose it is has to be said.
+	s.team = len(orgs) == 1 ? 0 : -1
 	saved := gui_setting(PUBLISH_TEAM_SETTING)
 	for o, i in orgs {
 		if o.ident == saved {
@@ -889,7 +890,12 @@ publish_frame :: proc() {
 	case act(.Open):
 		dialog_open_file(.Publish_Model)
 	case act(.Main):
-		publish_press()
+		// It goes to everyone: the first press only points at the button.
+		if ui.focus == clay.ID("publish-go").id {
+			publish_press()
+		} else {
+			focus_on(clay.ID("publish-go"))
+		}
 	case s.asking != .None && key_pressed(sdl.K_ESCAPE):
 		s.asking = .None
 	}
@@ -1084,7 +1090,7 @@ publish_team_section :: proc() {
 			names[i] = o.title != "" ? o.title : o.ident
 			idents[i] = o.ident
 		}
-		if choice_menu(&s.menu, "publish-team", &s.team_menu, names, &s.team, PUBLISH_MENU, idents) || s.team_menu {
+		if choice_menu(&s.menu, "publish-team", &s.team_menu, names, &s.team, PUBLISH_MENU, idents, "Choose a team") || s.team_menu {
 			s.licence_menu = false
 		}
 	}
@@ -1287,7 +1293,11 @@ publish_action :: proc(blocked: string) {
 		return
 	}
 	foot_state(busy = false)
-	if main_button("publish-go", "Publish", enabled = blocked == "") {
+	text := "Publish new model"
+	if job := publish_found(); job != nil && job.ok && job.publish.found.exists {
+		text = fmt.tprintf("Update %s for everyone", job.publish.found.title != "" ? job.publish.found.title : job.publish.ident)
+	}
+	if main_button("publish-go", elide_middle(text, .Semibold, pxu(SIZE_BODY), px(work_dock_width() - 4 * SPACE_3)), enabled = blocked == "") {
 		publish_press()
 	}
 }

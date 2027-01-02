@@ -116,7 +116,7 @@ weapon_page_icon :: proc() {
 			chosen = i + 1
 		}
 	}
-	if segmented("weapon-category", names[:], &chosen) {
+	if choices("weapon-category", names[:], &chosen) {
 		setup.category = chosen == 0 ? "" : weapon.CATEGORIES[chosen - 1]
 		wp.category_for = 0
 		listing_edited(setup)
