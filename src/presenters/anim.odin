@@ -50,9 +50,12 @@ anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context
 		}
 		return fmt.aprintf("%s %.0f mm from %s at %s (most %.0f)", end, f.value, f.other, f.part, f.limit, allocator = allocator)
 	case .Balance:
-		return fmt.aprintf("its feet cannot carry it at %.2f s: %.0f%% of its weight is missing", at, f.value * 100, allocator = allocator)
+		return fmt.aprintf("%s cannot carry it at %.2f s, %.2f to %.2f s: %.0f%% of its weight is missing (most %.0f%%)", f.part == "" ? "its feet" : f.part, at, f32(f.first) / fps, f32(f.last) / fps, f.value * 100, f.limit * 100, allocator = allocator)
 	case .Fall:
-		return fmt.aprintf("in the air it does not fall as a body does at %.2f s: %.1f m/s2 off", at, f.value, allocator = allocator)
+		if f.other == "spin" {
+			return fmt.aprintf("in the air its spin changes by itself at %.2f s: %.1f m/s2 off (most %.1f)", at, f.value, f.limit, allocator = allocator)
+		}
+		return fmt.aprintf("in the air it does not fall as a body does at %.2f s: %.1f m/s2 off (most %.1f)", at, f.value, f.limit, allocator = allocator)
 	}
 	return ""
 }
