@@ -347,6 +347,7 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 	outputs: []Arm_Output
 	if format == .BVH {
 		list := make([]Arm_Output, max(len(clips), 1), context.temp_allocator)
+		paths := convert_clip_paths(to, converted.clips, context.temp_allocator)
 		if len(clips) == 0 {
 			list[0] = {to, transmute([]byte)bvh.write(converted.skeleton, nil, context.temp_allocator)}
 			append(&notes, strings.clone("No motion was taken: the BVH holds the rest pose."))
@@ -355,12 +356,20 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 			path := to
 			if len(clips) > 1 {
 				// A BVH holds one motion: each clip is a file.
-				path = convert_clip_path(to, clip.name)
+				path = paths[i]
 			}
 			if request.progress != nil {
 				if progress_cancelled(request.progress) {
+					if i == 0 {
+						return {}, strings.clone("Stopped. Nothing was written.")
+					}
 					append(&notes, fmt.aprintf("Stopped: %d of the %d clips are saved.", i, len(clips)))
 					list = list[:i]
+					// Those that came after are not in it.
+					result.clips, result.frames = i, 0
+					for done in clips[:i] {
+						result.frames += done.frames
+					}
 					break
 				}
 				sync.atomic_store(&request.progress.count, i)
@@ -442,21 +451,27 @@ convert_make_way :: proc(s: Services, files: []string, request: Conversion_Reque
 	return nil, ""
 }
 
-// Where a clip that is a file of its own goes.
+// Where clips that are files of their own go. Names that come to one file are
+// numbered, also those that only differ in case: on Windows and macOS they are
+// one.
 @(private = "file")
-convert_clip_path :: proc(to, clip: string, allocator := context.temp_allocator) -> string {
+convert_clip_paths :: proc(to: string, clips: []model.Clip, allocator := context.allocator) -> []string {
 	extension := filepath.ext(to)
-	return strings.concatenate({to[:len(to) - len(extension)], "_", convert_file_name(clip), extension}, allocator)
+	names := make([dynamic]string, 0, len(clips), context.temp_allocator)
+	paths := make([]string, len(clips), allocator)
+	for clip, i in clips {
+		name, _ := domain.unique_name(convert_file_name(clip.name), names[:], context.temp_allocator)
+		append(&names, name)
+		paths[i] = strings.concatenate({to[:len(to) - len(extension)], "_", name, extension}, allocator)
+	}
+	return paths
 }
 
 // Writes each clip to a file of its own, one after another: one that is done
 // stays, whatever comes after it.
 @(private = "file")
 convert_split :: proc(s: Services, converted: ^domain.Converted, to: string, format: domain.Convert_Format, request: Conversion_Request, left, notes: ^[dynamic]string) -> (files, existing: []string, error: string) {
-	files = make([]string, len(converted.clips))
-	for clip, i in converted.clips {
-		files[i] = convert_clip_path(to, clip.name, context.allocator)
-	}
+	files = convert_clip_paths(to, converted.clips)
 	every := make([dynamic]string, context.temp_allocator)
 	append(&every, ..files)
 	if format == .GLTF {
