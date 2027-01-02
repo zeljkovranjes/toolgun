@@ -672,6 +672,7 @@ window_close_waits :: proc(w: ^Ui) -> bool {
 	for info, id in MODEL_LISTS {
 		if windows[info.window].window == w.window && model_list_changed(id) {
 			w.closing, w.again = max(sdl.GetTicks(), 1), true
+			window_to_front(w)
 			return true
 		}
 	}
@@ -715,9 +716,7 @@ quit_waits :: proc() -> bool {
 	w := &windows[asks]
 	app.quitting = asks
 	w.closing, w.again = max(sdl.GetTicks(), 1), true
-	if shot.path == "" {
-		_ = sdl.RaiseWindow(w.window)
-	}
+	window_to_front(w)
 	return true
 }
 

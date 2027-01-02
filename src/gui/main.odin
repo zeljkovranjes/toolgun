@@ -183,6 +183,17 @@ window_shown :: proc(w: ^Ui) -> bool {
 	return w.window != nil && !w.hidden
 }
 
+// A minimized window is not raised everywhere. A shot brings none to the front.
+window_to_front :: proc(w: ^Ui) {
+	if shot.path != "" {
+		return
+	}
+	if .MINIMIZED in sdl.GetWindowFlags(w.window) {
+		_ = sdl.RestoreWindow(w.window)
+	}
+	_ = sdl.RaiseWindow(w.window)
+}
+
 @(private = "file")
 any_window_open :: proc() -> bool {
 	for &w in windows {
@@ -231,13 +242,7 @@ window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool
 		window_hand_over(other, w, minimum)
 	}
 	if w.window != nil {
-		// A shot never brings a window to the front.
-		if shot.path == "" {
-			if .MINIMIZED in sdl.GetWindowFlags(w.window) {
-				_ = sdl.RestoreWindow(w.window)
-			}
-			_ = sdl.RaiseWindow(w.window)
-		}
+		window_to_front(w)
 	} else if !window_create(w, title, size, minimum) {
 		return false
 	}
