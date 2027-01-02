@@ -24,6 +24,7 @@ Model_List_Id :: enum u8 {
 	Lod,
 	Ragdoll,
 	Sway,
+	Anim,
 	Publish,
 	Rigger,
 	Converter,
@@ -80,6 +81,10 @@ MODEL_LISTS := [Model_List_Id]Model_List_Info {
 		window = .Sway, title = "Models with bones", drop = "Or drop a skinned VMDL, FBX, glTF, GLB, VRM or DMX here.", open = "Open model…", dialog = .Sway_Model,
 		kinds = {.Character, .Clothing, .Other_Rig}, shows = {.Sway, .Jiggle}, bones = true,
 		of = sway_list_jobs, changes = sway_list_changes,
+	},
+	.Anim = {
+		window = .Anim_Check, title = "Models with bones", drop = "Or drop a VMDL, FBX, glTF, GLB, VRM, DMX or BVH here.", open = "Open model…", dialog = .Anim_Check_Model,
+		kinds = {.Character, .Other_Rig}, shows = {.Animations}, bones = true,
 	},
 	.Publish = {
 		window = .Publish, title = "Models", drop = "Or drop a VMDL here.", open = "Open model…", dialog = .Publish_Model,
@@ -972,6 +977,7 @@ MODEL_SEARCH := #partial [Model_List_Id]string {
 	.Lod             = "lod-models",
 	.Ragdoll         = "ragdoll-models",
 	.Sway            = "sway-models",
+	.Anim            = "anim-models",
 	.Publish         = "publish-models",
 	.Rigger          = "rigger-models",
 	.Converter       = "converter-models",

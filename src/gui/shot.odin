@@ -159,6 +159,8 @@ shot_parse :: proc(args: []string) {
 			ragdoll_shot_flag(args[i], value)
 		case "--sway-model", "--sway-angle", "--sway-yaw", "--sway-set", "--sway-select", "--sway-filter", "--sway-cut", "--sway-shake", "--sway-clip", "--sway-to", "--sway-write":
 			sway_shot_flag(args[i], value)
+		case "--anim-model", "--anim-files", "--anim-clip", "--anim-at", "--anim-angle", "--anim-yaw", "--anim-balance", "--anim-finding", "--anim-body", "--anim-done":
+			anim_check_shot_flag(args[i], value)
 		case "--lod-model", "--lod-level", "--lod-distance", "--lod-hulls", "--lod-angle", "--lod-yaw", "--lod-collision", "--lod-levels", "--lod-to", "--lod-write", "--lod-select-shape":
 			lod_shot_flag(args[i], value)
 		case "--convert-file", "--convert-model", "--convert-to", "--convert-write", "--convert-animation-only":
@@ -289,9 +291,7 @@ shot_start :: proc() {
 	extras_shot_start()
 	rigger_shot_start()
 	arm_shot_start()
-	if shot.window == .Anim_Check {
-		anim_check_open_window()
-	}
+	anim_check_shot_start()
 	weapon_shot_start()
 	hold_shot_start()
 	send_shot_start()

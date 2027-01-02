@@ -853,12 +853,20 @@ sway_main :: proc() {
 			label("Mesh", t.text, SIZE_SMALL, wrap = .None)
 			_ = checkbox("sway-show-bones", &s.camera.show_bones)
 			label("Skeleton", t.text, SIZE_SMALL, wrap = .None)
-			sway_soft_strip()
+			// Its buttons take a row of their own where they would run into the rest.
+			if element_width(clay.ID("sway-main")) >= px(592) {
+				sway_soft_strip()
+			}
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("sway-reset-view", "Reset view", size = SIZE_SMALL) {
 				keep := s.camera
 				s.camera = CAMERA_DEFAULT
 				s.camera.show_mesh, s.camera.show_bones = keep.show_mesh, keep.show_bones
+			}
+		}
+		if element_width(clay.ID("sway-main")) < px(592) {
+			if clay.UI()(mesh_strip()) {
+				sway_soft_strip()
 			}
 		}
 		canvas := clay.ID("sway-canvas")

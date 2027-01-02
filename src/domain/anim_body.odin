@@ -19,6 +19,8 @@ Anim_Contract :: struct {
 	// Limbs not named here keep what was found.
 	feet:   []string,
 	hands:  []string,
+	// Bones of limbs that do neither, whatever was found.
+	neither: []string,
 	// The whole body in kilograms; 0 for what its size gives.
 	kilos:  f32,
 	// Parts (limb slots, or trunk) that may be in each other.
@@ -210,7 +212,7 @@ anim_body :: proc(skeleton, standing: Skeleton, meshes: []Mesh, profile: Body_Pr
 // to be.
 @(private = "file")
 anim_limb_jobs :: proc(body: ^Anim_Body) {
-	if len(body.contract.feet) == 0 && len(body.contract.hands) == 0 {
+	if len(body.contract.feet) + len(body.contract.hands) + len(body.contract.neither) == 0 {
 		return
 	}
 	limbs := slice.clone(body.profile.limbs)
@@ -221,6 +223,8 @@ anim_limb_jobs :: proc(body: ^Anim_Body) {
 				limb.role, limb.contact_bone, limb.contact = .Leg, bone, DEFAULT_CONTACT
 			} else if anim_named(body.contract.hands, name) {
 				limb.role, limb.contact_bone = .Arm, -1
+			} else if anim_named(body.contract.neither, name) {
+				limb.role, limb.contact_bone = .Other, -1
 			}
 		}
 	}

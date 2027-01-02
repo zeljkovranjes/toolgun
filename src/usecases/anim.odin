@@ -27,8 +27,8 @@ Anim_Session :: struct {
 ANIM_CONTRACT_EXTENSION :: ".anim.json"
 
 // Opens a model, its ragdoll for the weights, and the clips in extra files or
-// folders besides its own.
-anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path, engine_path: string, allocator := context.allocator) -> (session: Anim_Session, error: string) {
+// folders besides its own; images reads its textures as well, to draw it.
+anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path, engine_path: string, allocator := context.allocator, images := false) -> (session: Anim_Session, error: string) {
 	context.allocator = allocator
 	opened: Ragdoll_Session
 	if strings.equal_fold(filepath.ext(path), ".bvh") {
@@ -37,7 +37,7 @@ anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path
 		opened.mapping, _ = retarget_detect(s, opened.source.skeleton, retarget_presets(s, context.temp_allocator))
 		opened.unit_meters = opened.source.skeleton.unit_meters
 	} else {
-		opened, error = ragdoll_open(s, path, engine_path)
+		opened, error = ragdoll_open(s, path, engine_path, images = images)
 	}
 	if error != "" {
 		return {}, error
@@ -204,10 +204,11 @@ anim_check_all :: proc(session: Anim_Session, takes: []domain.Anim_Take, allocat
 
 // ---- NAME.anim.json
 
-@(private = "file")
+// In the order of domain.Anim_Kind.
+@(private)
 LIMIT_KEYS := [?]string{"shake_mm", "jolt_mm", "slide_mm", "float_mm", "twist_deg", "floor_mm", "through_mm", "seam_mm", "join_mm", "balance_weights", "fall_mps2"}
 
-@(private = "file")
+@(private)
 limit_values :: proc(l: ^domain.Anim_Limits) -> [len(LIMIT_KEYS)]^f32 {
 	return {&l.shake, &l.jolt, &l.slide, &l.float, &l.twist, &l.floor, &l.through, &l.seam, &l.join, &l.balance, &l.fall}
 }
@@ -240,7 +241,7 @@ anim_contract_read :: proc(text: string, allocator := context.allocator) -> (con
 		v, _ := strconv.parse_f32(string(number))
 		return v
 	}
-	contract.feet, contract.hands = strings_of(doc, "feet"), strings_of(doc, "hands")
+	contract.feet, contract.hands, contract.neither = strings_of(doc, "feet"), strings_of(doc, "hands"), strings_of(doc, "neither")
 	contract.kilos = number_of(doc, "weight_kg")
 	if value, has := jsondoc.get(doc, "inside"); has {
 		pairs := make([dynamic][2]string)
@@ -330,6 +331,13 @@ anim_contract_text :: proc(session: Anim_Session, takes: []domain.Anim_Take, all
 	doc: jsondoc.Object
 	jsondoc.set(&doc, "feet", names(body, body.feet))
 	jsondoc.set(&doc, "hands", names(body, body.hands))
+	if len(body.contract.neither) > 0 {
+		neither: jsondoc.Array
+		for name in body.contract.neither {
+			append(&neither, name)
+		}
+		jsondoc.set(&doc, "neither", neither)
+	}
 	jsondoc.set(&doc, "weight_kg", number(body.kilos))
 	inside: jsondoc.Array
 	for pair in body.contract.inside {

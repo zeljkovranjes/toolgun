@@ -45,6 +45,8 @@ Custom_Draw :: union {
 	Motion_View_Draw,
 	Ragdoll_Draw,
 	Sway_Draw,
+	Anim_Draw,
+	Anim_Strip_Draw,
 	Lod_Draw,
 	Gibs_Draw,
 	Material_Draw,
@@ -147,6 +149,10 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					ragdoll_draw(box)
 				case Sway_Draw:
 					sway_draw(box)
+				case Anim_Draw:
+					anim_draw(box)
+				case Anim_Strip_Draw:
+					anim_strip_draw(box)
 				case Lod_Draw:
 					lod_draw(box)
 				case Gibs_Draw:
@@ -175,7 +181,7 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 	}
 }
 
-@(private = "file")
+@(private)
 fill_rounded :: proc(box: clay.BoundingBox, color: clay.Color, radius: f32) {
 	if radius <= 0 {
 		_ = sdl.SetRenderDrawColorFloat(ui.renderer, color.r / 255, color.g / 255, color.b / 255, color.a / 255)
