@@ -82,7 +82,12 @@ creature_with_six_legs_faces_its_head :: proc(t: ^testing.T) {
 			now := c.meshes[0].vertices[13*16*(which == 0 ? 2 : 1)]
 			testing.expectf(t, now.z > 0, "shape %d, turned %v: its head went from %v to %v", which, back, front, now)
 			w := domain.rig_wizard_make(nil)
-			if which != 0 || !testing.expect_value(t, domain.rig_creature_detect(w, c, .Insect), "") {
+			if !testing.expect_value(t, domain.rig_creature_detect(w, c, .Insect), "") {
+				continue
+			}
+			tail := domain.rig_anatomy_get(w.anatomy, which == 0 ? "tail_01" : "abdomen")
+			testing.expectf(t, tail.z < -30, "shape %d: its rear is at %v", which, tail)
+			if which != 0 {
 				continue
 			}
 			// The joints go up its neck, and the head's is at the skull.

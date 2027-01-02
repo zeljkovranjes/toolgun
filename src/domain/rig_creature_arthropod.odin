@@ -151,11 +151,13 @@ creature_arthropod :: proc(s: Creature_Shape, kind: Creature_Kind) -> []Rig_Bone
 	bones := make([dynamic]Rig_Bone, 0, 12 + target_pairs * 8)
 	root_idx := creature_add(&bones, "root", -1, body.root)
 
-	abd_parent := creature_add(&bones, "abdomen", root_idx, body.abdomen)
+	// What a tall animal has far behind its last legs is a tail, and hangs loose.
+	behind := creature_stands_tall(a.size) && z_coxa_min - body.abdomen_end.z > .25 * a.l ? [3]string{"tail_01", "tail_02", "tail_end"} : {"abdomen", "abdomen_1", "abdomen_end"}
+	abd_parent := creature_add(&bones, behind[0], root_idx, body.abdomen)
 	if body.has_abdomen_1 {
-		abd_parent = creature_add(&bones, "abdomen_1", abd_parent, body.abdomen_1)
+		abd_parent = creature_add(&bones, behind[1], abd_parent, body.abdomen_1)
 	}
-	creature_add(&bones, "abdomen_end", abd_parent, body.abdomen_end)
+	creature_add(&bones, behind[2], abd_parent, body.abdomen_end)
 
 	thorax_idx := creature_add(&bones, "thorax", root_idx, body.thorax)
 	head_parent := thorax_idx

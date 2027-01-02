@@ -358,8 +358,7 @@ public static class ToolgunTools
 		[Description( "Draw what toolgun_anim_check finds where and when it is." )] bool marks = false,
 		[Description( ExtraHelp )] string extra = "" )
 	{
-		var to = string.IsNullOrWhiteSpace( folder ) ? throw new ToolgunError( "Give folder" ) : folder.Trim();
-		var args = new List<string> { "anim", "film", Required( model, "model" ), "--to", Path.IsPathRooted( to ) ? to : Path.GetFullPath( Path.Combine( Cli.Project, to ) ) };
+		var args = new List<string> { "anim", "film", Required( model, "model" ), "--to", Work( folder ) };
 		if ( !string.IsNullOrWhiteSpace( clips ) )
 			args.AddRange( ["--clips", clips.Trim()] );
 		if ( !string.IsNullOrWhiteSpace( only ) )
@@ -454,6 +453,57 @@ public static class ToolgunTools
 		args.Add( fix ? "--fix" : "--check" );
 		args.AddRange( Cli.Split( extra ) );
 		return Cli.Run( args, writes: fix, findings: true );
+	}
+
+	[McpTool( "toolgun_hold" )]
+	[Description( "Put an item into a character's hands in a clip: a gun, a cup, a phone. In this order: step item makes a .hold_item.json from the item's model (where hands grip it, where it is used); step start reads the clip into a working folder; step fit finds when which hand holds it, with the item set; step save writes the clip with fitted hands and names the bone to put the item on. Clean up the folder afterwards. Runs toolgun hold." )]
+	public static Task<string> Hold(
+		[Description( "item, start, fit or save." )] string step,
+		[Description( "item: the item's model. start: the animation or the model with clips. " + PathHelp )] string file = "",
+		[Description( "start, fit, save: the working folder, absolute or relative to the project folder. Keep it out of Assets." )] string folder = "",
+		[Description( "fit, save: the .hold_item.json." )] string item = "",
+		[Description( "item: the new .hold_item.json. save: the new .fbx, .glb or .gltf. Relative to Assets." )] string output = "",
+		[Description( "start: the clip, when the file has several." )] string clip = "",
+		[Description( "item: where it is used: none, shoulder, eyes, mouth, ear or chest. Empty decides from the item." )] string use = "",
+		[Description( "item, save: replace a file that is there." )] bool overwrite = false,
+		[Description( ExtraHelp )] string extra = "" )
+	{
+		step = step?.Trim().ToLowerInvariant();
+		if ( step is not ("item" or "start" or "fit" or "save") )
+			throw new ToolgunError( "Give step: item, start, fit or save" );
+		var args = new List<string> { "hold", step };
+		if ( step is "item" or "start" )
+			args.Add( Required( file, "file" ) );
+		else
+			args.Add( Work( folder ) );
+		if ( step == "start" )
+			args.AddRange( ["--to", Work( folder )] );
+		else if ( step != "fit" )
+		{
+			if ( string.IsNullOrWhiteSpace( output ) )
+				throw new ToolgunError( "Give output" );
+			var extension = step == "item" ? ".hold_item.json" : Path.GetExtension( output.Trim() ) is ".glb" or ".gltf" ? Path.GetExtension( output.Trim() ) : ".fbx";
+			args.AddRange( ["--to", Cli.Output( output, extension )] );
+		}
+		if ( step is "fit" or "save" && !string.IsNullOrWhiteSpace( item ) )
+			args.AddRange( ["--item", Cli.Resolve( item )] );
+		if ( step == "start" && !string.IsNullOrWhiteSpace( clip ) )
+			args.AddRange( ["--clip", clip.Trim()] );
+		if ( step == "item" && !string.IsNullOrWhiteSpace( use ) )
+			args.AddRange( ["--use", use.Trim()] );
+		if ( overwrite )
+			args.Add( "--overwrite" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args, engine: step is "item" or "start", writes: step is "item" or "save" );
+	}
+
+	// A working folder, absolute or in the project.
+	static string Work( string folder )
+	{
+		if ( string.IsNullOrWhiteSpace( folder ) )
+			throw new ToolgunError( "Give folder" );
+		folder = folder.Trim();
+		return Path.IsPathRooted( folder ) ? folder : Path.GetFullPath( Path.Combine( Cli.Project, folder ) );
 	}
 
 	[McpTool( "toolgun_body" )]
@@ -559,7 +609,7 @@ public static class ToolgunTools
 	[McpTool( "toolgun_command" )]
 	[Description( "Run any other of toolgun's commands for assets on the open project, exactly as on the command line, e.g. 'retarget duo ...', 'hold fit ...', 'retarget stock --search walk'. Run it with 'COMMAND --help' first: each command prints its own options. Use the tool of its own where there is one." )]
 	public static Task<string> Command(
-		[Description( "The command and its arguments without 'toolgun'. Paths absolute, or relative to the project folder." )] string arguments )
+		[Description( "The command and its arguments without 'toolgun'. Paths absolute, or relative to the project folder; files that exist also relative to its Assets." )] string arguments )
 	{
 		var args = Cli.Split( arguments ).ToList();
 		if ( args.Count == 0 )
@@ -567,6 +617,10 @@ public static class ToolgunTools
 		// What publishes, installs, updates or starts programs is the user's to do.
 		if ( !AssetCommands.Contains( args[0] ) )
 			throw new ToolgunError( $"'{args[0]}' is not one of toolgun's commands for assets: {string.Join( ", ", AssetCommands )}" );
+		// Files by their path in Assets, as the other tools take them; a word alone may be a clip's name.
+		for ( var i = 1; i < args.Count; i++ )
+			if ( !args[i].StartsWith( '-' ) && args[i].Contains( '/' ) )
+				args[i] = Cli.Resolve( args[i] );
 		// Commands that take no install refuse the option.
 		return Cli.Run( args, engine: false );
 	}
