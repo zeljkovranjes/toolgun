@@ -525,7 +525,7 @@ guide prints the order of work for a whole new creature or person, and what each
 step has to reach: for an agent, or anybody, who is asked for more than one tool.
 
 anim check looks through a model's clips for what an eye would stop at: bones that
-tremble or jolt, feet that slide, float or twist while they stand, skin under the
+tremble, jolt or turn over from one frame to the next, feet that slide, float or twist while they stand, skin under the
 floor, limbs in each other or in the body (between frames too), loops that do not
 meet, and clips that begin or end in no other clip's pose. CLIPS are files or
 folders with more clips for the same skeleton: then those are checked and not the
@@ -535,7 +535,7 @@ never: neither). Exit 3 is a model or clip that could not be read.
 --save-contract writes NAME.anim.json beside the model (or the --contract file) with
 the feet, hands and clips as found; what the file says already stays as it is, and only
 what it lacks is added; a model without clips gets the rest. Correct it there: "feet" and "hands" (bones), "weight_kg",
-"inside" (pairs of parts that may touch), "limits" (shake_mm, jolt_mm, slide_mm,
+"inside" (pairs of parts that may touch), "limits" (shake_mm, jolt_mm, flip_deg, slide_mm,
 float_mm, twist_deg, floor_mm, through_mm, seam_mm, join_mm: a limit you set is
 exact) and per clip "loops", "starts" and "ends" (the clip it joins, or free),
 "uneven" (it stands on stairs or a ledge) and "ignore". "limbs" has each limb by its

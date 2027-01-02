@@ -10,6 +10,7 @@ import "../domain"
 ANIM_LIMIT_NAMES := [domain.Anim_Kind][2]string {
 	.Shake   = {"Trembling", "mm"},
 	.Jolt    = {"Jolts", "mm"},
+	.Flip    = {"Bones turned over", "deg"},
 	.Slide   = {"Sliding feet", "mm"},
 	.Float   = {"Feet above ground", "mm"},
 	.Twist   = {"Twisting feet", "deg"},

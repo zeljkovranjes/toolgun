@@ -172,7 +172,7 @@ anim_usual_limits :: proc(body: domain.Anim_Body) -> (values: [domain.Anim_Kind]
 	size := domain.anim_mm(body, body.size)
 	for &value, kind in values {
 		#partial switch kind {
-		case .Twist, .Balance, .Fall:
+		case .Flip, .Twist, .Balance, .Fall:
 		case:
 			value *= size
 		}

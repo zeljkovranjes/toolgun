@@ -10,6 +10,7 @@ import "../jsondoc"
 ANIM_KIND_NAMES := [domain.Anim_Kind]string {
 	.Shake   = "trembles",
 	.Jolt    = "jolts",
+	.Flip    = "turns over",
 	.Slide   = "slides",
 	.Float   = "floats",
 	.Twist   = "twists",
@@ -29,6 +30,8 @@ anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context
 		return fmt.aprintf("%s trembles by %.1f mm, %.2f to %.2f s", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, allocator = allocator)
 	case .Jolt:
 		return fmt.aprintf("%s jolts by %.0f mm at %.2f s", f.part, f.value, at, allocator = allocator)
+	case .Flip:
+		return fmt.aprintf("%s turns over: %.0f degrees between %.2f and %.2f s (most %.0f)", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, f.limit, allocator = allocator)
 	case .Slide:
 		return fmt.aprintf("foot %s slides %.0f mm while it stands, %.2f to %.2f s (most %.0f)", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, f.limit, allocator = allocator)
 	case .Float:
