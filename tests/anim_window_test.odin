@@ -54,10 +54,10 @@ anim_contract_goes_when_empty :: proc(t: ^testing.T) {
 	s := adapters.os_services()
 	path := join(folder, "dog.anim.json")
 	text, _ := usecases.anim_contract_change("", usecases.Anim_Kilos(30))
-	testing.expect_value(t, usecases.anim_contract_write(s, path, text), "")
+	contract_kept(t, usecases.anim_contract_write(s, path, text))
 	testing.expect(t, s.files.kind(path) == .File)
 	text, _ = usecases.anim_contract_change(text, usecases.Anim_Kilos(0))
-	testing.expect_value(t, usecases.anim_contract_write(s, path, text), "")
+	contract_kept(t, usecases.anim_contract_write(s, path, text))
 	testing.expect(t, s.files.kind(path) == .Missing)
 }
 

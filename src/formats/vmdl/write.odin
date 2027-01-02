@@ -414,11 +414,11 @@ splice_animations :: proc(text: string, entries: []Anim_Entry, replace: string, 
 }
 
 // An AnimFile an earlier run made, playing what this one did: its file, and the
-// children that came with it.
+// children that came with it or were found in it.
 @(private = "file")
 remade :: proc(text: string, a: Anim_Entry, newline: string) -> string {
 	a := a
-	return with_children(with_members(text, {{"source_filename", quoted(a.source)}}), a.note, has_note, has_children(a), newline, proc(w: ^Writer, data: rawptr) {
+	return with_children(with_members(text, {{"source_filename", quoted(a.source)}}), a.note, came_with_clip, has_children(a), newline, proc(w: ^Writer, data: rawptr) {
 		anim_children(w, (^Anim_Entry)(data)^)
 	}, &a)
 }

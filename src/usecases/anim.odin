@@ -4,7 +4,6 @@
 package usecases
 
 import "core:fmt"
-import "core:math"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -34,7 +33,7 @@ ANIM_CONTRACT_EXTENSION :: ".anim.json"
 
 // Where what the user says of a model is kept: beside it.
 anim_contract_path :: proc(path: string, allocator := context.allocator) -> string {
-	return fmt.aprintf("%s/%s%s", filepath.dir(path), filepath.stem(path), ANIM_CONTRACT_EXTENSION, allocator = allocator)
+	return strings.concatenate({path[:len(path) - len(filepath.ext(path))], ANIM_CONTRACT_EXTENSION}, allocator)
 }
 
 // What the contract beside a model says of its clips; nothing without one.
@@ -94,7 +93,8 @@ anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path
 	session.added, session.more = len(session.source.clips) - own, len(clip_files) > 0
 	session.contract = contract_path
 	if session.contract == "" {
-		session.contract = anim_contract_path(path)
+		// The source's path is whole: the one given may be a bare name.
+		session.contract = anim_contract_path(session.source.path)
 	}
 	contract: domain.Anim_Contract
 	data, ok := s.files.read_file(session.contract, context.temp_allocator)
@@ -375,15 +375,15 @@ anim_contract_text :: proc(session: Anim_Session, checked: []Anim_Checked, text 
 	context.allocator = context.temp_allocator
 	body := session.body
 	doc: jsondoc.Object
+	out = text
 	if strings.trim_space(text) != "" {
 		root, parse_error, ok := jsondoc.parse(text)
 		if !ok {
 			return "", strings.clone(parse_error, allocator)
 		}
 		doc, _ = root.(jsondoc.Object)
-	}
-	number :: proc(v: f32) -> jsondoc.Value {
-		return jsondoc.Number(fmt.tprintf("%v", math.round(v * 100) / 100))
+	} else {
+		out = "{}"
 	}
 	names :: proc(body: domain.Anim_Body, ends: []domain.Anim_Foot) -> jsondoc.Value {
 		list: jsondoc.Array
@@ -392,32 +392,24 @@ anim_contract_text :: proc(session: Anim_Session, checked: []Anim_Checked, text 
 		}
 		return list
 	}
-	add :: proc(into: ^jsondoc.Object, key: string, value: jsondoc.Value) {
-		if _, has := jsondoc.get(into^, key); !has {
-			jsondoc.set(into, key, value)
+	fits := true
+	add :: proc(out: ^string, fits: ^bool, within: jsondoc.Object, keys: []string, value: jsondoc.Value) {
+		if _, has := jsondoc.get(within, keys[len(keys) - 1]); !has && fits^ {
+			out^, fits^ = jsondoc.text_set(out^, keys, value)
 		}
 	}
-	// An object in the file, to be added to in its place.
 	inner :: proc(doc: jsondoc.Object, key: string) -> (object: jsondoc.Object) {
 		value, _ := jsondoc.get(doc, key)
 		object, _ = value.(jsondoc.Object)
 		return
 	}
-	put :: proc(doc: ^jsondoc.Object, key: string, value: jsondoc.Object) {
-		for &m in doc {
-			if strings.equal_fold(m.key, key) {
-				m.value = value
-				return
-			}
-		}
-		append(doc, jsondoc.Member{key, value})
-	}
-	add(&doc, "feet", names(body, body.feet))
-	add(&doc, "hands", names(body, body.hands))
-	add(&doc, "weight_kg", number(body.kilos))
-	add(&doc, "inside", jsondoc.Array{})
+	add(&out, &fits, doc, {"feet"}, names(body, body.feet))
+	add(&out, &fits, doc, {"hands"}, names(body, body.hands))
+	add(&out, &fits, doc, {"weight_kg"}, anim_number(body.kilos))
+	add(&out, &fits, doc, {"inside"}, jsondoc.Array{})
 	// Only limits of the user's own: one that stands here is meant as said.
-	add(&doc, "limits", jsondoc.Object{})
+	add(&out, &fits, doc, {"limits"}, jsondoc.Object{})
+	add(&out, &fits, doc, {"clips"}, jsondoc.Object{})
 	clips := inner(doc, "clips")
 	for c in checked {
 		about: jsondoc.Object
@@ -426,9 +418,9 @@ anim_contract_text :: proc(session: Anim_Session, checked: []Anim_Checked, text 
 			jsondoc.set(&about, "starts", string(""))
 			jsondoc.set(&about, "ends", string(""))
 		}
-		add(&clips, c.name, about)
+		add(&out, &fits, clips, {"clips", c.name}, about)
 	}
-	put(&doc, "clips", clips)
+	add(&out, &fits, doc, {"limbs"}, jsondoc.Object{})
 	limbs := inner(doc, "limbs")
 	found, _ := domain.body_limbs(body.skeleton, session.source.meshes, body.profile, session.mapping, body.contract.limbs)
 	for limb in found {
@@ -443,28 +435,28 @@ anim_contract_text :: proc(session: Anim_Session, checked: []Anim_Checked, text 
 			}
 		}
 		if !named {
-			jsondoc.set(&limbs, body.skeleton.bones[limb.chain[0]].name, about)
+			add(&out, &fits, limbs, {"limbs", body.skeleton.bones[limb.chain[0]].name}, about)
 		}
 	}
-	put(&doc, "limbs", limbs)
-	return jsondoc.to_string(doc, allocator), ""
+	if !fits {
+		return "", strings.clone(ANIM_CONTRACT_SHAPE, allocator)
+	}
+	return strings.clone(out, allocator), ""
 }
 
-// Writes what was found into the session's contract, beside what it has.
-anim_contract_save :: proc(s: Services, session: Anim_Session, checked: []Anim_Checked, engine_path: string) -> (error: string) {
+// Writes what was found into the session's contract, beside what it has; backup
+// is the copy of a file that was there and changes.
+anim_contract_save :: proc(s: Services, session: Anim_Session, checked: []Anim_Checked, engine_path: string) -> (backup: string, error: string) {
 	path := s.files.absolute_path(session.contract, context.temp_allocator)
 	if reason := protected(s, path, engine_path); reason != "" {
-		return reason
+		return "", reason
 	}
 	data, _ := s.files.read_file(path, context.temp_allocator)
 	text: string
 	if text, error = anim_contract_text(session, checked, string(data)); error != "" {
-		return fmt.aprintf("%s: %s", filepath.base(path), error)
+		return "", fmt.aprintf("%s: %s", filepath.base(path), error)
 	}
-	if text != string(data) && !s.files.write_file(path, transmute([]byte)text) {
-		return fmt.aprintf("cannot write %s", session.contract)
-	}
-	return ""
+	return anim_contract_write(s, path, text)
 }
 
 // What a contract says that this model has nothing of: a slip of the pen would

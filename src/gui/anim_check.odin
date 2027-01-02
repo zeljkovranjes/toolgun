@@ -175,6 +175,8 @@ Anim_Check_State :: struct {
 	// contract's, when they were looked at, and whether they changed.
 	watched:  [dynamic]string,
 	stamps:   [2]i64,
+	// The contract's as this window last wrote it, 0 before it did.
+	wrote:    i64,
 	looked:   u64,
 	changed:  bool,
 	// The install the shown model was read with.
@@ -428,12 +430,15 @@ anim_contract_text :: proc() -> string {
 anim_contract_put :: proc(text: string, recheck: bool) -> bool {
 	s := &app.anim_check
 	session := anim_session()
-	if error := usecases.anim_contract_write(app.services, session.contract, text); error != "" {
+	// A copy of the user's own, not of each step made here.
+	keep := s.wrote == 0 || anim_stamp({session.contract}) != s.wrote
+	if _, error := usecases.anim_contract_write(app.services, session.contract, text, keep); error != "" {
 		s.error = strings.clone(error, ui.ctx.allocator)
 		return false
 	}
 	// Written here, so not changed by someone else.
 	s.stamps[1] = anim_stamp({session.contract})
+	s.wrote = s.stamps[1]
 	s.error = ""
 	anim_contract_load()
 	if recheck {

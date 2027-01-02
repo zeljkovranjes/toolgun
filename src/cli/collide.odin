@@ -52,7 +52,7 @@ collide_check_command :: proc(s: usecases.Services, args: []string) -> int {
 // toolgun collide fit MODEL [--to NEW.vmdl] [--within CM] [--max-hulls N]
 // [--keep WORD,...] [--force] [--surface NAME] [--no-backup] [--dry-run]
 // [--json] [--engine DIR]: hulls that follow the mesh in place of a model's
-// collision, unless that is within the limit already.
+// collision, unless that is within the limit already and nothing else is asked for.
 // It is the LOD tool's collision, without levels.
 collide_fit_command :: proc(s: usecases.Services, args: []string) -> int {
 	parsed, error, ok := parse_arguments(args, {"to", "within", "max-hulls", "keep", "surface", "engine"}, 1, {"force", "no-backup", "dry-run", "json"})
@@ -106,11 +106,10 @@ collide_fit_command :: proc(s: usecases.Services, args: []string) -> int {
 	if problem := usecases.lod_keep_problem(session, options.keep); problem != "" {
 		return failure(problem)
 	}
-	if _, force := parsed.flags["force"]; !force {
-		if now, over, known := usecases.lod_collision_now(session, options.within); known && !over {
-			fmt.println(as_json ? presenters.collide_fits_json(session, now) : presenters.collide_fits_text(session, now))
-			return EXIT_OK
-		}
+	_, force := parsed.flags["force"]
+	if now, stays := usecases.lod_collision_stays(session, options, request.to, force); stays {
+		fmt.println(as_json ? presenters.collide_fits_json(session, now) : presenters.collide_fits_text(session, now))
+		return EXIT_OK
 	}
 	result := usecases.lod_build(session, options)
 	written, write_error := usecases.lod_write(s, session, result, request, engine_path)

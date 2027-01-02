@@ -55,6 +55,9 @@ Retarget_Source :: struct {
 	companion:    string,
 	// What could not be read (a prefab, a mesh file, a texture), for review.
 	notes:        []string,
+	// What is said where the body decides which way the file faces, not what the
+	// file states; "" where they agree.
+	turned:       string,
 	// The skeleton posed in its first clip's first frame when its rest does not
 	// stand (bones nil otherwise): what its body profile is read from.
 	standing:     domain.Skeleton,
@@ -103,6 +106,8 @@ Clip_Source :: struct {
 	additive:  bool,
 	// The model says the clip loops.
 	looping:   bool,
+	// The model plays the frames kept from the last to the first.
+	reversed:  bool,
 	// The frames a second the model plays it at, over the file's own; 0 for
 	// those.
 	fps:       f32,
@@ -151,6 +156,7 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 	case ".fbx":
 		source.kind = .FBX
 		scene, error = fbx.read(data, allocator, static_meshes)
+		source.turned = settle_front(&scene.skeleton, filepath.base(path))
 	case ".glb", ".gltf", ".vrm":
 		source.kind = .GLTF
 		folder := Folder_Loader{s, filepath.dir(path)}
@@ -187,7 +193,7 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 		scene, error = ant.read(data, read_companion(s, source.companion))
 	case ".obj":
 		source.kind = .OBJ
-		scene, error = open_obj(s, path, data, guess_up = !static_meshes)
+		scene, error = open_obj(s, path, data, guess_up = !static_meshes, unit = s.unit)
 	case:
 		return {}, fmt.aprintf("%s: not a file the retargeter reads (FBX, glTF, GLB, OBJ, BVH, VMDL, DMX, MDL, MMD, RenderWare or EA ANT)", filepath.base(path))
 	}
@@ -199,17 +205,17 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 	// files break (glTF's metres, FBX's centimetres): the body's size decides,
 	// and a note says so. Other files without one (DMX) keep 0, for the
 	// retargeter to match bodies by size.
-	if !scene.skeleton.unit_stated && len(scene.skeleton.bones) > 0 && (scene.skeleton.unit_meters > 0 || source.kind == .BVH) {
+	// What the user says of such a file goes before all of that.
+	if !scene.skeleton.unit_stated && (s.unit.meters > 0 || len(scene.skeleton.bones) > 0 && (scene.skeleton.unit_meters > 0 || source.kind == .BVH)) {
 		extent := domain.model_extent(scene.skeleton, scene.meshes)
 		size := max(extent.x, extent.y, extent.z)
-		unit := domain.body_unit(scene.skeleton, size)
-		switch {
-		case scene.skeleton.unit_meters <= 0:
-			append(&notes, fmt.aprintf("%s does not say its units: taken as %s, %.2f m across", filepath.base(path), domain.unit_name(unit, context.temp_allocator), size * unit))
-		case unit != scene.skeleton.unit_meters:
-			append(&notes, domain.unit_note(filepath.base(path), size, scene.skeleton.unit_meters, unit))
+		unit := domain.body_unit(scene.skeleton, size, s.unit)
+		if was := scene.skeleton.unit_meters; was <= 0 || unit != was {
+			append(&notes, domain.unit_note(filepath.base(path), size, was, unit, s.unit))
 		}
 		scene.skeleton.unit_meters = unit
+	} else if source.kind != .OBJ && s.unit.meters > 0 && scene.skeleton.unit_meters != s.unit.meters {
+		append(&notes, domain.unit_stated_note(filepath.base(path), scene.skeleton.unit_meters))
 	}
 	source.skeleton = scene.skeleton
 	source.clips = scene.clips
@@ -241,6 +247,21 @@ retarget_open_nested :: proc(s: Services, path: string, allocator: runtime.Alloc
 	}
 	source.notes = notes[:]
 	return source, ""
+}
+
+// An FBX states which way its front is, and exporters get that wrong where they
+// turn a model on its way out: a body with a clear front decides (body_front).
+// note says that it did.
+@(private = "file")
+settle_front :: proc(skeleton: ^domain.Skeleton, file: string) -> (note: string) {
+	front, clear := domain.body_front(skeleton^)
+	usual := domain.usual_front(skeleton.up_axis)
+	stated := skeleton.front == 0 ? usual : skeleton.front
+	if !clear || front == stated {
+		return
+	}
+	skeleton.front = front == usual ? 0 : front
+	return fmt.aprintf("%s says its front is %s, but the body in it faces %s: that is taken for its front", file, domain.axis_name(stated, context.temp_allocator), domain.axis_name(front, context.temp_allocator))
 }
 
 // Files that stay open while clips are read from them, so that one that holds
@@ -415,6 +436,9 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 	// with the clip.
 	name := clip.name != "" ? clip.name : source.clips[index].name
 	fitted := fit_clip(clip, own, source.skeleton, from)
+	if from.reversed {
+		fitted = domain.reverse_clip(fitted)
+	}
 	fitted.name = strings.clone(name)
 	return fitted, ""
 }
@@ -1196,6 +1220,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 				scene, scene_error = gltf.read(data, {load_relative, &folder}, context.allocator, static_meshes)
 			case:
 				scene, scene_error = fbx.read(data, context.allocator, static_meshes)
+				settle_front(&scene.skeleton, filepath.base(file))
 			}
 			if scene_error != "" {
 				append(notes, fmt.aprintf("%s: %s", render.filename, scene_error))
@@ -1311,7 +1336,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			info.frames, info.fps = take_length(s, file, a.take, info.fps)
 		}
 		append(&clips, info)
-		append(&clip_sources, Clip_Source{file = file, missing = file == "" ? a.source : "", note = a.note, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone, additive = a.additive, looping = a.looping, fps = max(a.fps, 0)})
+		append(&clip_sources, Clip_Source{file = file, missing = file == "" ? a.source : "", note = a.note, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone, additive = a.additive, looping = a.looping, reversed = a.reversed, fps = max(a.fps, 0)})
 	}
 	graph_skeleton := ""
 	for candidate in animation_graphs(s, source, doc) {
@@ -2352,7 +2377,7 @@ note_companion :: proc(source: ^Retarget_Source, notes: ^[dynamic]string) {
 // a model taller along Z than along Y upright, as a standing figure is; a
 // prop keeps the format's Y up (a long vehicle is not a tall one).
 @(private)
-open_obj :: proc(s: Services, path: string, data: []byte, guess_up := true) -> (scene: model.Scene, error: string) {
+open_obj :: proc(s: Services, path: string, data: []byte, guess_up := true, unit := domain.Unit_Said{}) -> (scene: model.Scene, error: string) {
 	services := s
 	files := obj.Files {
 		read = proc(data: rawptr, path: string) -> (bytes: []byte, ok: bool) {
@@ -2372,7 +2397,7 @@ open_obj :: proc(s: Services, path: string, data: []byte, guess_up := true) -> (
 		data = &services,
 	}
 	absolute := s.files.absolute_path(path, context.temp_allocator)
-	c, read_error := obj.read_character(data, filepath.stem(path), absolute, files, guess_up = guess_up)
+	c, read_error := obj.read_character(data, filepath.stem(path), absolute, files, guess_up = guess_up, unit_said = unit.meters * 100)
 	if read_error != "" {
 		return {}, read_error
 	}

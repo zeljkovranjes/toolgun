@@ -98,7 +98,7 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	unit := source.kind == .VMDL ? domain.INCH_METERS : source.skeleton.unit_meters
 	if unit <= 0 {
 		extent := domain.model_extent(source.skeleton, source.meshes)
-		unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z))
+		unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z), s.unit)
 	}
 	session.unit_meters = unit
 	session.node_scale = source.kind == .VMDL ? source.model_scale : 1

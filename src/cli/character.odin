@@ -49,6 +49,8 @@ Character_Request :: struct {
 	allow:                         bool,
 	// The profile was left to toolgun.
 	guessed:                       bool,
+	// The mesh's, not that of the clips.
+	unit:                          domain.Unit_Said,
 }
 
 // A character that was begun: its folder holds which steps are done and what
@@ -82,8 +84,12 @@ character_command :: proc(s: usecases.Services, args: []string) -> int {
 	if creature, _ := presenters.rig_creature_from_cli(profile); chosen && !human && creature == .None {
 		return usage_error(unknown_word("profile", profile, presenters.rig_profile_words(context.temp_allocator), every = true))
 	}
+	s := s
+	unit := s.unit
+	s.unit = {}
 	// Every step frees the temporary memory it used.
 	r := Character_Request {
+		unit    = unit,
 		file    = s.files.absolute_path(parsed.positional[0], context.allocator),
 		to      = s.files.absolute_path(to, context.allocator),
 		profile = strings.clone(profile),
@@ -231,6 +237,8 @@ character_step :: proc(s: usecases.Services, r: Character_Request, step: Charact
 			append(&list, "--allow-deformation-errors")
 		}
 		_ = s.files.remove_all(rigged)
+		s := s
+		s.unit = r.unit
 		return run_step(s, rig_command, list[:], r.engine) == EXIT_OK
 	case .Face:
 		return run_step(s, face_command, {"transfer", r.head, rigged, "--to", r.to}, r.engine) == EXIT_OK
@@ -350,7 +358,7 @@ character_steps :: proc(s: usecases.Services, r: Character_Request) -> []Charact
 	}
 	steps := make([dynamic]Character_Step)
 	why := r.guessed && r.profile == "auto" ? ": it does not look like a person (--profile human-male if it is one)" : ""
-	append(&steps, Character_Step{.Rig, "", fmt.aprintf("rig %s as %s%s", filepath.base(r.file), r.profile, why), fmt.aprintf("rig %s %s%s%s", r.profile, state(s, r.file), r.allow ? " allow" : "", r.head != "" ? " for a face" : "")})
+	append(&steps, Character_Step{.Rig, "", fmt.aprintf("rig %s as %s%s", filepath.base(r.file), r.profile, why), fmt.aprintf("rig %s %s%s%s%s", r.profile, state(s, r.file), r.allow ? " allow" : "", r.head != "" ? " for a face" : "", r.unit == {} ? "" : fmt.tprintf(" %v", r.unit))})
 	if r.head != "" {
 		append(&steps, Character_Step{.Face, "", fmt.aprintf("face shapes from %s", filepath.base(r.head)), fmt.aprintf("face %s", s.files.kind(r.head) == .File ? state(s, r.head) : r.head)})
 	}

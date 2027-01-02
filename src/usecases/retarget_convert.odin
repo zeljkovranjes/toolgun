@@ -281,9 +281,6 @@ Convert_Result :: struct {
 @(private = "file")
 Convert_Maker :: struct {
 	progress:  ^Progress,
-	// Whether each clip loops, where that is asked for or the model's contract
-	// says it.
-	loops:     []Maybe(bool),
 	from:      Retarget_Rig,
 	presets:   []domain.Preset,
 	preset:    string,
@@ -445,10 +442,9 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 
 	maker := new(Convert_Maker, context.temp_allocator)
 	finish_loop: Maybe(bool)
-	rules, _ := anim_rules_said(s, model_path)
-	maker^ = {loops = make([]Maybe(bool), len(clips)), from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1, source_range = request.source_range, progress = request.progress}
+	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1, source_range = request.source_range, progress = request.progress}
 	defer virtual.arena_destroy(&maker.made)
-	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip
+	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, loops: Maybe(bool), allocator := context.allocator) -> Finished_Clip
 	if f, given := request.finish.?; given {
 		if request.no_motion_extraction && (f.root_motion == .Auto || f.root_motion == .Extract) {
 			f.root_motion = .Keep
@@ -466,12 +462,6 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		}
 		result.written = {vmdl = model_path, clips = planned, notes = source.notes}
 		return
-	}
-	for c, k in clips {
-		maker.loops[k] = finish_loop
-		if finish_loop == nil {
-			maker.loops[k] = anim_rule_loops(rules, {c.as_name, domain.sanitize_clip_name(c.as_name, context.temp_allocator)})
-		}
 	}
 	graph_of := request.graph_of
 	if graph_of == "" && made && target.kind == .VMDL {
@@ -564,7 +554,7 @@ convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: 
 // model's skeleton, what the motion is, how good the result is, and its keys
 // reduced when asked.
 @(private = "file")
-convert_finish :: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> (finished: Finished_Clip) {
+convert_finish :: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, loops: Maybe(bool), allocator := context.allocator) -> (finished: Finished_Clip) {
 	maker := (^Convert_Maker)(data)
 	rig := &maker.onto
 	hips := rig.mapping.bones[.Hips]
@@ -572,7 +562,7 @@ convert_finish :: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_
 	c.finished = true
 	c.motion = domain.classify_motion(model.skeleton, rig.profile, hips, clip, maker.options.contacts, standing = model.standing)
 	options := maker.finish
-	said, is_said := maker.loops[k].?
+	said, is_said := loops.?
 	if is_said && !said {
 		// Its end is not to be blended into its beginning either.
 		options.loop = .Off

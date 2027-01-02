@@ -364,17 +364,24 @@ reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
 	rig_import_warn(character, warning)
 }
 
-// A unit the file does not state is one the body's size allows, as it is for
-// whatever else opens the file (body_unit). A note says what it was taken for.
-rig_settle_unit :: proc(character: ^Rig_Character, file: string) {
+// A unit the file does not state is the one the user says, else one the body's
+// size allows, as it is for whatever else opens the file (body_unit). A note says
+// what it was taken for, and that of a size few bodies have.
+rig_settle_unit :: proc(character: ^Rig_Character, file: string, said := Unit_Said{}, person := false) {
 	was := character.source_unit_cm / 100
 	if character.source_unit_stated || was <= 0 {
+		if said.meters > 0 && said.meters != was {
+			rig_import_warn(character, unit_stated_note(file, was))
+		}
 		return
 	}
 	extent := rig_character_maximum(character) - rig_character_minimum(character)
 	size := max(extent.x, extent.y, extent.z) / character.source_unit_cm
-	unit := body_unit({unit_meters = was}, size)
+	unit := body_unit({unit_meters = was}, size, said, person)
 	if unit == was {
+		if note := unit_size_note(file, size, unit); note != "" && said == {} {
+			rig_import_warn(character, note)
+		}
 		return
 	}
 	factor := unit / was
@@ -392,7 +399,7 @@ rig_settle_unit :: proc(character: ^Rig_Character, file: string) {
 		}
 	}
 	character.source_unit_cm *= factor
-	rig_import_warn(character, unit_note(file, size, was, unit))
+	rig_import_warn(character, unit_note(file, size, was, unit, said))
 }
 
 @(private = "file")

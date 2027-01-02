@@ -103,6 +103,11 @@ HIT_BACK :: f32(.5)
 @(private = "file")
 HIT_AFTER :: f32(.08)
 
+// The least share of how fast its skin moves that the bone itself does: the flank
+// over a leg is drawn along by it, and strikes nothing when the leg stops.
+@(private = "file")
+HIT_OWN :: f32(.5)
+
 // A bone whose skin rests this close to the ground (a share of the body's
 // height) is a foot, where there are feet, whatever it hangs on.
 @(private = "file")
@@ -496,6 +501,8 @@ anim_hits :: proc(body: Anim_Body, take: Anim_Take, events, near: ^[dynamic]Anim
 		}
 		return take.skin[frame * len(body.outline) + point]
 	}
+	rest := make([]Transform, n, context.temp_allocator)
+	model.rest_world(body.skeleton, rest)
 	speeds := make([]f32, frames - 1, context.temp_allocator)
 	before := anim_frames(take, HIT_BEFORE)
 	from := 0
@@ -538,6 +545,12 @@ anim_hits :: proc(body: Anim_Body, take: Anim_Take, events, near: ^[dynamic]Anim
 			// Put somewhere else between two frames is no move.
 			if linalg.length(place(body, take, bone, point, f) - place(body, take, bone, point, f - 1)) < .25 * step {
 				continue
+			}
+			if point >= 0 {
+				at := model.transform_point(model.transform_inverse(rest[bone]), body.outline[point].rest)
+				if linalg.length(model.transform_point(take.world[(f + 1) * n + bone], at) - model.transform_point(take.world[f * n + bone], at)) < HIT_OWN * step {
+					continue
+				}
 			}
 			way := (place(body, take, bone, point, f + 1) - place(body, take, bone, point, f)) / step
 			for g in f + 1 ..= min(f + stop, frames - 2) {

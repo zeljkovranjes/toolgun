@@ -267,7 +267,7 @@ event_sound :: proc(s: Services, model_path, sound: string, notes: ^[dynamic]str
 	if s.files.kind(file) != .File {
 		return "", fmt.aprintf("there is no %s, in %s or here", sound, layout.root)
 	}
-	if !strings.has_prefix(file, strings.concatenate({root, "/"}, context.temp_allocator)) {
+	if !domain.path_inside(file, root) {
 		return "", fmt.aprintf("%s is not in the project: put it under %s first", sound, layout.root)
 	}
 	stem := file[len(root) + 1:len(file) - len(filepath.ext(file))]

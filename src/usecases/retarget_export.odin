@@ -156,11 +156,16 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	// As retarget_open settled it; a file it leaves without one (DMX) is
 	// sized by the same rule here, and the note says so.
 	unit := source.skeleton.unit_meters
+	extent := domain.model_extent(source.skeleton, source.meshes)
+	size := max(extent.x, extent.y, extent.z)
+	if unit > 0 && !source.skeleton.unit_stated && s.unit == {} && len(source.skeleton.bones) > 0 {
+		if note := domain.unit_size_note(filepath.base(source.path), size, unit); note != "" {
+			append(&notes, note)
+		}
+	}
 	if unit <= 0 {
-		extent := domain.model_extent(source.skeleton, source.meshes)
-		size := max(extent.x, extent.y, extent.z)
-		unit = domain.body_unit(source.skeleton, size)
-		append(&notes, fmt.aprintf("%s does not say its units: taken as %s, %.2f m across", filepath.base(source.path), domain.unit_name(unit, context.temp_allocator), size * unit))
+		unit = domain.body_unit(source.skeleton, size, s.unit)
+		append(&notes, domain.unit_note(filepath.base(source.path), size, 0, unit))
 	}
 
 	// Clips: the ones asked for, under names ModelDoc takes and no two alike.
@@ -539,7 +544,8 @@ Append_Request :: struct {
 Clip_Maker :: struct {
 	data:   rawptr,
 	make:   proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (clip: domain.Clip, error: string),
-	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip,
+	// loops is whether the clip is to loop, where that is said.
+	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, loops: Maybe(bool), allocator := context.allocator) -> Finished_Clip,
 }
 
 // A clip as a maker's finish leaves it: the frames to write, whether it
@@ -929,6 +935,9 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	remade, swapped := 0, 0
 	for e in entries {
 		remade += int(e.remade)
+		if e.remade && vmdl.has_found_sounds(text, e.name) {
+			append(&notes, fmt.aprintf("the sounds toolgun anim events found in %s were of its old frames and go: run anim events --write again", e.name))
+		}
 		swapped += int(e.swapped)
 	}
 	note := fmt.aprintf("%d clips added", len(entries) + len(variants) - remade)
@@ -991,9 +1000,15 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		if root, placed := want.root.?; placed {
 			carried = domain.place_root(target.skeleton, carried, markup.mapping, markup.profile, root.facing, root.original_turn, root.original_place, context.temp_allocator)
 		}
+		// What is said of the clip by the name it has in the model, or by the one
+		// asked for where that only was made one ModelDoc takes.
+		loops := request.loop
+		if loops == nil {
+			loops = anim_rule_loops(rules, {clips[k].name, clips[k].renamed ? "" : want.as_name})
+		}
 		finished := Finished_Clip{clip = carried}
 		if request.maker.finish != nil {
-			finished = request.maker.finish(request.maker.data, k, carried, target, context.temp_allocator)
+			finished = request.maker.finish(request.maker.data, k, carried, target, loops, context.temp_allocator)
 			carried = finished.clip
 		} else {
 			finished.looping = domain.clip_loops(target.skeleton, carried)
@@ -1005,11 +1020,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				finished.extract.rz = true
 			}
 		}
-		if want_loop, said := request.loop.?; said {
-			finished.looping = want_loop
-		} else if yes, in_contract := anim_rule_loops(rules, {clips[k].name}).?; in_contract {
-			finished.looping = yes
-		}
+		finished.looping = loops.? or_else finished.looping
 		clips[k].frames, clips[k].fps = carried.frames, carried.fps
 		clips[k].looping, entries[k].looping = finished.looping, finished.looping
 		entries[k].footsteps, entries[k].foot_phases = clip_events(&markup, carried, contact_options, known = finished.steps)

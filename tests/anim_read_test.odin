@@ -124,7 +124,7 @@ anim_contract_is_added_to :: proc(t: ^testing.T) {
 	usecases.anim_reader_start(&reader, s, session, clips)
 	defer usecases.anim_reader_end(&reader)
 	checked, _ := usecases.anim_check_clips(&reader, false)
-	testing.expect_value(t, usecases.anim_contract_save(s, session, checked, ""), "")
+	contract_kept(t, usecases.anim_contract_save(s, session, checked, ""))
 	value, parse_error, _ := jsondoc.parse(read_text(contract))
 	testing.expect_value(t, parse_error, "")
 	own, _, _ := jsondoc.parse(OWN)
@@ -143,7 +143,7 @@ anim_contract_is_added_to :: proc(t: ^testing.T) {
 	testing.expect_value(t, list[2].key, "sway_1")
 	// Once more changes nothing.
 	before := read_text(contract)
-	testing.expect_value(t, usecases.anim_contract_save(s, session, checked, ""), "")
+	contract_kept(t, usecases.anim_contract_save(s, session, checked, ""))
 	testing.expect_value(t, read_text(contract), before)
 }
 
@@ -197,4 +197,64 @@ anim_tells_clips_of_one_name_apart :: proc(t: ^testing.T) {
 	put_file(t, file, string(dmx.write_animation(stranger, longer, "anything")))
 	_, error = usecases.anim_open(s, path, {file}, "", "")
 	testing.expectf(t, strings.contains(error, "none of"), "%s", error)
+}
+
+@(private = "file")
+stood_in: string
+
+// As the system gives a bare name in the folder worked in.
+@(private = "file")
+from_folder :: proc(path: string, allocator: runtime.Allocator) -> string {
+	return strings.contains(path, "/") || strings.contains(path, "\\") ? adapters.os_services().files.absolute_path(path, allocator) : strings.concatenate({stood_in, "/", path}, allocator)
+}
+
+// A model named alone, in its own folder, has the contract beside it; what is
+// added to that leaves the user's comments, and the file as it was is kept.
+@(test)
+anim_contract_of_a_bare_name_keeps_its_comments :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	s := adapters.os_services()
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	path := many_clips(t, s, folder, "beast.glb", 2)
+	OWN :: `{
+  // the paws, measured by hand
+  "feet": ["foot_1_L", "foot_1_R"],
+  "weight_kg": 30.0, // with fur
+  "clips": {"sway_0": {"loops": false}}
+}
+`
+	contract := join(folder, "beast.anim.json")
+	put_file(t, contract, OWN)
+	stood_in = folder
+	s.files.absolute_path = from_folder
+	_ = path
+	session, error := usecases.anim_open(s, "beast.glb", nil, "", "")
+	if !testing.expect_value(t, error, "") {
+		return
+	}
+	testing.expect_value(t, session.body.kilos, 30)
+	testing.expect(t, session.found && slashed(session.contract) == slashed(contract), session.contract)
+	reader: usecases.Anim_Reader
+	clips, _ := usecases.anim_chosen(session, nil)
+	usecases.anim_reader_start(&reader, s, session, clips)
+	defer usecases.anim_reader_end(&reader)
+	checked, _ := usecases.anim_check_clips(&reader, false)
+	testing.expect(t, len(checked) == 2 && !checked[0].loops, "the contract says it does not loop")
+
+	backup := contract_kept(t, usecases.anim_contract_save(s, session, checked, ""))
+	now := read_text(contract)
+	for line in ([?]string{"  // the paws, measured by hand\n  \"feet\": [\"foot_1_L\", \"foot_1_R\"],\n", "\"weight_kg\": 30.0, // with fur\n", "\"sway_0\": {\"loops\": false}", "\"sway_1\""}) {
+		testing.expectf(t, strings.contains(now, line), "%s is not in\n%s", line, now)
+	}
+	_, parse_error, _ := jsondoc.parse(now)
+	testing.expect_value(t, parse_error, "")
+	testing.expect(t, strings.has_suffix(backup, ".bak") && read_text(backup) == OWN, "no copy of the file as it was")
+	testing.expect_value(t, contract_kept(t, usecases.anim_contract_save(s, session, checked, "")), "")
+
+	// A window's change, and the last thing said taken out again.
+	marked, _ := usecases.anim_contract_change(OWN, usecases.Anim_Meant{"Sway_0", .Slide, true})
+	testing.expect(t, strings.contains(marked, "// with fur") && strings.contains(marked, `{"loops": false, "ignore": ["slide"]}`), marked)
+	back, _ := usecases.anim_contract_change(marked, usecases.Anim_Meant{"sway_0", .Slide, false})
+	testing.expect_value(t, back, OWN)
 }

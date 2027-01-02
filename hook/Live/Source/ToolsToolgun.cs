@@ -619,7 +619,7 @@ public static class ToolgunTools
 		// The files it reads by their path in Assets, as the other tools take them. What other
 		// options are given stays as it is: a sound or a material is written into the model so.
 		for ( var i = 1; i < args.Count; i++ )
-			if ( args[i].Contains( '/' ) && !args[i].StartsWith( '-' ) && (!args[i - 1].StartsWith( "--" ) || ReadOptions.Contains( args[i - 1] )) )
+			if ( args[i].Contains( '/' ) && !args[i].StartsWith( '-' ) && (!TakesValue( args, i - 1 ) || ReadOptions.Contains( args[i - 1] )) )
 				args[i] = Cli.Resolve( args[i] );
 		// Commands that take no install refuse the option.
 		return Cli.Run( args, engine: false );
@@ -748,6 +748,31 @@ public static class ToolgunTools
 
 	// The options that name a file to read.
 	static readonly string[] ReadOptions = ["--append", "--contract", "--face", "--item", "--target"];
+
+	// The options that stand alone: what follows one is an argument of its own. One that is
+	// not here is taken to have a value, which then stays as it is.
+	static readonly HashSet<string> Switches =
+	[
+		"--all", "--allow-deformation-errors", "--animation-only", "--bench", "--capsules", "--check", "--clear", "--compare", "--compile",
+		"--compile-all", "--dedupe", "--drop-extra-bones", "--dry-run", "--duplicates", "--exact", "--extract", "--eye-auto", "--fbx", "--fit-collision",
+		"--fix", "--force", "--glb", "--gmod-compat", "--grip-auto", "--hand-prior", "--in-place", "--joint-volume", "--json", "--keep-hitboxes",
+		"--limbs-only", "--list", "--marks", "--match-height", "--materials", "--meshopt", "--mirror", "--models", "--new-skin", "--no-alpha",
+		"--no-backup", "--no-cache", "--no-floor-contact", "--no-footsteps", "--no-graph", "--no-grip", "--no-hitboxes", "--no-ik", "--no-lods",
+		"--no-motion-extraction", "--no-names", "--no-presets", "--no-ragdoll", "--no-source-tracks", "--no-travel", "--no-travel-scale", "--overwrite",
+		"--proportion-trick-source", "--prove", "--quarantine-shared", "--ragdoll", "--reach", "--reencode", "--replace", "--replace-ragdoll", "--reverse",
+		"--save", "--save-contract", "--scale-auto", "--stats-auto", "--stock-download", "--strip-rig", "--summary", "--sway", "--target", "--timing",
+		"--tris", "--tune", "--undo", "--vmdl", "--weapon-compatible", "--write", "--yes", "--z-up"
+	];
+
+	static bool TakesValue( List<string> args, int at )
+	{
+		var word = args[at];
+		// A graph's path elsewhere.
+		if ( word == "--graph" )
+			return !(args[0] == "retarget" && args[1] == "convert");
+		return word.StartsWith( "--" ) && !word.Contains( '=' ) && !Switches.Contains( word );
+	}
+
 	static string Given( string text, string name ) => string.IsNullOrWhiteSpace( text ) ? throw new ToolgunError( $"Give {name}" ) : text;
 
 	// A path the tool must have, resolved.

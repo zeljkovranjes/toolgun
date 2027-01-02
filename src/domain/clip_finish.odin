@@ -232,6 +232,13 @@ reverse_clip :: proc(clip: Clip, allocator := context.allocator) -> Clip {
 		copy(out.rotations[f * n:][:n], clip.rotations[g * n:][:n])
 		copy(out.scales[f * n:][:n], clip.scales[g * n:][:n])
 	}
+	if len(clip.morphs) > 0 {
+		out.morphs = slice.clone(clip.morphs, allocator)
+		for &track in out.morphs {
+			track.weights = slice.clone(track.weights, allocator)
+			slice.reverse(track.weights)
+		}
+	}
 	return out
 }
 
