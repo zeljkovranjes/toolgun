@@ -38,6 +38,10 @@ OVERLAYS := [?]string {
 	"clip-editor-overlay", "smart-port-overlay", "setup-overlay", "update-overlay", "toolgun-overlay",
 }
 
+// Time lines, whose marks lie on their pieces.
+@(private = "file")
+BARS := [?]string{"hold-strip"}
+
 // What a sweep puts into the foot of a tool.
 Sweep_Foot :: enum {
 	Own,
@@ -52,7 +56,7 @@ watch: layout.Watch
 layout_watch_start :: proc() {
 	if shot.layout != "" && ui.kind == shot.window {
 		watch.overlays = OVERLAYS[:]
-		watch.bars = {"hold-strip"}
+		watch.bars = BARS[:]
 		context.allocator = windows[.Main].ctx.allocator
 		layout.watch_start(&watch)
 	}
