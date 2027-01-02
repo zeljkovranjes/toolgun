@@ -331,7 +331,7 @@ stock_list :: proc() {
 	if row() {
 		heading("Stock clips")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if close_button("stock-close") || p.open && !ui.inert && act(.Close) {
+		if close_button("stock-close") {
 			stock_picker_close()
 			return
 		}

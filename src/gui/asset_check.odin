@@ -5,7 +5,6 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 
-import sdl "vendor:sdl3"
 
 import ac "../domain/assetcheck"
 import "../formats/model"
@@ -342,6 +341,16 @@ asset_check_fixable :: proc() -> []int {
 	if report == nil || !asset_check_current() || report.contract != "" {
 		return nil
 	}
+	s := &app.asset_check
+	// As the list has them, without what its search hides.
+	if s.ordered == raw_data(report.findings) && len(s.order) == len(report.findings) {
+		for k in s.list.found {
+			if i := s.order[k]; report.findings[i].fix.kind != .None && asset_check_shown(report.findings[i]) {
+				append(&out, i)
+			}
+		}
+		return out[:]
+	}
 	for f, i in report.findings {
 		if f.fix.kind != .None && asset_check_shown(f) {
 			append(&out, i)
@@ -456,7 +465,7 @@ asset_check_frame :: proc() {
 		copy_text(asset_check_command())
 	case act(.Again):
 		asset_check_scan()
-	case len(app.asset_check.confirm) > 0 && key_pressed(sdl.K_ESCAPE):
+	case len(app.asset_check.confirm) > 0 && act_cancel():
 		clear(&s.confirm)
 	case act(.Main):
 		if len(s.confirm) > 0 {
@@ -578,12 +587,7 @@ asset_check_main :: proc() {
 			if side_foot() {
 				asset_check_outcome()
 				foot_state(busy)
-				fixable := 0
-				if report != nil && !s.model_mode {
-					for f in report.findings {
-						fixable += f.fix.kind != .None && asset_check_shown(f) ? 1 : 0
-					}
-				}
+				fixable := report != nil && !s.model_mode ? len(asset_check_fixable()) : 0
 				switch {
 				case len(s.confirm) > 0:
 					if button("check-cancel", "Cancel") {
@@ -651,10 +655,10 @@ asset_check_list :: proc(report: ^usecases.Asset_Check_Report) {
 			}
 		}
 		list_shut(&v)
-		if list_chosen(&v, &at) || at < 0 && v.list.matches > 0 {
+		if list_chosen(&v, &at) || at < 0 && len(v.list.found) > 0 {
 			s.finding = at >= 0 ? s.order[at] : -1
 		}
-		if v.list.matches == 0 && len(v.list.filter.text) == 0 && len(report.findings) > 0 && link("check-reset", "Show all") {
+		if len(v.list.found) == 0 && len(v.list.filter.text) == 0 && len(report.findings) > 0 && link("check-reset", "Show all") {
 			s.only_fixable, s.hidden = false, {}
 		}
 	}
@@ -717,8 +721,8 @@ asset_check_head :: proc(_: rawptr, first: int) {
 	report := asset_check_report()
 	kind := report.findings[s.order[first]].kind
 	chosen := make([dynamic]int, context.temp_allocator)
-	for f, i in report.findings {
-		if f.kind == kind && f.fix.kind != .None && asset_check_shown(f) {
+	for i in asset_check_fixable() {
+		if report.findings[i].kind == kind {
 			append(&chosen, i)
 		}
 	}

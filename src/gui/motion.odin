@@ -2280,7 +2280,7 @@ motion_frame :: proc() {
 		s.choosing, s.recording = false, false
 	case s.swapping && key_pressed(sdl.K_ESCAPE):
 		s.swapping = false
-	case !ui.text_field && (key_pressed(sdl.K_SPACE, CTRL) || key_pressed(sdl.K_SPACE)):
+	case act(.Play), !ui.text_field && key_pressed(sdl.K_SPACE, CTRL):
 		motion_play()
 	}
 	t := ui.theme

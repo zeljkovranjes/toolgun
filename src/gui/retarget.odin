@@ -1616,6 +1616,11 @@ convert_text :: proc(count: int) -> string {
 			return fmt.tprintf("Add %d to my character", count)
 		}
 		return fmt.tprintf("Add %d (%d clips) to my character", rows, count)
+	case len(app.retarget.extras.batch) > 0:
+		if count == 0 {
+			return fmt.tprintf("Convert %s", presenters.plural(len(app.retarget.extras.batch), "file", "files"))
+		}
+		return fmt.tprintf("Convert %s and %s", presenters.plural(count, "clip", "clips"), presenters.plural(len(app.retarget.extras.batch), "file", "files"))
 	case count > 0:
 		return fmt.tprintf("Convert %s", presenters.plural(count, "clip", "clips"))
 	}

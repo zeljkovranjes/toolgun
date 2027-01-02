@@ -48,6 +48,10 @@ scroll_bars_end :: proc() {
 // Takes a press on a bar before anything under it, and drags it.
 scroll_bars_drag :: proc() {
 	if !ui.down {
+		if ui.bar != 0 {
+			// Letting go of a bar is no click on what is under it.
+			ui.released = false
+		}
 		ui.bar = 0
 	}
 	if ui.pressed && !ui.inert {
@@ -60,6 +64,8 @@ scroll_bars_drag :: proc() {
 				inside := ui.pointer.y >= b.thumb.y && ui.pointer.y <= b.thumb.y + b.thumb.height
 				ui.bar, ui.bar_at = b.id, inside ? ui.pointer.y - b.thumb.y : b.thumb.height / 2
 				ui.pressed = false
+				ui.released &&= ui.down
+				clear(&ui.pressed_on)
 			}
 			break
 		}

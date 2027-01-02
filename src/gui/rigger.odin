@@ -1484,7 +1484,7 @@ rigger_frame :: proc() {
 		ui.scrubbing, s.dock.point_scrub = 0, 0
 		rigger_undo(false)
 		clear(&s.redo)
-	case ui.scrubbing == 0 && ui.work.editing == 0 && key_pressed(sdl.K_ESCAPE):
+	case ui.scrubbing == 0 && ui.work.editing == 0 && act_cancel():
 		switch {
 		case s.loading != nil || s.working != nil || s.saving != nil:
 			rigger_cancel()
@@ -2495,7 +2495,7 @@ issues_list :: proc(report: domain.Rig_Validation_Report) {
 		rigger_look_at(report.issues[order[selected]].role)
 	}
 	if changed {
-		rigger_reveal(clay.ID("rigger-inspector", u32(Rigger_Step.Rig)), clay.ID("rigger-issue", u32(selected)))
+		rigger_reveal(clay.ID("rigger-inspector", u32(rigger_page(.Rig))), clay.ID("rigger-issue", u32(selected)))
 	}
 	if clay.UI(list_id)({
 		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},

@@ -241,7 +241,7 @@ foot_work :: proc(id, text: string, done, total: int) -> (stop: bool) {
 			}
 			label(line, ui.theme.text, SIZE_SMALL, wrap = .None)
 		}
-		stop = link(id, "Stop", size = SIZE_SMALL)
+		stop = link(id, "Stop", size = SIZE_SMALL) || act_cancel()
 		act_tip(clay.ID(id), .Close)
 	}
 	progress_bar(total > 1 ? done * 1000 / total : -1)
@@ -430,10 +430,14 @@ work_file :: proc(path: string, otherwise := "") {
 	eid := clay.ID("work-file")
 	if clay.UI(eid)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}, clip = {horizontal = true}}) {
 		name := path != "" ? filepath.base(path) : otherwise
+		// The tip is about the name, not about the empty room beside it.
+		named := clay.ID("work-file", 1)
 		if room := element_width(eid); name != "" && room > 0 {
-			label(elide_middle(name, .Regular, pxu(SIZE_BODY), room), path != "" ? t.text : t.text_muted, wrap = .None)
+			if clay.UI(named)({layout = {sizing = {fit(), fit()}}}) {
+				label(elide_middle(name, .Regular, pxu(SIZE_BODY), room), path != "" ? t.text : t.text_muted, wrap = .None)
+			}
 		}
-		if path != "" && hovered(eid) {
+		if path != "" && hovered(named) {
 			tooltip(path)
 		}
 	}

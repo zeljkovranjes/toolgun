@@ -827,7 +827,7 @@ motion_hits_keys :: proc() {
 		case h.chosen != nil:
 			hits_select(nil)
 		}
-	case !ui.text_field && key_pressed(sdl.K_SPACE):
+	case act(.Play):
 		hits_play()
 	}
 }

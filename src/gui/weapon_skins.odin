@@ -46,9 +46,8 @@ weapon_page_skins :: proc() {
 		return
 	}
 	setup := &session.setup
-	section_label("Skins")
 	if !weapon.stats_apply(setup.type) {
-		muted("An item is baked without a weapon to change. Choose another type under File.", SIZE_SMALL)
+		muted("An item is baked without a weapon to change. Choose another Kind under Weapon.", SIZE_SMALL)
 		return
 	}
 	if len(setup.skins) == 0 {

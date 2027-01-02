@@ -1246,9 +1246,8 @@ weapon_page_stats :: proc() {
 		return
 	}
 	setup := &session.setup
-	section_label("Stats")
 	if !weapon.stats_apply(setup.type) {
-		muted("An item has no attack. Choose another type under File to give it stats.", SIZE_SMALL)
+		muted("An item has no attack. Choose another Kind to give it stats.", SIZE_SMALL)
 		return
 	}
 	if setup.type == .Throwable && setup.throw_kind != .Explode {

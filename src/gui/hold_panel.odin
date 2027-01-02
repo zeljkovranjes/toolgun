@@ -463,7 +463,7 @@ hold_picks_panel :: proc() {
 	if row() {
 		section_label("What do they hold?")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if hold_session().item_path != "" && (close_button("hold-picks-close") || act(.Close)) {
+		if hold_session().item_path != "" && close_button("hold-picks-close") {
 			s.picks = false
 		}
 	}

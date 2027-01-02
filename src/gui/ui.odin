@@ -2,6 +2,7 @@ package main
 
 import "base:runtime"
 import "core:mem/virtual"
+import "core:slice"
 import "core:strings"
 
 import sdl "vendor:sdl3"
@@ -101,6 +102,12 @@ Ui :: struct {
 	down:        bool,
 	right_down:  bool,
 	pressed:     bool,
+	// What was under the pointer when the button went down: a click also began
+	// where it ends.
+	pressed_on:  [dynamic]u32,
+	// The field whose text is being picked with the mouse, and where that began.
+	selecting:   u32,
+	select_from: f32,
 	// Whether the last press was the second of a double-click.
 	double:      bool,
 	released:    bool,
@@ -219,9 +226,10 @@ focus_on :: proc(id: clay.ElementId) {
 	}
 }
 
-// Whether a press and release of the pointer landed on an element.
+// Whether a press and release of the pointer landed on an element: both of them,
+// so a drag that ends on a button does not press it.
 clicked :: proc(id: clay.ElementId) -> bool {
-	if !ui.inert && ui.scrubbing == 0 && ui.released && clay.PointerOver(id) {
+	if !ui.inert && ui.scrubbing == 0 && ui.released && slice.contains(ui.pressed_on[:], id.id) && clay.PointerOver(id) {
 		ui.again = true
 		return true
 	}

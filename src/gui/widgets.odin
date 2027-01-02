@@ -111,6 +111,7 @@ button :: proc(id: string, text: string, kind := Button.Normal, enabled := true,
 	}
 
 	t := ui.theme
+	ui.explains = eid
 	primary := kind == .Primary
 	foreground := !enabled ? t.disabled : primary ? t.on_accent : t.text
 	// Leave more of a narrow row for the labels themselves.
@@ -131,7 +132,7 @@ button :: proc(id: string, text: string, kind := Button.Normal, enabled := true,
 }
 
 // The one button a tool is for, as wide as its panel. Ctrl+Enter presses it,
-// too, where the tool reads that key.
+// too.
 main_button :: proc(id: string, text: string, enabled := true) -> (activated: bool) {
 	eid := clay.ID(id)
 	focused := enabled && focusable(eid)
@@ -140,7 +141,7 @@ main_button :: proc(id: string, text: string, enabled := true) -> (activated: bo
 			activated = true
 			focus_on(eid)
 		}
-		if focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
+		if act(.Main) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
 			activated = true
 		}
 	}
@@ -151,6 +152,7 @@ main_button :: proc(id: string, text: string, enabled := true) -> (activated: bo
 		ui.work.off = eid.id
 		layout_name_keep(eid)
 	}
+	ui.explains = eid
 	t := ui.theme
 	if clay.UI(eid)({
 		layout = {sizing = {grow(), fixed(MAIN_BUTTON_HEIGHT)}, padding = pad(SPACE_3, 0), childAlignment = {x = .Center, y = .Center}},
@@ -178,6 +180,7 @@ link :: proc(id: string, text: string, index: u32 = 0, size: f32 = SIZE_BODY, fo
 	if focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
 		activated = true
 	}
+	ui.explains = eid
 	t := ui.theme
 	v := control_motion(eid, hovered(eid), false)
 	ink := focused && ui.keyed ? t.focus : ux_blend(plain ? t.text : t.accent_text, plain ? t.focus : t.text, v.x)
@@ -194,7 +197,9 @@ link :: proc(id: string, text: string, index: u32 = 0, size: f32 = SIZE_BODY, fo
 // another frame is asked for so what depends on it settles.
 element_width :: proc(id: clay.ElementId) -> f32 {
 	data := clay.GetElementData(id)
-	if !data.found {
+	// Asked for from inside the element in its first frame it is known, without
+	// a place yet.
+	if !data.found || data.boundingBox == {} {
 		ui.again = true
 		return 0
 	}
@@ -218,6 +223,10 @@ TIP_AFTER_MS :: 450
 // rests there (rule LN9): a path is broken after its separators to fit.
 tooltip :: proc(text: string, font := Font.Mono) {
 	t := ui.theme
+	// One at a time: the first that is asked for.
+	if ui.tip_asked {
+		return
+	}
 	ui.tip_asked = true
 	if ui.tip_since == 0 {
 		ui.tip_since = ui.last_frame
@@ -718,11 +727,19 @@ field_set :: proc(f: ^Field, s: string) {
 field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width: f32 = 0, path := false) -> (changed: bool) {
 	eid := clay.ID(id)
 	focused := focusable(eid)
-	if clicked(eid) {
+	if ui.pressed && hovered(eid) {
 		f.cursor = field_offset_at(eid, f, ui.pointer.x, focused, width > 0 || path)
 		f.anchor = f.cursor
+		if ui.double {
+			field_word(f)
+		}
+		ui.selecting, ui.select_from = eid.id, ui.pointer.x
 		focus_on(eid)
 		focused = true
+	} else if focused && ui.selecting == eid.id && ui.down && !ui.double && abs(ui.pointer.x - ui.select_from) > px(3) {
+		// What is dragged over is picked.
+		ui.select_from = -1e6
+		f.cursor = field_offset_at(eid, f, ui.pointer.x, true, width > 0 || path)
 	}
 	if focused {
 		ui.text_field = true
@@ -804,6 +821,20 @@ field_cursor :: proc() {
 
 caret_scroll :: proc(s: string, cursor: int, font: Font, room: f32) -> f32 {
 	return min(0, room - text_width(s[:cursor], font, pxu(SIZE_BODY)) - px(1))
+}
+
+// Picks the word the cursor is in, up to what parts words in names and paths.
+@(private = "file")
+field_word :: proc(f: ^Field) {
+	parts :: " /\\._-:|"
+	from, to := f.cursor, f.cursor
+	for from > 0 && strings.index_byte(parts, f.text[from - 1]) < 0 {
+		from -= 1
+	}
+	for to < len(f.text) && strings.index_byte(parts, f.text[to]) < 0 {
+		to += 1
+	}
+	f.anchor, f.cursor = from, to
 }
 
 // Translate through the same scroll or ellipsis as the visible field.

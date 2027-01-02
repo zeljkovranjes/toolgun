@@ -1299,8 +1299,6 @@ hold_frame :: proc() {
 			hold_back(&s.undo, &s.redo)
 		case act(.Redo):
 			hold_back(&s.redo, &s.undo)
-		case act(.Main):
-			hold_save()
 		case key_pressed(sdl.K_COMMA):
 			s.playing, s.time = false, max(s.time - step, 0)
 		case key_pressed(sdl.K_PERIOD):

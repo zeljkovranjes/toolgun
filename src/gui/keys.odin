@@ -20,6 +20,7 @@ Act :: enum {
 	Again,
 	Play,
 	Next,
+	Before,
 	Step_Back,
 	Step_On,
 	Key_Back,
@@ -59,6 +60,7 @@ ACTS := [Act]Act_Info {
 	.Again = {"Look again at the files", {0 = {sdl.K_F5, {}}}, true},
 	.Play = {"Play or pause", {0 = {sdl.K_SPACE, {}}}, false},
 	.Next = {"The next problem", {0 = {sdl.K_N, {}}}, false},
+	.Before = {"The problem before", {0 = {sdl.K_N, SHIFT}}, false},
 	.Step_Back = {"One frame back", {0 = {sdl.K_COMMA, {}}}, false},
 	.Step_On = {"One frame on", {0 = {sdl.K_PERIOD, {}}}, false},
 	.Key_Back = {"The row or value before", {0 = {sdl.K_UP, {}}}, false},
@@ -93,6 +95,11 @@ act :: proc(a: Act) -> bool {
 		}
 	}
 	return false
+}
+
+// Esc for a tool's own use of it, which comes after what has an X.
+act_cancel :: proc() -> bool {
+	return ui.closes_last == 0 && act(.Close)
 }
 
 // How a key is written on this machine.

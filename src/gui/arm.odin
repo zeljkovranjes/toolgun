@@ -762,7 +762,7 @@ arm_frame :: proc() {
 	switch {
 	case act(.Open):
 		dialog_open_file(.Arm_Sources, many = true)
-	case key_pressed(sdl.K_ESCAPE):
+	case s.converting != nil && act(.Close):
 		arm_convert_cancel()
 	case act(.Main):
 		if arm_blocked() == "" && s.converting == nil {
