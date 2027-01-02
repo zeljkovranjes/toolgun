@@ -595,7 +595,7 @@ anim_check_parts :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 	}
 }
 
-@(private = "file")
+@(private)
 anim_part_name :: proc(body: Anim_Body, part: int) -> string {
 	if part == 0 {
 		return "trunk"
@@ -605,7 +605,7 @@ anim_part_name :: proc(body: Anim_Body, part: int) -> string {
 	return strings.contains(p.slot, role) ? p.slot : fmt.tprintf("%s %s", p.slot, role)
 }
 
-@(private = "file")
+@(private)
 anim_may_touch :: proc(body: Anim_Body, a, b: string) -> bool {
 	for pair in body.contract.inside {
 		if (strings.equal_fold(pair[0], a) && strings.equal_fold(pair[1], b)) || (strings.equal_fold(pair[0], b) && strings.equal_fold(pair[1], a)) {

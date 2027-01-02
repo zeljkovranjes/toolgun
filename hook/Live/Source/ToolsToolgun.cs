@@ -324,6 +324,129 @@ public static class ToolgunTools
 		return Cli.Run( args, writes: false, findings: true );
 	}
 
+	[McpTool( "toolgun_anim_weight" )]
+	[Description( "Look whether a body in its clips carries its own weight: whether its feet could hold it, and whether it falls as a body does. With fix it moves the body over its feet, feet and hands staying where they are, and writes the mended clips to a new file; the original stays. Run it after toolgun_anim_check. Jumps, seats and climbs warn because something else carries the body there. Runs toolgun anim weight." )]
+	public static Task<string> AnimWeight(
+		[Description( "The model with the clips: a VMDL, FBX or glTF/GLB with its skin. " + PathHelp )] string model,
+		[Description( "Clips, comma separated. Empty takes all." )] string clips = "",
+		[Description( "Mend the clips and write them to output." )] bool fix = false,
+		[Description( "With fix: the new file, .fbx, .glb, .gltf, .bvh or .dmx, or a .vmdl to add the mended clips to. Empty writes beside the model." )] string output = "",
+		[Description( "How much of the mending to use, 0 to 1." )] float strength = 1f,
+		[Description( "What it carries: kilograms and the bone, e.g. 80@hand_R." )] string load = "",
+		[Description( ExtraHelp + " --picture FOLDER draws the path of its weight." )] string extra = "" )
+	{
+		var args = new List<string> { "anim", "weight", Required( model, "model" ), fix ? "--fix" : "--check" };
+		if ( !string.IsNullOrWhiteSpace( clips ) )
+			args.AddRange( ["--clips", clips.Trim()] );
+		if ( fix && !string.IsNullOrWhiteSpace( output ) )
+			args.AddRange( ["--to", Cli.Output( output, Path.HasExtension( output.Trim() ) ? Path.GetExtension( output.Trim() ) : ".fbx" )] );
+		if ( fix )
+			args.AddRange( ["--strength", strength.ToString( CultureInfo.InvariantCulture )] );
+		if ( !string.IsNullOrWhiteSpace( load ) )
+			args.AddRange( ["--load", load.Trim()] );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args, writes: fix, findings: true );
+	}
+
+	[McpTool( "toolgun_anim_film" )]
+	[Description( "Film a model's clips so that you and the user can look at them: each from the front and the side, at full and at quarter speed, as an mp4 (needs ffmpeg) and a sheet of stills with the times on it. Look at the sheets before you say that a clip is good. Runs toolgun anim film." )]
+	public static Task<string> AnimFilm(
+		[Description( "The model with the clips. " + PathHelp )] string model,
+		[Description( "The folder to write into: absolute, or relative to the project folder. Keep it out of Assets." )] string folder,
+		[Description( "Clips, comma separated. Empty films all." )] string clips = "",
+		[Description( "What to make, comma separated: mp4, sheet, gif." )] string only = "mp4,sheet",
+		[Description( "Draw what toolgun_anim_check finds where and when it is." )] bool marks = false,
+		[Description( ExtraHelp )] string extra = "" )
+	{
+		var to = string.IsNullOrWhiteSpace( folder ) ? throw new ToolgunError( "Give folder" ) : folder.Trim();
+		var args = new List<string> { "anim", "film", Required( model, "model" ), "--to", Path.IsPathRooted( to ) ? to : Path.GetFullPath( Path.Combine( Cli.Project, to ) ) };
+		if ( !string.IsNullOrWhiteSpace( clips ) )
+			args.AddRange( ["--clips", clips.Trim()] );
+		if ( !string.IsNullOrWhiteSpace( only ) )
+			args.AddRange( ["--only", only.Trim()] );
+		if ( marks )
+			args.Add( "--marks" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args, writes: false );
+	}
+
+	[McpTool( "toolgun_anim_events" )]
+	[Description( "Find the footsteps, landings and hits in a model's clips, and with write put sound events there in its VMDL (backed up first). Events of the user's own stay. Runs toolgun anim events." )]
+	public static Task<string> AnimEvents(
+		[Description( "The model with the clips. " + PathHelp )] string model,
+		[Description( "Clips, comma separated. Empty takes all." )] string clips = "",
+		[Description( "Sounds for them, comma separated: step=PATH.sound,land=PATH.sound,hit=PATH.sound." )] string sounds = "",
+		[Description( "Write the events into the model." )] bool write = false,
+		[Description( ExtraHelp )] string extra = "" )
+	{
+		var args = new List<string> { "anim", "events", Required( model, "model" ) };
+		if ( !string.IsNullOrWhiteSpace( clips ) )
+			args.AddRange( ["--clips", clips.Trim()] );
+		if ( !string.IsNullOrWhiteSpace( sounds ) )
+			args.AddRange( ["--sound", sounds.Trim()] );
+		if ( write )
+			args.Add( "--write" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args, writes: write );
+	}
+
+	[McpTool( "toolgun_body" )]
+	[Description( "A full body for any creature or person in one go: a ragdoll with joints that suit its limbs, limbs that come off with closed wounds, and NAME.limbs.json that says which limb is which for the game to read. Its own model gets the ragdoll (backed up first). Runs toolgun body." )]
+	public static Task<string> Body(
+		[Description( "The rigged model: a VMDL, or a mesh file with output. " + PathHelp )] string model,
+		[Description( "A new .vmdl that pulls the model in. Empty writes into the model's VMDL." )] string output = "",
+		[Description( "Also cut it into parts that come off." )] bool gibs = true,
+		[Description( "Also make loose parts sway." )] bool sway = false,
+		[Description( "Its weight in kilograms. 0 takes it from its size." )] float mass = 0f,
+		[Description( "Report without writing anything." )] bool dryRun = false,
+		[Description( ExtraHelp )] string extra = "" )
+	{
+		var args = new List<string> { "body", Required( model, "model" ), "--gibs", gibs ? "on" : "off", "--sway", sway ? "on" : "off" };
+		if ( !string.IsNullOrWhiteSpace( output ) )
+			args.AddRange( ["--to", Cli.Output( output, ".vmdl" )] );
+		if ( mass > 0 )
+			args.AddRange( ["--mass", mass.ToString( CultureInfo.InvariantCulture )] );
+		if ( dryRun )
+			args.Add( "--dry-run" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args );
+	}
+
+	[McpTool.ReadOnly( "toolgun_collide_check" )]
+	[Description( "List how far each model's collision is off what it draws: air a player would bump into, and surface with no collision. Runs toolgun collide check." )]
+	public static Task<string> CollideCheck(
+		[Description( "A model, a folder, or empty for the whole project. " + PathHelp )] string path = "",
+		[Description( "The most it may be off, in centimetres. 0 takes it from each model's size." )] float within = 0f )
+	{
+		var args = new List<string> { "collide", "check", string.IsNullOrWhiteSpace( path ) ? Cli.Project : Cli.Resolve( path ) };
+		if ( within > 0 )
+			args.AddRange( ["--within", within.ToString( CultureInfo.InvariantCulture )] );
+		return Cli.Run( args, writes: false, findings: true );
+	}
+
+	[McpTool( "toolgun_collide_fit" )]
+	[Description( "Make a prop's collision follow what it draws: convex hulls that leave the space under a table, in a bucket or between two legs free. Writes into the model's VMDL (backed up first) or a new one. Not for ragdolls. Runs toolgun collide fit." )]
+	public static Task<string> CollideFit(
+		[Description( "The model. " + PathHelp )] string model,
+		[Description( "A new .vmdl. Empty writes into the model's VMDL." )] string output = "",
+		[Description( "The most it may be off, in centimetres. 0 takes it from the model's size." )] float within = 0f,
+		[Description( "The most hulls. 0 lets toolgun choose." )] int maxHulls = 0,
+		[Description( "Fit and report without writing anything." )] bool dryRun = false,
+		[Description( ExtraHelp )] string extra = "" )
+	{
+		var args = new List<string> { "collide", "fit", Required( model, "model" ) };
+		if ( !string.IsNullOrWhiteSpace( output ) )
+			args.AddRange( ["--to", Cli.Output( output, ".vmdl" )] );
+		if ( within > 0 )
+			args.AddRange( ["--within", within.ToString( CultureInfo.InvariantCulture )] );
+		if ( maxHulls > 0 )
+			args.AddRange( ["--max-hulls", maxHulls.ToString( CultureInfo.InvariantCulture )] );
+		if ( dryRun )
+			args.Add( "--dry-run" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args );
+	}
+
 	[McpTool( "toolgun_gibs" )]
 	[Description( "Cut a prop or a character into pieces that break apart in the game: a prop shatters, a character's limbs come off when shot. A character's own model is not changed; its pieces go into a gibs folder beside it and a Gibs component into the project's Code. Runs toolgun gibs." )]
 	public static Task<string> Gibs(
