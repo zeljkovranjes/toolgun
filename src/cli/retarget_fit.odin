@@ -86,7 +86,10 @@ retarget_fit_command :: proc(s: usecases.Services, args: []string) -> int {
 			fmt.sbprintfln(&lines, "%s %s (%.2f s%s)%s", good ? "ok  " : "FAIL", take.clip.name, f32(take.clip.frames - 1) / take.clip.fps, take.loops ? ", loops" : "", good || result.problem != "" ? "" : force ? ": made all the same" : ": not made")
 			fmt.sbprint(&lines, presenters.anim_fit_text(result, take.clip.fps, context.temp_allocator))
 		}
-		free_all(context.temp_allocator)
+		// The JSON's numbers live there until it is printed.
+		if !as_json {
+			free_all(context.temp_allocator)
+		}
 	}
 
 	written, said: []string
