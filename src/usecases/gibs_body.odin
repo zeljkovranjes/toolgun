@@ -280,7 +280,11 @@ gibs_body_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Setti
 		jsondoc.set(&o, "Name", title)
 		jsondoc.set(&o, "Bone", section.bone != "" ? section.bone : bones[most(weight)])
 		jsondoc.set(&o, "On", jsondoc.Number(fmt.tprintf("%d", section.from)))
-		off := section.from >= 0 && section.name != "head" && section.name != "chest" && with[k] < LIMB_MOST * total
+		head := section.name == "head"
+		for limb in session.named {
+			head ||= limb.kind == .Head && section.bone == bones[limb.chain[0]]
+		}
+		off := section.from >= 0 && !head && section.name != "chest" && with[k] < LIMB_MOST * total
 		jsondoc.set(&o, "ComesOff", string(off ? "Shot" : "Death"))
 		jsondoc.set(&o, "Pieces", pieces)
 		append(&parts, o)
@@ -295,7 +299,10 @@ gibs_body_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Setti
 	append(&out, Body_File{set_file, transmute([]byte)jsondoc.to_string(set, context.temp_allocator), .Model, "for the Gibs component"})
 
 	if settings.prefab {
-		append(&out, Body_File{strings.concatenate({stem, "_gibs.prefab"}), transmute([]byte)gibs_body_prefab(model_path, sbox_path({folder_path, set_file}, context.temp_allocator), stem), .Model, "the character with the Gibs component"})
+		// Without a ragdoll there is nothing it could lie as.
+		limp := len(source.physics.joints) > 0
+		append(&out, Body_File{strings.concatenate({stem, "_gibs.prefab"}), transmute([]byte)gibs_body_prefab(model_path, sbox_path({folder_path, set_file}, context.temp_allocator), stem, limp), .Model, "the character with the Gibs component"})
+		append(notes, limp ? "in its prefab an explosion or a very hard hit breaks it apart, and any other death leaves it limp (Break: HardHits on the Gibs component)" : "in its prefab every death breaks it apart, as it has no ragdoll to lie limp with (Break: Always on the Gibs component)")
 	}
 	return out[:], ""
 }
@@ -377,7 +384,7 @@ piece_shapes :: proc(m: domain.Mesh, strongest: []i32, skeleton: domain.Skeleton
 }
 
 @(private = "file")
-gibs_body_prefab :: proc(model_path, set_path, name: string) -> string {
+gibs_body_prefab :: proc(model_path, set_path, name: string, limp: bool) -> string {
 	context.allocator = context.temp_allocator
 	tree: importer.Scene_Tree
 	root := importer.add_object(&tree, name, -1)
@@ -389,7 +396,7 @@ gibs_body_prefab :: proc(model_path, set_path, name: string) -> string {
 	importer.add_component(&tree, root, "Sandbox.SkinnedModelRenderer", body)
 	gibs := make(jsondoc.Object)
 	jsondoc.set(&gibs, "Gibs", set_path)
-	jsondoc.set(&gibs, "Break", string("Always"))
+	jsondoc.set(&gibs, "Break", string(limp ? "HardHits" : "Always"))
 	importer.add_component(&tree, root, "Sandbox.ToolgunGibs", gibs)
 	health := make(jsondoc.Object)
 	jsondoc.set(&health, "Health", jsondoc.Number("100"))
@@ -397,12 +404,13 @@ gibs_body_prefab :: proc(model_path, set_path, name: string) -> string {
 	return importer.write_prefab(&tree, root, model_path)
 }
 
-// The project's folder the component goes into, "" when the model is in none.
+// Where a file of Toolgun's own code goes in the model's project, "" when the
+// model is in none.
 @(private)
-gibs_component_path :: proc(s: Services, layout: Output_Layout) -> string {
+project_code_path :: proc(s: Services, layout: Output_Layout, file: string) -> string {
 	if !strings.equal_fold(filepath.base(layout.root), "Assets") {
 		return ""
 	}
 	project := hold_project(s, filepath.dir(layout.root), context.temp_allocator)
-	return project != "" ? join({project, GIBS_COMPONENT_FILE}) : ""
+	return project != "" ? join({project, file}) : ""
 }

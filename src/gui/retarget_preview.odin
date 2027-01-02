@@ -5,7 +5,6 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:slice"
-import "core:strings"
 
 import sdl "vendor:sdl3"
 
@@ -62,9 +61,7 @@ CAMERA_DEFAULT :: Camera {
 Rig_View :: struct {
 	arena:        virtual.Arena,
 	source:       ^usecases.Retarget_Source,
-	// The source's meshes, or a stand-in body for a file without any.
-	meshes:       []domain.Mesh,
-	stand_in:     bool,
+	using drawn:  usecases.Drawn_Mesh,
 	rest_inverse: []matrix[4, 4]f32,
 	local:        []domain.Transform,
 	world:        []matrix[4, 4]f32,
@@ -73,29 +70,6 @@ Rig_View :: struct {
 	rest_joints:  [][3]f32,
 	joints:       [][3]f32,
 	screen:       [][2]f32,
-	// Whether some vertex follows each bone (every bone for a stand-in body
-	// or meshes without skin): helpers and IK targets do not, and are drawn
-	// only when they play a role or the bone picker points at them.
-	weighted:     []bool,
-	// Every mesh's vertices one after another: at rest, and posed.
-	rest_positions: [][3]f32,
-	rest_normals: [][3]f32,
-	positions:    [][3]f32,
-	normals:      [][3]f32,
-	uvs:          [][2]f32,
-	// Each vertex's colour from its material, before light; whether its
-	// material shows both faces (its normal then turns to the viewer).
-	tints:        [][4]f32,
-	two_sided:    []bool,
-	triangles:    [][3]i32,
-	// Each triangle's material in materials; the last is the plain one for
-	// parts without a material.
-	triangle_material: []u16,
-	materials:    []raster.Material,
-	textures:     []raster.Texture,
-	// Each vertex on screen with its depth, and lit, for the rasterizer.
-	projected:    [][3]f32,
-	lit:          [][4]f32,
 	// Whether positions hold a pose other than rest, and which.
 	posed:        bool,
 	pose_clip:    ^Job,
@@ -160,126 +134,7 @@ view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 	copy(view.rest_joints, view.joints)
 	view.frame_joints = view.rest_joints
 
-	view.meshes, view.stand_in = source.meshes, false
-	vertex_count := 0
-	for mesh in source.meshes {
-		vertex_count += len(mesh.positions)
-	}
-	if vertex_count == 0 && n > 1 {
-		view.meshes, view.stand_in = stand_in_body(source.skeleton, view.rest_joints, stand_in_bones(source^)), true
-	}
-	view.weighted = make([]bool, n)
-	skinned := false
-	for mesh in view.meshes {
-		if view.stand_in || len(mesh.joints) != len(mesh.positions) || len(mesh.weights) != len(mesh.positions) {
-			continue
-		}
-		for joints, v in mesh.joints {
-			for j, k in joints {
-				if mesh.weights[v][k] > 0 && int(j) < n {
-					view.weighted[j], skinned = true, true
-				}
-			}
-		}
-	}
-	if !skinned {
-		slice.fill(view.weighted, true)
-	}
-	vertex_count = 0
-	triangle_count := 0
-	for mesh in view.meshes {
-		vertex_count += len(mesh.positions)
-		triangle_count += len(mesh.indices) / 3
-	}
-	view.rest_positions = make([][3]f32, vertex_count)
-	view.rest_normals = make([][3]f32, vertex_count)
-	view.positions = make([][3]f32, vertex_count)
-	view.normals = make([][3]f32, vertex_count)
-	view.uvs = make([][2]f32, vertex_count)
-	view.tints = make([][4]f32, vertex_count)
-	view.two_sided = make([]bool, vertex_count)
-	view.projected = make([][3]f32, vertex_count)
-	view.lit = make([][4]f32, vertex_count)
-	view.triangles = make([][3]i32, triangle_count)
-	view.triangle_material = make([]u16, triangle_count)
-
-	// The materials as the rasterizer draws them, and a plain one last.
-	view.textures = make([]raster.Texture, len(source.images))
-	for image, i in source.images {
-		view.textures[i] = raster.texture_make(image.pixels, image.width, image.height)
-	}
-	plain := len(source.materials)
-	view.materials = make([]raster.Material, plain + 1)
-	for m, i in source.materials {
-		out := &view.materials[i]
-		if m.texture >= 0 && m.texture < len(view.textures) && len(view.textures[m.texture].levels) > 0 {
-			out.texture = &view.textures[m.texture]
-		}
-		#partial switch m.alpha {
-		case .Mask:
-			out.blend, out.cutoff = .Mask, m.alpha_cutoff
-		case .Blend:
-			out.blend = .Blend
-		}
-		out.two_sided = m.double_sided
-	}
-
-	base, tri := 0, 0
-	for mesh in view.meshes {
-		count := len(mesh.positions)
-		copy(view.rest_positions[base:], mesh.positions)
-		if len(mesh.uvs) == count {
-			copy(view.uvs[base:], mesh.uvs)
-		}
-		for &tint in view.tints[base:][:count] {
-			tint = {-1, -1, -1, 1}
-		}
-		if len(mesh.normals) == count {
-			copy(view.rest_normals[base:], mesh.normals)
-		} else {
-			smooth_normals(view.rest_positions[base:][:count], mesh.indices, view.rest_normals[base:][:count])
-		}
-		// Faces wound against their normals (a mirrored export) turn round,
-		// so culling keeps the outside.
-		flip := len(mesh.normals) == count && wound_inside_out(mesh)
-		parts := mesh.parts
-		whole := [1]domain.Mesh_Part{{first = 0, count = len(mesh.indices), material = -1}}
-		if len(parts) == 0 {
-			parts = whole[:]
-		}
-		for part in parts {
-			material := plain
-			tint := [4]f32{-1, -1, -1, 1}
-			two_sided := false
-			if part.material >= 0 && part.material < plain {
-				material = part.material
-				tint = source.materials[material].base_color
-				two_sided = source.materials[material].double_sided
-			}
-			last := min(part.first + part.count, len(mesh.indices))
-			for i := part.first; i + 2 < last; i += 3 {
-				corners := [3]i32{i32(base) + i32(mesh.indices[i]), i32(base) + i32(mesh.indices[i + 1]), i32(base) + i32(mesh.indices[i + 2])}
-				if int(max(corners[0], corners[1], corners[2])) >= base + count {
-					continue
-				}
-				if flip {
-					corners[1], corners[2] = corners[2], corners[1]
-				}
-				view.triangles[tri] = corners
-				view.triangle_material[tri] = u16(material)
-				for c in corners {
-					view.tints[c] = tint
-					view.two_sided[c] = two_sided
-				}
-				tri += 1
-			}
-		}
-		base += count
-	}
-	view.triangles = view.triangles[:tri]
-	view.triangle_material = view.triangle_material[:tri]
-	copy(view.positions, view.rest_positions)
-	copy(view.normals, view.rest_normals)
+	view.drawn = usecases.drawn_mesh(source, view.rest_joints)
 	// A screenshot's --plain on: light untextured skin, so contacts and
 	// penetrations show.
 	if shot.plain {
@@ -292,190 +147,12 @@ view_build :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source) {
 	}
 }
 
-// Whether most of a mesh's faces are wound clockwise against the normals its
-// file gives, by area.
-@(private = "file")
-wound_inside_out :: proc(mesh: domain.Mesh) -> bool {
-	agree: f32
-	for i := 0; i + 2 < len(mesh.indices); i += 3 {
-		a, b, c := mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]
-		if int(max(a, b, c)) >= len(mesh.positions) {
-			continue
-		}
-		face := linalg.cross(mesh.positions[b] - mesh.positions[a], mesh.positions[c] - mesh.positions[a])
-		agree += linalg.dot(face, mesh.normals[a] + mesh.normals[b] + mesh.normals[c])
-	}
-	return agree < 0
-}
-
-// The bones a stand-in body shows, each by the line from its parent. A
-// humanoid's are those that lead to a role or hang from one (finger tips, a held
-// weapon), below the bone they all hang from: the line down to a root on the
-// floor and the targets of hand and foot IK are no part of a body, not those that
-// hang from a hand either. Of any other creature it is every bone.
-@(private = "file")
-stand_in_bones :: proc(source: usecases.Retarget_Source) -> []bool {
-	bones := source.skeleton.bones
-	body := make([]bool, len(bones), context.temp_allocator)
-	mapping, _ := domain.detect_mapping(source.skeleton, nil)
-	if usecases.retarget_profile(source, mapping, context.temp_allocator).kind != .Humanoid {
-		slice.fill(body, true)
-		return body
-	}
-	// How many of the roles' bones each bone has at or under it, and whether it
-	// is at or under one. Parents come before their children.
-	roles := make([]int, len(bones), context.temp_allocator)
-	under := make([]bool, len(bones), context.temp_allocator)
-	total := 0
-	for bone in mapping.bones {
-		if bone >= 0 && !under[bone] {
-			roles[bone], under[bone] = 1, true
-			total += 1
-		}
-	}
-	if total == 0 {
-		slice.fill(body, true)
-		return body
-	}
-	#reverse for bone, i in bones {
-		if bone.parent >= 0 {
-			roles[bone.parent] += roles[i]
-		}
-	}
-	for bone, i in bones {
-		hangs := bone.parent >= 0 && under[bone.parent] && (roles[i] > 0 || !ik_named(bone.name))
-		under[i] ||= hangs
-		body[i] = hangs || roles[i] > 0 && roles[i] < total
-	}
-	return body
-}
-
-// Whether a word of a bone's name says it is for IK: hand_R_to_L_ikrule.
-@(private = "file")
-ik_named :: proc(name: string) -> bool {
-	rest := strings.to_lower(name, context.temp_allocator)
-	for word in strings.split_multi_iterate(&rest, {"_", "-", ".", ":", " "}) {
-		if word == "ik" || word == "ikrule" {
-			return true
-		}
-	}
-	return false
-}
-
-// A body for a file with a skeleton and no mesh (a BVH, a clip exported
-// without its skin): a capsule along each bone, moving rigidly with it, as
-// thick as the bone is long within limits set by the skeleton's size. Bones
-// that are not in body get none.
-@(private = "file")
-stand_in_body :: proc(skeleton: domain.Skeleton, joints: [][3]f32, body: []bool) -> []domain.Mesh {
-	SIDES :: 8
-	lo, hi := joints[0], joints[0]
-	for p in joints {
-		lo, hi = linalg.min(lo, p), linalg.max(hi, p)
-	}
-	size := max(linalg.length(hi - lo), 1e-3)
-	segments := 0
-	for bone, i in skeleton.bones {
-		if bone.parent >= 0 && body[i] && linalg.length(joints[i] - joints[bone.parent]) > size * 0.004 {
-			segments += 1
-		}
-	}
-	mesh := domain.Mesh {
-		name      = "stand-in body",
-		positions = make([][3]f32, segments * (SIDES * 2 + 2)),
-		normals   = make([][3]f32, segments * (SIDES * 2 + 2)),
-		joints    = make([][4]u16, segments * (SIDES * 2 + 2)),
-		weights   = make([][4]f32, segments * (SIDES * 2 + 2)),
-		indices   = make([]u32, segments * SIDES * 4 * 3),
-	}
-	v, k := 0, 0
-	for bone, i in skeleton.bones {
-		if bone.parent < 0 || !body[i] {
-			continue
-		}
-		a, b := joints[bone.parent], joints[i]
-		axis := b - a
-		length := linalg.length(axis)
-		if length <= size * 0.004 {
-			continue
-		}
-		axis /= length
-		radius := clamp(length * 0.16, size * 0.008, size * 0.035)
-		side := linalg.normalize(linalg.cross(axis, abs(axis.y) < 0.9 ? [3]f32{0, 1, 0} : [3]f32{1, 0, 0}))
-		other := linalg.cross(axis, side)
-		first := v
-		for end in 0 ..< 2 {
-			at := end == 0 ? a : b
-			for s in 0 ..< SIDES {
-				angle := f32(s) / SIDES * math.TAU
-				out := side * math.cos(angle) + other * math.sin(angle)
-				mesh.positions[v] = at + out * radius
-				mesh.normals[v] = out
-				v += 1
-			}
-		}
-		// Rounded ends: a point a radius beyond each joint.
-		mesh.positions[v], mesh.normals[v] = a - axis * radius, -axis
-		mesh.positions[v + 1], mesh.normals[v + 1] = b + axis * radius, axis
-		tip_a, tip_b := u32(v), u32(v + 1)
-		v += 2
-		for j in first ..< v {
-			mesh.joints[j], mesh.weights[j] = {u16(bone.parent), 0, 0, 0}, {1, 0, 0, 0}
-		}
-		for s in 0 ..< SIDES {
-			p0, p1 := u32(first + s), u32(first + (s + 1) % SIDES)
-			q0, q1 := p0 + SIDES, p1 + SIDES
-			// Counter-clockwise seen from outside.
-			faces := [4][3]u32{{p0, p1, q1}, {p0, q1, q0}, {tip_a, p1, p0}, {tip_b, q0, q1}}
-			for f in faces {
-				mesh.indices[k], mesh.indices[k + 1], mesh.indices[k + 2] = f[0], f[1], f[2]
-				k += 3
-			}
-		}
-	}
-	meshes := make([]domain.Mesh, 1)
-	meshes[0] = mesh
-	return meshes
-}
-
-// Normals for a mesh whose file has none: each vertex the sum of its
-// triangles' area-weighted normals.
-@(private = "file")
-smooth_normals :: proc(positions: [][3]f32, indices: []u32, normals: [][3]f32) {
-	for i := 0; i + 2 < len(indices); i += 3 {
-		a, b, c := indices[i], indices[i + 1], indices[i + 2]
-		if int(max(a, b, c)) >= len(positions) {
-			continue
-		}
-		n := linalg.cross(positions[b] - positions[a], positions[c] - positions[a])
-		normals[a] += n
-		normals[b] += n
-		normals[c] += n
-	}
-	for &n in normals {
-		n = linalg.normalize0(n)
-	}
-}
-
 // The frame a rig stands in, from its body profile (or its up axis when the
 // profile has none), and its size in that frame: at rest, or for a rig whose
 // rest does not stand (LaFAN1's lies along a line), in its first clip's first
 // frame, the pose the profile was read from.
 view_frame :: proc(view: ^Rig_View, source: ^usecases.Retarget_Source, profile: domain.Body_Profile) {
-	view.up, view.forward, view.left = profile.up, profile.forward, profile.left
-	if linalg.length2(view.up) < 0.5 || linalg.length2(view.forward) < 0.5 {
-		switch source.skeleton.up_axis {
-		case .Y:
-			view.up, view.forward, view.left = {0, 1, 0}, {0, 0, 1}, {1, 0, 0}
-		case .Z:
-			view.up, view.forward, view.left = {0, 0, 1}, {1, 0, 0}, {0, 1, 0}
-		case .X:
-			view.up, view.forward, view.left = {1, 0, 0}, {0, 0, 1}, {0, 1, 0}
-		}
-	}
-	// The camera's frame turns, never mirrors: its left is up × forward even
-	// when the profile's left is the other way (a mirrored rig).
-	view.left = linalg.normalize0(linalg.cross(view.up, view.forward))
+	view.up, view.forward, view.left = usecases.drawn_axes(source, profile)
 	view.frame_joints = view.rest_joints
 	standing := len(source.standing.bones) == len(source.skeleton.bones) && len(view.rest_joints) > 0
 	if standing {
@@ -605,7 +282,7 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 // ground taken out as the camera follows it: a clip whose root sits far from
 // the rest (a BVH's hips at their height, the rest's at the origin) stays in
 // view. The floor keeps the rest's gap between the lowest joint and the sole.
-@(private = "file")
+@(private)
 frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hips: int) -> (lowest: f32) {
 	lo := [3]f32{max(f32), max(f32), max(f32)}
 	hi := -lo
@@ -668,41 +345,7 @@ view_skin :: proc(view: ^Rig_View) {
 	for m, i in view.world {
 		view.skin[i] = m * view.rest_inverse[i]
 	}
-	base := 0
-	for mesh in view.meshes {
-		count := len(mesh.positions)
-		if len(mesh.joints) != count || len(mesh.weights) != count {
-			copy(view.positions[base:], view.rest_positions[base:][:count])
-			copy(view.normals[base:], view.rest_normals[base:][:count])
-			base += count
-			continue
-		}
-		for v in 0 ..< count {
-			p := view.rest_positions[base + v]
-			n := view.rest_normals[base + v]
-			sum_p, sum_n: [3]f32
-			total: f32
-			for k in 0 ..< 4 {
-				w := mesh.weights[v][k]
-				j := int(mesh.joints[v][k])
-				if w <= 0 || j >= len(view.skin) {
-					continue
-				}
-				m := view.skin[j]
-				sum_p += w * (m * [4]f32{p.x, p.y, p.z, 1}).xyz
-				sum_n += w * (m * [4]f32{n.x, n.y, n.z, 0}).xyz
-				total += w
-			}
-			if total > 0 {
-				view.positions[base + v] = sum_p / total
-				view.normals[base + v] = linalg.normalize0(sum_n)
-			} else {
-				view.positions[base + v] = p
-				view.normals[base + v] = n
-			}
-		}
-		base += count
-	}
+	usecases.drawn_skin(&view.drawn, view.skin)
 }
 
 // A rig's previewed clip as the export writes it, with its trims and cuts
@@ -733,7 +376,6 @@ retarget_preview_release :: proc() {
 	shown = {}
 	canvases = {}
 	canvas = &canvases[.Source]
-	toolbar_narrow = false
 }
 
 shown_clip :: proc(rig: ^Retarget_Rig) -> (clip: ^domain.Clip, version: int) {
@@ -866,45 +508,33 @@ project :: proc(rows: [3][3]f32, origin: [2]f32, scale: f32, center, p: [3]f32) 
 // The centre column: preview toolbar, the preview (one rig, or source and
 // target side by side), its legend and the clip's timeline.
 retarget_center :: proc() {
-	work_viewport()
 	s := &app.retarget
 	t := ui.theme
 	camera := &s.camera
 	both := extras_side_by_side()
-	if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-		// The toolbar on one row, or on two when the column is narrower than
-		// it (as last laid out): the view toggles go to the second.
-		toolbar := clay.ID("retarget-toolbar")
-		narrow := false
-		if data := clay.GetElementData(toolbar); data.found && data.boundingBox.width > 0 {
-			narrow = toolbar_width(both) > data.boundingBox.width
-		}
-		if narrow != toolbar_narrow {
-			toolbar_narrow = narrow
-			windows[.Retarget].again = true
-		}
-		if clay.UI(toolbar)({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}, backgroundColor = t.header}) {
-			if row() {
+	if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+		if clay.UI()(view_strip()) {
+			angle := int(camera.angle)
+			if segmented("retarget-angle", PREVIEW_ANGLES[:], &angle) {
+				camera.angle = View_Angle(angle)
+			}
+			if !stock_picker_shown() {
 				extras_layout_switch()
-				if !both && (ui.hide_tree || stock_picker_shown()) {
-					side := int(s.side)
-					if segmented("retarget-preview-side", PREVIEW_SIDES[:], &side) {
-						s.side = Retarget_Side(side)
-						s.selected_role, s.picker_role = -1, -1
-					}
-				}
-				angle := int(camera.angle)
-				if segmented("retarget-angle", PREVIEW_ANGLES[:], &angle) {
-					camera.angle = View_Angle(angle)
-				}
-				if !narrow {
-					view_toggles(camera)
+				if !both {
+					side_switch("retarget-preview-side")
 				}
 			}
-			if narrow {
-				if row() {
-					view_toggles(camera)
-				}
+			layer_key(.See_Mesh, &camera.show_mesh)
+			layer_key(.See_Bones, &camera.show_bones)
+			if view_menu() {
+				_ = layer_check("retarget-show-mesh", "Mesh", .See_Mesh, &camera.show_mesh)
+				_ = layer_check("retarget-show-bones", "Bones", .See_Bones, &camera.show_bones)
+				_ = check("retarget-skin-contact", "Skin pressed in where it touches", &camera.skin_contact)
+			}
+			if view_reset_asked() {
+				hide := camera^
+				camera^ = CAMERA_DEFAULT
+				camera.show_mesh, camera.show_bones, camera.skin_contact = hide.show_mesh, hide.show_bones, hide.skin_contact
 			}
 		}
 
@@ -943,7 +573,7 @@ retarget_center :: proc() {
 						}
 						if both {
 							if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}}}) {
-								label(side == .Source ? "Source" : "Target", t.text_muted, SIZE_SMALL, .Semibold, .None)
+								label(PREVIEW_SIDES[side == .Source ? 0 : 1], t.text_muted, SIZE_SMALL, .Semibold, .None)
 							}
 						}
 					}
@@ -960,47 +590,9 @@ retarget_center :: proc() {
 }
 
 @(private)
-PREVIEW_SIDES := [?]string{"Source", "Target"}
+PREVIEW_SIDES := [?]string{"Animation", "Character"}
 @(private)
 PREVIEW_ANGLES := [?]string{"Front", "Side", "Orbit"}
-
-// Whether the toolbar took two rows when last laid out.
-@(private = "file")
-toolbar_narrow: bool
-
-// The preview toolbar's width on one row.
-@(private = "file")
-toolbar_width :: proc(both: bool) -> f32 {
-	gap := px(SPACE_2)
-	small := pxu(SIZE_SMALL)
-	width := segmented_width(PREVIEW_LAYOUTS[:]) + gap * 3 + segmented_width(PREVIEW_ANGLES[:])
-	if !both && (ui.hide_tree || stock_picker_shown()) {
-		width += gap + segmented_width(PREVIEW_SIDES[:])
-	}
-	// Three checkboxes and their labels, the spacer and Reset view.
-	width += 6 * gap + 3 * px(16) + text_width("Mesh", .Regular, small) + text_width("Bones", .Regular, small) + text_width("Skin contact", .Regular, small)
-	width += 2 * gap + text_width("Reset view", .Regular, small)
-	return math.ceil(width)
-}
-
-// Show the mesh and bones, the target's skin pressed in where it touches
-// itself (Retarget Guard's Layer 2, preview only), and reset the camera.
-@(private = "file")
-view_toggles :: proc(camera: ^Camera) {
-	t := ui.theme
-	_ = checkbox("retarget-show-mesh", &camera.show_mesh)
-	label("Mesh", t.text, SIZE_SMALL, wrap = .None)
-	_ = checkbox("retarget-show-bones", &camera.show_bones)
-	label("Bones", t.text, SIZE_SMALL, wrap = .None)
-	_ = checkbox("retarget-skin-contact", &camera.skin_contact)
-	label("Skin contact", t.text, SIZE_SMALL, wrap = .None)
-	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-	if link("retarget-reset-view", "Reset view", size = SIZE_SMALL) {
-		hide := camera^
-		camera^ = CAMERA_DEFAULT
-		camera.show_mesh, camera.show_bones, camera.skin_contact = hide.show_mesh, hide.show_bones, hide.skin_contact
-	}
-}
 
 // Orbit by dragging, zoom with the wheel, and a click on a bone: it takes the
 // role selected in the mapping table, or selects its own role.
@@ -1082,7 +674,7 @@ preview_overlay :: proc(rig: ^Retarget_Rig) {
 	t := ui.theme
 	source := rig.view.source
 	if rig_source(rig) == nil {
-		text := s.side == .Source ? "Open a source rig or clip to preview it." : "Choose a target armature to preview it."
+		text := s.side == .Source ? "Open an animation to see it." : "Choose whom it is for, on the right."
 		if rig.loading != nil {
 			text = "Reading…"
 		}
@@ -1107,18 +699,18 @@ preview_overlay :: proc(rig: ^Retarget_Rig) {
 		}
 	}
 	if hover := s.camera.hover; hover >= 0 && hover < len(source.skeleton.bones) {
-		if clay.UI()({
+		if clay.UI(clay.ID("tooltip-bone"))({
 			layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1), layoutDirection = .TopToBottom},
 			floating = {attachTo = .Root, offset = ui.pointer + {px(14), px(10)}, zIndex = 30, pointerCaptureMode = .Passthrough},
 			backgroundColor = t.raised,
 			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 			border = {color = t.border_strong, width = clay.BorderOutside(1)},
 		}) {
-			label(source.skeleton.bones[hover].name, t.text, SIZE_SMALL, .Mono, .None)
+			label(source.skeleton.bones[hover].name, t.text, SIZE_SMALL, .Regular, .None)
 			if role := rig.role_of[hover]; role >= 0 {
 				label(presenters.role_label(domain.Role(role)), t.bones[presenters.role_group(domain.Role(role))], SIZE_SMALL, .Semibold, .None)
 			} else {
-				label("No role", t.text_muted, SIZE_SMALL, wrap = .None)
+				label("No part of the body", t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
 	}
@@ -1139,10 +731,8 @@ preview_legend :: proc() {
 		}
 		if row(SPACE_1) {
 			swatch(t.bone, 8)
-			label("No role", t.text_muted, SIZE_SMALL, wrap = .None)
+			label("Other bones", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		label("Drag to orbit · wheel to zoom", t.text_muted, SIZE_SMALL, wrap = .None)
 	}
 }
 
@@ -1161,7 +751,7 @@ timeline :: proc(rig: ^Retarget_Rig) {
 	if source == nil || len(source.clips) == 0 {
 		if source != nil {
 			if row() {
-				muted("This file has no clips: the source shows its rest pose.", SIZE_SMALL)
+				muted("This file has no clips.", SIZE_SMALL)
 			}
 		}
 		return
@@ -1183,31 +773,24 @@ timeline :: proc(rig: ^Retarget_Rig) {
 				rig.playing = false
 			}
 			frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
-			label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Regular, .None)
 		}
+		extras_play_controls(clip)
 		// E opens the clip editor too, unless a field (here or in a column
 		// laid out after this one) is being typed in.
-		if button("retarget-edit-clip", "Edit clip…", enabled = clip != nil) || clip != nil && !ui.text_field && !ui.text_input && key_pressed(sdl.K_E) {
+		if button("retarget-edit-clip", "Edit clip…", enabled = clip != nil) || clip != nil && !ui.text_field && act(.Edit_Clip) {
 			clip_editor_start(rig.clip)
 		}
+		act_tip(clay.ID("retarget-edit-clip"), .Edit_Clip, "Trims, cuts and splits it")
 	}
-	if row() {
-		extras_play_controls(clip)
-	}
-	if row() {
-		label(source.clips[max(rig.clip, 0)].name, t.text, SIZE_SMALL, .Mono, .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if edits != nil && len(edits.done) > 0 {
-			muted(presenters.trims_text(edits.done[:]), SIZE_SMALL)
-		} else {
-			muted("Edit clip… (E) trims, cuts and splits it.", SIZE_SMALL)
-		}
+	if edits != nil && len(edits.done) > 0 {
+		muted(presenters.trims_text(edits.done[:]), SIZE_SMALL)
 	}
 }
 
 // Each run of set flags as a bar over its frames' share of a bar width wide.
 @(private = "file")
-hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, height: f32) {
+hit_runs :: proc(hit: []bool, width: f32, color: clay.Color) {
 	frames := len(hit)
 	for f := 0; f < frames; {
 		if !hit[f] {
@@ -1221,17 +804,17 @@ hit_runs :: proc(hit: []bool, width: f32, color: clay.Color, height: f32) {
 		x := f32(first) / f32(frames) * width
 		w := max(f32(f - first) / f32(frames) * width, 2)
 		if clay.UI()({
-			layout = {sizing = {clay.SizingFixed(w), fixed(height)}},
-			floating = {attachTo = .Parent, offset = {x, 0}, attachment = {element = .LeftCenter, parent = .LeftCenter}, zIndex = 1},
+			layout = {sizing = {clay.SizingFixed(w), fixed(5)}},
+			floating = {attachTo = .Parent, offset = {x, px(5)}, attachment = {element = .LeftCenter, parent = .LeftCenter}, zIndex = 1},
 			backgroundColor = color,
 		}) {}
 	}
 }
 
 // A bar that sets a fraction by clicking or dragging on it; marks (fractions)
-// tick it; hit_before and hit_after (a flag per frame) light the frames that
-// penetrate before steps 3-5 (faint) and after them (strong).
-scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bool = nil, hit_after: []bool = nil) -> (value: f32, changed: bool) {
+// tick it; hit_after (a flag per frame) marks the frames in which skin is still
+// inside skin.
+scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_after: []bool = nil) -> (value: f32, changed: bool) {
 	t := ui.theme
 	eid := clay.ID(id)
 	if ui.pressed && hovered(eid) {
@@ -1254,8 +837,7 @@ scrubber :: proc(id: string, fraction: f32, marks: []f32 = nil, hit_before: []bo
 	}
 	if clay.UI(eid)({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childAlignment = {y = .Center}}}) {
 		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.border, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-			hit_runs(hit_before, width, {t.error.r, t.error.g, t.error.b, 70}, 10)
-			hit_runs(hit_after, width, t.error, 14)
+			hit_runs(hit_after, width, t.error)
 			for m in marks {
 				if clay.UI()({
 					layout = {sizing = {fixed(2), fixed(16)}},
@@ -1353,7 +935,7 @@ draw_floor :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32,
 }
 
 @(private)
-LIGHT_DIRECTION :: [3]f32{-0.36, 0.56, 0.74}
+LIGHT_DIRECTION :: usecases.LIGHT_DIRECTION
 
 // The image a rig's mesh is drawn into, and what it shows, so a still frame
 // is drawn once more supersampled and then kept.
@@ -1463,34 +1045,8 @@ render_mesh :: proc(view: ^Rig_View, rows: [3][3]f32, origin: [2]f32, scale: f32
 	// Positions in the image's pixels: the screen's, less the box's corner,
 	// times the supersampling.
 	corner := [2]f32{box.x, box.y}
-	for p, i in view.positions {
-		screen, depth := project(rows, origin, scale, view.look, p)
-		screen = (screen - corner) * ss
-		view.projected[i] = {screen.x, screen.y, depth}
-		n := view.normals[i]
-		facing := [3]f32{linalg.dot(rows[0], n), linalg.dot(rows[1], n), linalg.dot(rows[2], n)}
-		if view.two_sided[i] && facing.z < 0 {
-			// The back of a two-sided surface is lit as its front.
-			facing = -facing
-		}
-		tint := view.tints[i]
-		if tint.r < 0 {
-			tint = default_tint
-		}
-		if ui.graphite {
-			tint = {0.14, 0.165, 0.205, tint.a}
-		}
-		view.lit[i] = studio_light(facing, tint)
-	}
-	mesh := raster.Mesh {
-		screen    = view.projected,
-		uv        = view.uvs,
-		color     = view.lit,
-		triangles = view.triangles,
-		material  = view.triangle_material,
-		materials = view.materials,
-	}
-	raster.draw(&raster_pool.pool, canvas.target, mesh)
+	usecases.drawn_project(&view.drawn, rows, (origin - corner) * ss, scale * ss, view.look, default_tint, ui.graphite ? {0.14, 0.165, 0.205, 1} : {})
+	raster.draw(&raster_pool.pool, canvas.target, usecases.drawn_raster(&view.drawn))
 	_ = sdl.UpdateTexture(canvas.texture, nil, raw_data(canvas.target.color), i32(width * 4))
 }
 
@@ -1627,12 +1183,6 @@ srgb_to_linear :: proc(c: f32) -> f32 {
 	return c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4)
 }
 
-@(private = "file")
-linear_to_srgb :: proc(value: f32) -> f32 {
-	c := clamp(value, 0, 1)
-	return c <= 0.0031308 ? c * 12.92 : 1.055 * math.pow(c, 1 / 2.4) - 0.055
-}
-
 // The target's timeline: the source's previewed clip retargeted onto it, with
 // how the passes went; its rest pose until one is made.
 @(private = "file")
@@ -1644,11 +1194,11 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 		if row() {
 			switch {
 			case s.preview != nil && !job_done(s.preview):
-				muted("Retargeting the source's clip…", SIZE_SMALL)
+				muted("Moving it onto this body…", SIZE_SMALL)
 			case s.preview != nil && !s.preview.ok:
 				muted(s.preview.error, SIZE_SMALL)
 			case:
-				muted("The target shows its rest pose until the source has a clip to retarget.", SIZE_SMALL)
+				muted(stock_picker_shown() ? "Click an animation to see it on your character." : "Open an animation to see it on this body.", SIZE_SMALL)
 			}
 		}
 		return
@@ -1660,29 +1210,28 @@ target_timeline :: proc(rig: ^Retarget_Rig) {
 		duration := clip_duration(clip)
 		fraction := duration > 0 ? clamp(rig.time / duration, 0, 1) : 0
 		report := &s.preview_shown.retarget_report
-		if f, scrubbed := scrubber("retarget-target-scrub", fraction, hit_before = report.check_before.hit, hit_after = report.check.hit); scrubbed {
+		if f, scrubbed := scrubber("retarget-target-scrub", fraction, hit_after = report.check.hit); scrubbed {
 			rig.time = f * duration
 			rig.playing = false
 		}
 		frame := clip.fps > 0 ? min(int(rig.time * clip.fps), clip.frames - 1) : 0
-		label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Mono, .None)
-	}
-	if row() {
+		label(fmt.tprintf("%d / %d", frame + 1, clip.frames), t.text_muted, SIZE_SMALL, .Regular, .None)
 		extras_play_controls(clip)
-	}
-	if report := &s.preview_shown.retarget_report; report.check_before.hit != nil || report.check.hit != nil {
-		if row() {
-			muted(fmt.tprintf("Penetrating frames: %d before steps 3-5 (faint), %d after (strong).", report.check_before.penetrating, report.check.penetrating), SIZE_SMALL)
+		if !stock_picker_shown() && link("retarget-strip-details", s.strip_details ? "Less" : "Details", size = SIZE_SMALL) {
+			s.strip_details = !s.strip_details
 		}
 	}
-	if row() {
-		p := s.preview_shown
-		label(p.title, t.text, SIZE_SMALL, .Mono, .None)
-		report := &p.retarget_report
-		step := .Patch_Match in report.passes_run ? presenters.patch_text(report.patch_match) : presenters.baseline_text(report.baseline)
-		muted(fmt.tprintf("retargeted in %.1f ms; %s", p.map_ms, step), SIZE_SMALL)
+	if !s.strip_details || stock_picker_shown() {
+		return
 	}
-	if report := &s.preview_shown.retarget_report; .Reach in report.passes_run {
+	p := s.preview_shown
+	report := &p.retarget_report
+	if report.check_before.hit != nil || report.check.hit != nil {
+		muted(fmt.tprintf("Skin inside skin: %s before it was put right, %d after (marked in the bar).", presenters.plural(report.check_before.penetrating, "frame", "frames"), report.check.penetrating), SIZE_SMALL)
+	}
+	step := .Patch_Match in report.passes_run ? presenters.patch_text(report.patch_match) : presenters.baseline_text(report.baseline)
+	muted(fmt.tprintf("%s: made in %.1f ms; %s", p.title, p.map_ms, step), SIZE_SMALL)
+	if .Reach in report.passes_run {
 		muted(presenters.reach_text(report.reach), SIZE_SMALL)
 	}
 }

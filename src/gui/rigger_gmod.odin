@@ -38,18 +38,17 @@ rigger_gmod_panel :: proc() {
 		if len(s.gmod_models) > 0 {
 			heading("Re-rig a model")
 			choice_menu(&s.gmod_menu, "gmod-model", &s.gmod_open, s.gmod_choices, &s.gmod_selected, rigger_field_width())
-			muted("Review the joints, choose a Toolgun armature in Rig, then save as VMDL.", SIZE_SMALL)
+			muted("Check the points, choose a body under Becomes, then save as VMDL.", SIZE_SMALL)
 			if button("gmod-rig", "Re-rig selected model", .Primary) {
 				rigger_open_extracted(s.gmod_models[s.gmod_selected])
 				return
 			}
 		}
-		muted("Extract the original models, materials and textures into a new folder. Select extra formats to convert with the original skeleton.", SIZE_SMALL)
+		tip("Extract the original models, materials and textures into a new folder. Select extra formats to convert with the original skeleton.")
 		for f in ([3]domain.Rig_Export_Format{.Fbx, .Glb, .Vmdl}) {
 			if row() {
 				on := f in s.gmod_formats
-				if checkbox("gmod-format", &on, index = u32(f)) {s.gmod_formats ~= {f}}
-				label(presenters.RIG_FORMATS[f].name, ui.theme.text, SIZE_SMALL)
+				if check("gmod-format", presenters.RIG_FORMATS[f].name, &on, index = u32(f)) {s.gmod_formats ~= {f}}
 			}
 		}
 		if .Vmdl in s.gmod_formats {muted("Choose a folder inside your s&box project's Assets. VMDL keeps switchable bodygroups and skins.", SIZE_SMALL)}

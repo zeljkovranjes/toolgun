@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Editor;
 using Sandbox;
 using Sandbox.MovieMaker;
@@ -152,6 +153,49 @@ public sealed class HoldItemTool
 			tool.Load( found.Renderer, found.Track );
 			HoldWindow.Open( tool, raise: false );
 			return null;
+		}
+		catch ( MovieMakerChanged e )
+		{
+			Log.Info( $"{e.Message} ({e.InnerException?.Message})" );
+			return e.Message;
+		}
+	}
+
+	/// <summary>
+	/// Applies a character's change, by its folder's name, for Toolgun's window: what is set there
+	/// now, which is fitted first. Says why when it cannot, else null.
+	/// </summary>
+	public static async Task Apply( string id, Action<string> said )
+	{
+		said( await Applied( id ) );
+	}
+
+	private static async Task<string> Applied( string id )
+	{
+		try
+		{
+			RealTimeSince began = 0f;
+			while ( true )
+			{
+				if ( _current is not { } open || open._characters.Values.FirstOrDefault( c => Path.GetFileName( c.Folder ) == id ) is not { } character || !open.Movie.Alive || !open.Movie.Pending && !character.Busy )
+					return "Nothing waits to be applied in Movie Maker.";
+				// The window here looks for changes now and then, and not at all once it is closed.
+				// Everyone's change is applied together; who carries for another has it from there.
+				var ready = true;
+				foreach ( var one in open._characters.Values.Where( c => c == character || c.CarriesFor is null ).ToArray() )
+					ready &= one.TakeOver();
+				if ( ready )
+				{
+					if ( character.Problem is { } problem )
+						return problem;
+					open.Movie.Apply();
+					return open.Movie.Pending ? "Movie Maker did not take it. Press Apply there." : null;
+				}
+				// Toolgun gives up after 15 seconds.
+				if ( began > 10f )
+					return "s&box is still working on it. Try again in a moment.";
+				await Task.Delay( 30 );
+			}
 		}
 		catch ( MovieMakerChanged e )
 		{

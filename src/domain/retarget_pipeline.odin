@@ -66,6 +66,9 @@ Pose_Provider :: struct {
 // Every threshold and weight of every pass. Each pass adds its own block.
 Retarget_Options :: struct {
 	passes:   bit_set[Retarget_Pass],
+	// Mends a clip that goes onto its own body too (foot contacts, contacts
+	// and penetration); otherwise it is copied (retarget_own.odin).
+	mend_own: bool,
 	// Patch matching (step 6) in place of Contacts, for different limb slots.
 	patch:    bool,
 	baseline: Baseline_Options,
@@ -160,6 +163,8 @@ Retarget_Report :: struct {
 	passes_run: bit_set[Retarget_Pass],
 	// Set when the pose provider gave the starting motion.
 	provided:   bool,
+	// The clip went onto its own body and was copied.
+	copied:     bool,
 	baseline:   Baseline_Report,
 	foot_contacts: Foot_Report,
 	patch_match: Patch_Report,
@@ -205,9 +210,14 @@ retarget_run :: proc(job: ^Retarget_Job, allocator := context.allocator) -> (cli
 		job.planted_feet = {}
 		virtual.arena_destroy(&shared)
 	}
+	report.copied = !job.options.patch && !job.options.mend_own && job.options.provider.start == nil && on_own_body(job)
+	clip.copied = report.copied
 	held := false
 	for pass in retarget_pass_order(job.options) {
 		if pass not_in job.options.passes {
+			continue
+		}
+		if report.copied && pass in (bit_set[Retarget_Pass]{.Foot_Contacts, .Contacts, .Penetration}) {
 			continue
 		}
 		// Under Retarget Guard steps 3-4 add nothing it keeps (they put

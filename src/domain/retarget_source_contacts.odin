@@ -353,7 +353,7 @@ contact_gap :: proc(body: Contact_Body, pose: ^Body_Pose, a, b: int, reach: f32)
 source_contact_check :: proc(body: Contact_Body, clip: Clip, contacts: Source_Contacts, options: Source_Contact_Options, threads: int) -> (report: Source_Contact_Report) {
 	report.worst_gap = -max(f32)
 	report.worst_frame = -1
-	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : 1
+	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : INCH_METERS
 	// Each contact's gap on the target (max(f32) for none within reach).
 	Gap_Work :: struct {
 		body:     ^Contact_Body,

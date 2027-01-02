@@ -3,6 +3,7 @@ package domain
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:strings"
 
 import "../formats/model"
@@ -167,9 +168,42 @@ inch_scale :: proc(unit_meters: f32) -> f32 {
 	return unit_meters > 0 ? unit_meters / INCH_METERS : 1
 }
 
-// Sizes a body may have, in metres: past them a file's unit is taken to lie.
-MAX_BODY_METERS :: 4
-MIN_BODY_METERS :: 0.1
+// Sizes past which a file's unit is taken to lie, in metres: what is larger than
+// any creature, and smaller than an ant. A dragon of 20 m and a mouse of 8 cm are
+// what their file says: to guess there is wrong as often as it is right.
+MAX_BODY_METERS :: 50
+MIN_BODY_METERS :: 0.003
+// The least a person has, and what has no unit of its own to go by.
+MIN_PERSON_METERS :: 0.1
+// What one too small is brought up to at most.
+USUAL_BODY_METERS :: 3
+
+// What a user says the units of files are that do not state theirs: nothing,
+// what the format has them in, or so many metres.
+Unit_Said :: struct {
+	keep:   bool,
+	meters: f32,
+}
+
+UNIT_WORDS :: "keep, m, dm, cm, mm or in"
+
+unit_said :: proc(word: string) -> (said: Unit_Said, ok: bool) {
+	switch word {
+	case "keep":
+		return {keep = true}, true
+	case "m":
+		return {meters = 1}, true
+	case "dm":
+		return {meters = .1}, true
+	case "cm":
+		return {meters = .01}, true
+	case "mm":
+		return {meters = .001}, true
+	case "in":
+		return {meters = INCH_METERS}, true
+	}
+	return
+}
 
 // A model's extent along each axis in its file's units, as it stands: its
 // meshes', or its bones' at rest when it has none.
@@ -206,34 +240,79 @@ model_height :: proc(skeleton: Skeleton, meshes: []Mesh) -> f32 {
 	return extent[axis] * max(skeleton.unit_meters, 0)
 }
 
-// The unit (metres per unit) a body size units across is read in: the file's
-// own when it states one. Otherwise its convention (glTF's metres), or for a
-// file that has none (BVH) metres under 5 units and centimetres over, as
-// motion capture is written; then, when that makes the body wider or taller
-// than MAX_BODY_METERS or smaller than MIN_BODY_METERS, the power of ten
-// that brings it within them (a dog 6.9 "metres" long is read in decimetres).
-body_unit :: proc(skeleton: Skeleton, size: f32) -> f32 {
+// The unit (metres per unit) a body size units across is read in: the file's own
+// when it states one, else what the user says. Otherwise its convention (glTF's
+// metres), or for a file that has none (BVH) metres under 5 units and centimetres
+// over, as motion capture is written; only where that gives a size no such body
+// has, the power of ten that brings it back. person is whether it is known for one.
+body_unit :: proc(skeleton: Skeleton, size: f32, said := Unit_Said{}, person := false) -> f32 {
 	if skeleton.unit_stated && skeleton.unit_meters > 0 {
 		return skeleton.unit_meters
 	}
+	if said.meters > 0 {
+		return said.meters
+	}
+	missing := skeleton.unit_meters <= 0
 	unit := f64(skeleton.unit_meters)
-	if unit <= 0 {
+	if missing {
 		unit = size < 5 ? 1 : 0.01
 	}
-	if size <= 0 {
+	if size <= 0 || said.keep {
 		return f32(unit)
 	}
-	for _ in 0 ..< 8 {
-		meters := f64(size) * unit
-		if meters > MAX_BODY_METERS {
-			unit /= 10
-		} else if meters < MIN_BODY_METERS {
-			unit *= 10
-		} else {
-			break
+	meters := f64(size) * unit
+	if meters > MAX_BODY_METERS {
+		// Centimetres read as metres, most of all.
+		unit, meters = unit / 100, meters / 100
+		for meters > MAX_BODY_METERS {
+			unit, meters = unit / 10, meters / 10
+		}
+		return f32(unit)
+	}
+	least := f64(MIN_BODY_METERS)
+	if meters < MIN_PERSON_METERS {
+		mapping, _ := detect_mapping(skeleton, nil)
+		if missing || person || named_humanoid(mapping) {
+			least = MIN_PERSON_METERS
+		}
+	}
+	if meters < least {
+		for meters * 10 <= USUAL_BODY_METERS {
+			unit, meters = unit * 10, meters * 10
 		}
 	}
 	return f32(unit)
+}
+
+// What is said of a file size units across whose unit, was metres by its
+// format, was taken for another.
+unit_note :: proc(file: string, size, was, unit: f32, said := Unit_Said{}, allocator := context.allocator) -> string {
+	if said.meters > 0 {
+		return fmt.aprintf("%s is read in %s, as --unit says: %.3g m across", file, unit_name(unit, context.temp_allocator), size * unit, allocator = allocator)
+	}
+	if was <= 0 {
+		return fmt.aprintf("%s does not say its units: taken as %s, %.3g m across. If that is wrong, say --unit m, cm or in", file, unit_name(unit, context.temp_allocator), size * unit, allocator = allocator)
+	}
+	return fmt.aprintf("%s would be %.3g m across in %s: taken as %s, %.3g m. --unit keep leaves it, and --unit m, cm or in says what it is", file, size * was, unit_name(was, context.temp_allocator), unit_name(unit, context.temp_allocator), size * unit, allocator = allocator)
+}
+
+// A body larger than this is one to ask about.
+@(private)
+LARGE_BODY_METERS :: 4
+
+// What is said of a body that few are as large or as small as, in a file that does
+// not state its units; "" for any other.
+unit_size_note :: proc(file: string, size, unit: f32, allocator := context.allocator) -> string {
+	meters := size * unit
+	if meters <= 0 || meters >= MIN_PERSON_METERS && meters <= LARGE_BODY_METERS {
+		return ""
+	}
+	return fmt.aprintf("%s is %.3g m across in %s, which it is taken to be in. If that is not meant, say --unit m, dm, cm or in", file, meters, unit_name(unit, context.temp_allocator), allocator = allocator)
+}
+
+// What is said where --unit was given for a file that states its units itself.
+unit_stated_note :: proc(file: string, unit: f32, allocator := context.allocator) -> string {
+	return fmt.aprintf("%s states its units itself, %s: --unit is for files that do not", file, unit_name(unit, context.temp_allocator), allocator = allocator)
 }
 
 // A unit's name for notes: metres, centimetres, or so many metres.
@@ -258,7 +337,7 @@ unit_name :: proc(unit_meters: f32, allocator := context.allocator) -> string {
 // the file holds that one clip.
 clip_name_for :: proc(take, file_stem: string, clips_in_file: int) -> string {
 	lower := strings.to_lower(strings.trim_space(take), context.temp_allocator)
-	placeholder := lower == "" || lower == "mixamo.com" || strings.has_prefix(lower, "unreal take") || strings.has_prefix(lower, "unreal_take") || strings.has_prefix(lower, "take 0") || lower == "take_001" || lower == "default take" || lower == "anim"
+	placeholder := lower == "" || lower == "mixamo.com" || strings.has_prefix(lower, "unreal take") || strings.has_prefix(lower, "unreal_take") || strings.has_prefix(lower, "take 0") || lower == "take_001" || lower == "default take" || lower == "anim" || lower == "scene"
 	if placeholder && clips_in_file <= 1 && file_stem != "" {
 		return file_stem
 	}
@@ -267,7 +346,8 @@ clip_name_for :: proc(take, file_stem: string, clips_in_file: int) -> string {
 
 // Whether a clip ends in the pose it starts with, so it plays as a loop: every
 // bone's turn within LOOP_DEGREES and the root's place within LOOP_DISTANCE of
-// the body's size. Clips that travel do not loop in place.
+// the body's size. Clips that travel do not loop in place, and one that plays
+// once does not loop.
 LOOP_DEGREES :: 4
 LOOP_DISTANCE :: 0.02
 
@@ -292,5 +372,102 @@ clip_loops :: proc(skeleton: Skeleton, clip: Clip) -> bool {
 			return false
 		}
 	}
-	return true
+	return !clip_plays_once(clip)
+}
+
+// Words in the names of clips that go round, anywhere in them.
+@(private = "file")
+ROUND_WORDS :: []string{"loop", "idle", "walk", "run", "jog", "sprint"}
+// Those that go round unless the name has one of a single move as well, and
+// begin a word of it: "eat" is in death too.
+@(private = "file")
+ROUND_BEGINNINGS :: []string{"danc", "eat", "swim", "fly", "flap", "glid", "hover", "float", "crawl", "climb", "march", "strafe", "sneak", "graz", "breath", "sleep"}
+@(private = "file")
+ONCE_BEGINNINGS :: []string{"attack", "kick", "punch", "knee", "bite", "hit", "shoot", "slash", "strike", "jump", "start", "stop", "begin", "end", "land", "take", "death", "die", "dying"}
+
+// Whether a name says its clip goes round.
+@(private = "file")
+named_round :: proc(name: string) -> bool {
+	small := make([]byte, len(name), context.temp_allocator)
+	for &c, i in small {
+		c = name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]
+	}
+	lower := string(small)
+	for word in ROUND_WORDS {
+		if strings.contains(lower, word) {
+			return true
+		}
+	}
+	round := false
+	letter :: proc(c: byte) -> bool {
+		return c >= 'a' && c <= 'z'
+	}
+	for i in 0 ..< len(lower) {
+		// A word begins behind what is no letter, and at a capital behind a small one.
+		if !letter(lower[i]) || i > 0 && letter(lower[i - 1]) && !(name[i] != lower[i] && name[i - 1] == lower[i - 1]) {
+			continue
+		}
+		for word in ONCE_BEGINNINGS {
+			if strings.has_prefix(lower[i:], word) {
+				return false
+			}
+		}
+		for word in ROUND_BEGINNINGS {
+			round ||= strings.has_prefix(lower[i:], word)
+		}
+	}
+	// A dance goes by its name however it is written: sambadancing.
+	return round || strings.contains(lower, "danc")
+}
+
+// How many times faster than it mostly moves, and how fast at least (a bone's
+// turn in degrees a second, over all bones), a clip is at its fastest when it
+// is one short move: a punch or a shot from a stance and back into it.
+@(private = "file")
+ONCE_TIMES :: 4.5
+@(private = "file")
+ONCE_SPEED :: 100
+
+// The share of its usual speed a clip has left at both ends, and how fast it is
+// at least in between, when it comes out of a rest and goes back into it: what
+// goes round is as quick there as anywhere.
+@(private = "file")
+ONCE_RESTS :: .3
+@(private = "file")
+ONCE_MOVES :: 75
+// The same of one end alone, where the clip is in full swing at the other: it
+// breaks out of a rest, or ends in one. Each end is the mean of this many steps:
+// a file may have its last pose twice.
+@(private = "file")
+ONCE_STOPS :: .1
+@(private = "file")
+ONCE_STEPS :: 3
+
+// Whether a clip is one move, played once, though it may end in the pose it
+// starts in. Its name says so where it can.
+clip_plays_once :: proc(clip: Clip) -> bool {
+	n := clip.bone_count
+	if clip.frames < 3 || n == 0 {
+		return false
+	}
+	if named_round(clip.name) {
+		return false
+	}
+	speeds := make([]f32, clip.frames - 1, context.temp_allocator)
+	for &speed, f in speeds {
+		for b in f * n ..< (f + 1) * n {
+			turn := rotation_degrees(clip.rotations[b], clip.rotations[b + n])
+			speed += turn * turn
+		}
+		speed = math.sqrt(speed / f32(n)) * clip.fps
+	}
+	ends := max(speeds[0], speeds[len(speeds) - 1])
+	steps := min(ONCE_STEPS, len(speeds))
+	first, last := math.sum(speeds[:steps]) / f32(steps), math.sum(speeds[len(speeds) - steps:]) / f32(steps)
+	slice.sort(speeds)
+	fastest, usual := speeds[len(speeds) - 1], speeds[len(speeds) / 2]
+	if fastest <= ONCE_MOVES {
+		return false
+	}
+	return fastest > ONCE_SPEED && fastest > ONCE_TIMES * usual || ends < ONCE_RESTS * usual || min(first, last) < ONCE_STOPS * usual && max(first, last) > usual
 }

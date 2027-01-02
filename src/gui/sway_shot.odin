@@ -22,7 +22,7 @@ import "../usecases"
 //   --sway-shake SECONDS  the test shake as it stands after that long
 //   --sway-clip NAME      a clip playing instead; --sway-shake is its moment
 //   --sway-to PATH        a new model to write
-//   --sway-write on       Write sway
+//   --sway-write on       Save sway
 @(private = "file")
 sway_shot: struct {
 	model, angle, yaw, set, select, filter, cut, shake, clip, to, write: string,
@@ -84,7 +84,7 @@ sway_shot_start :: proc() {
 }
 
 sway_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Sway && sway_shot.phase < 2
+	return shot.path != "" && shot.asked == .Sway && sway_shot.phase < 2
 }
 
 // Moves the shot on once the model is read.
@@ -147,7 +147,7 @@ sway_shot_drive :: proc() {
 			}
 		}
 		sway_pick_none()
-		field_set(&s.filter, sway_shot.filter)
+		field_set(&s.list.filter, sway_shot.filter)
 		if sway_shot.to != "" {
 			field_set(&s.output, sway_shot.to)
 		}

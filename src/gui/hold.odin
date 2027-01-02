@@ -6,6 +6,7 @@ import "core:strings"
 
 import sdl "vendor:sdl3"
 
+import "../domain"
 import "../domain/hold"
 import "../domain/weapon"
 import "../formats/model"
@@ -27,6 +28,9 @@ Hold_Job :: struct {
 	images:  []model.Image,
 	shape:   Hold_Shape,
 	use:     hold.Use_Kind,
+	// What is done with it, and whether the other way round.
+	what:    hold.What,
+	round:   bool,
 	// Whether the item keeps the hands as they are set, and its file before.
 	keep:    bool,
 	before:  string,
@@ -67,7 +71,7 @@ Hold_Step :: struct {
 Hold_Section :: enum {
 	Project,
 	Character,
-	Item,
+	Fine,
 	Hold,
 	Adjust,
 	Moves,
@@ -111,6 +115,13 @@ Hold_State :: struct {
 	// The item the hands were just kept for, and until when that is said.
 	kept:      int,
 	kept_till: u64,
+	// What is shown was put into the movie; what was set when that was asked.
+	applied:   bool,
+	applied_of: string,
+	// s&box works on the character: it was asked to, or its change waits in Movie
+	// Maker. Applied or cancelled, s&box is done with it.
+	there:     bool,
+	waited:    bool,
 	// The item that is worked on, and the one a file is being chosen for.
 	which:     int,
 	picking:   int,
@@ -128,8 +139,20 @@ Hold_State :: struct {
 	reveal:    int,
 	time:      f32,
 	playing:   bool,
+	// Plays only what was just chosen to be done, over and over; asked until
+	// the fit says when that is.
+	loop:      [2]f32,
+	loop_asked: bool,
 	last_tick: u64,
 	closed:    [Hold_Section]bool,
+	// The folder the animation is saved in, and whether it was typed.
+	save:      Field,
+	save_own:  bool,
+	saved:     bool,
+	saved_to:  string,
+	clip_list: List,
+	// The choice of an item is open.
+	picks:     bool,
 }
 
 HOLD_KINDS := [5]hold.Block_Kind{.Left, .Right, .Both, .Use, .Free}
@@ -142,7 +165,7 @@ hold_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Hold, "toolgun · Hold item", size, {760, 560}) {
+	if !window_open(.Hold, "toolgun · Movie Maker", size, {860, 560}) {
 		return
 	}
 	if s.started {
@@ -150,7 +173,7 @@ hold_open_window :: proc() {
 	}
 	context.allocator = windows[.Hold].ctx.allocator
 	s.started = true
-	s.closed[.More] = true
+	s.closed = {.Fine = true, .Hold = true, .Adjust = true, .Moves = true, .More = true, .Project = false, .Character = false}
 	hold_view_reset()
 	hold_strip_open()
 	movie_open(&s.link, .Hold)
@@ -246,7 +269,7 @@ hold_item_name :: proc(which: int) -> string {
 }
 
 hold_go :: proc(time: f32) {
-	app.hold.playing, app.hold.time = false, clamp(time, 0, hold_seconds())
+	app.hold.playing, app.hold.time, app.hold.loop = false, clamp(time, 0, hold_seconds()), {}
 }
 
 hold_seconds :: proc() -> f32 {
@@ -269,29 +292,95 @@ hold_dialog_answer :: proc(purpose: Dialog, path: string) {
 	case .Hold_Model:
 		hold_use_model(path, s.picking)
 	case .Hold_Save:
-		if session := hold_session(); session != nil && hold_result() != nil && s.saving == nil {
-			job := job_new(.Hold_Save)
-			job.hold.folder = job_text(job, path)
-			// The motion and its names are the shown one's.
-			s.saving = job_go_reading(job, s.fitted, s.shown)
-		}
+		field_set(&s.save, path)
+		s.save_own = true
 	}
 	windows[.Hold].again = true
+}
+
+// Saves the animation with the item in its hands into the chosen folder.
+hold_save :: proc() {
+	s := &app.hold
+	folder := strings.trim_space(field_text(&s.save))
+	if hold_session() == nil || hold_result() == nil || s.saving != nil || folder == "" {
+		return
+	}
+	job := job_new(.Hold_Save)
+	job.hold.folder = job_text(job, folder)
+	// The motion and its names are the shown one's.
+	s.saving = job_go_reading(job, s.fitted, s.shown)
+}
+
+// Where the animation goes unless another place is given: the animations of the
+// open project, or beside the file it came from.
+hold_save_default :: proc() {
+	s := &app.hold
+	if s.save_own {
+		return
+	}
+	folder := ""
+	if s.root != "" {
+		folder = filepath.join({s.root, "Assets", "animations"}, context.temp_allocator) or_else ""
+	} else if s.started_from != nil {
+		folder = filepath.dir(s.started_from.hold.path)
+	}
+	if folder != field_text(&s.save) {
+		field_set(&s.save, folder)
+	}
+}
+
+// One of the tiles: what they do with the item. Its grip, its place and its way
+// round are made for that, and the motion says when.
+hold_take_up :: proc(what: hold.What, round := false) {
+	s := &app.hold
+	if s.preparing != nil || hold_session() == nil {
+		return
+	}
+	which := hold_which()
+	job := job_new(.Hold_Prepare)
+	job.engine = app.engine
+	job.hold.which, job.hold.what, job.hold.round = which, what, round
+	job.hold.folder, job.hold.path = job_text(job, hold_session().folder), job_text(job, hold_item_of(which).path)
+	s.preparing = job_go_reading(job, s.shown)
 }
 
 // Asks for the model of one of the two items.
 hold_pick_item :: proc(which: int) {
 	app.hold.picking = which
-	dialog_open_file(.Hold_Model)
+	app.hold.picks = true
 }
 
 @(private = "file")
+HOLD_USED :: "hold_items_used"
+
+// The items taken last, the newest first.
+hold_items_used :: proc() -> []string {
+	return strings.split_lines(gui_setting(HOLD_USED), context.temp_allocator)
+}
+
+@(private = "file")
+hold_item_remember :: proc(path: string) {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, path)
+	kept := 1
+	for used in hold_items_used() {
+		if used != "" && used != path && kept < 5 {
+			strings.write_string(&b, "\n")
+			strings.write_string(&b, used)
+			kept += 1
+		}
+	}
+	gui_set(HOLD_USED, strings.to_string(b))
+}
+
 hold_use_model :: proc(path: string, which: int) {
 	s := &app.hold
 	session := hold_session()
 	if session == nil || s.adding != nil {
 		return
 	}
+	s.picks = false
+	hold_item_remember(path)
 	job := job_new(.Hold_Add)
 	job.engine = app.engine
 	job.hold.which = session.item_path == "" ? 0 : which
@@ -411,6 +500,7 @@ hold_open :: proc(folder: string) {
 @(private = "file")
 hold_forget_steps :: proc() {
 	s := &app.hold
+	s.applied = false
 	hold_steps_clear(&s.undo)
 	hold_steps_clear(&s.redo)
 }
@@ -506,6 +596,10 @@ hold_job_run :: proc(job: ^Job, s: usecases.Services) {
 	case .Hold_Prepare:
 		before, _ := s.files.read_file(h.path, allocator)
 		h.before = string(before)
+		if h.what != .None {
+			_, job.error = usecases.hold_item_take_up(s, h.path, h.what, h.round, allocator, engine.path)
+			break
+		}
 		if h.keep {
 			h.session = job.reads[0].hold.session
 			h.session.item, h.session.other.item = {}, {}
@@ -606,12 +700,15 @@ hold_changed :: proc(apart := false) {
 		hold_steps_clear(&s.redo)
 	}
 	s.changed, s.kept_till = apart ? 0 : now, 0
+	// What was saved or put into the movie is not this any more.
+	s.applied, s.saved = false, false
 	hold_put_text(&s.note, "")
 	if error := usecases.hold_document_save(app.services, session); error != "" {
 		hold_put_text(&s.error, error)
 		return
 	}
 	hold_put_text(&s.text, document_text())
+	hold_show_again()
 	hold_fit()
 }
 
@@ -676,7 +773,25 @@ hold_back :: proc(from, to: ^[dynamic]Hold_Step) {
 	_ = usecases.hold_document_save(app.services, session)
 	hold_put_text(&s.text, document_text())
 	s.changed = 0
+	s.applied = false
+	hold_show_again()
 	hold_fit()
+}
+
+// Plays the piece in which it is used, with a little before and after.
+@(private = "file")
+hold_loop_use :: proc() {
+	s := &app.hold
+	s.loop_asked, s.loop = false, {}
+	length := hold_seconds()
+	for b in hold_blocks() {
+		if b.kind == .Use {
+			s.loop = {max(b.from - 1, 0), min(b.to + .8, length)}
+			s.time = s.loop[0]
+			break
+		}
+	}
+	s.playing = shot.path == ""
 }
 
 @(private = "file")
@@ -724,6 +839,9 @@ hold_poll :: proc() {
 			job_drop(&s.fitted)
 			s.fitted, s.fitting = s.fitting, nil
 			hold_put_text(&s.error, "")
+			if s.loop_asked && !s.again {
+				hold_loop_use()
+			}
 		} else {
 			hold_put_text(&s.error, s.fitting.error)
 			job_drop(&s.fitting)
@@ -736,6 +854,10 @@ hold_poll :: proc() {
 	if s.preparing != nil && job_done(s.preparing) {
 		hold_put_text(&s.error, s.preparing.error)
 		if h := &s.preparing.hold; s.preparing.ok && hold_session() != nil && hold_session().folder == h.folder {
+			if h.what != .None {
+				usecases.hold_document_renew(hold_item_of(h.which).document)
+				s.loop_asked, s.move = true, {}
+			}
 			if h.keep {
 				// How far along a barrel the front hand is stays set.
 				hold_item_of(h.which).document.adjust.hands = (h.which == 0 ? h.session.document : h.session.other.document).adjust.hands
@@ -806,10 +928,12 @@ hold_poll :: proc() {
 	}
 	if s.saving != nil && job_done(s.saving) {
 		hold_put_text(&s.error, s.saving.error)
+		s.saved = s.saving.ok
 		if s.saving.ok {
 			on := s.saving.hold.carrier
-			hold_put_text(&s.note, on[1] == "" ? fmt.tprintf("Saved %s. Put the item on the bone %s in s&box.", s.saving.hold.to, on[0]) : fmt.tprintf("Saved %s. Put the items on the bones %s and %s in s&box.", s.saving.hold.to, on[0], on[1]))
+			hold_put_text(&s.note, on[1] == "" ? fmt.tprintf("In s&box, put the item on the bone %s.", on[0]) : fmt.tprintf("In s&box, put the items on the bones %s and %s.", on[0], on[1]))
 		}
+		hold_put_text(&s.saved_to, s.saving.hold.to)
 		job_drop(&s.saving)
 	}
 	for &shaping, which in s.shaping {
@@ -852,6 +976,8 @@ hold_poll :: proc() {
 	switch movie_look(&s.link, 15000) {
 	case .Silent:
 		hold_put_text(&s.error, "s&box did not answer. Look whether it is busy or closed.")
+		// The next change asks again.
+		s.there = false
 	case .Switched:
 		if session != nil && usecases.hold_from_file(session) {
 			break
@@ -869,7 +995,22 @@ hold_poll :: proc() {
 		if folder != "" {
 			hold_ask(folder)
 		}
-	case .None, .Answered, .Added:
+	case .Applied:
+		hold_put_text(&s.error, s.answer)
+		if s.answer == "" {
+			s.there = false
+			if s.applied = s.applied_of == s.text; !s.applied {
+				// Changed while it was put in.
+				hold_show_again()
+			}
+		}
+	case .Answered:
+		s.there = s.answer == ""
+	case .None, .Added:
+	}
+	if s.live_text != "" {
+		s.there = s.live.pending || s.there && !s.waited
+		s.waited = s.live.pending
 	}
 	// What Movie Maker did meanwhile: another character, another motion,
 	// something set there.
@@ -1156,7 +1297,9 @@ hold_frame :: proc() {
 	s.last_tick = now
 	if s.playing {
 		s.time += min(delta, .1)
-		if length := hold_seconds(); s.time >= length {
+		if s.loop[1] > 0 && s.time >= s.loop[1] {
+			s.time = s.loop[0]
+		} else if s.time >= hold_seconds() {
 			s.time = 0
 		}
 	}
@@ -1183,9 +1326,9 @@ hold_frame :: proc() {
 	if session := hold_session(); session != nil && ui.work.editing == 0 && !ui.text_input {
 		step := 1 / session.motion.fps
 		switch {
-		case key_pressed(sdl.K_Z, CTRL):
+		case act(.Undo):
 			hold_back(&s.undo, &s.redo)
-		case key_pressed(sdl.K_Z, CTRL + SHIFT), key_pressed(sdl.K_Y, CTRL):
+		case act(.Redo):
 			hold_back(&s.redo, &s.undo)
 		case key_pressed(sdl.K_COMMA):
 			s.playing, s.time = false, max(s.time - step, 0)
@@ -1201,7 +1344,9 @@ hold_frame :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
 			if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 				hold_view_panel()
-				hold_strip()
+				if hold_session() != nil {
+					hold_strip()
+				}
 			}
 			hold_panel()
 		}
@@ -1213,7 +1358,30 @@ hold_frame :: proc() {
 @(private = "file")
 hold_ask :: proc(folder: string) {
 	s := &app.hold
+	s.there, s.waited = true, false
 	hold_put_text(&s.error, movie_ask(&s.link, folder) ? "" : "Cannot write into the project folder.")
+}
+
+// Once its change is applied or cancelled s&box is done with a character: the
+// next change has it show that one again.
+@(private = "file")
+hold_show_again :: proc() {
+	s := &app.hold
+	if s.there || s.asked != "" || s.applying || usecases.hold_from_file(hold_session()) {
+		return
+	}
+	for c in s.live.characters {
+		if domain.same_path(c.folder, s.folder) {
+			hold_ask(s.folder)
+			return
+		}
+	}
+}
+
+hold_apply :: proc() {
+	s := &app.hold
+	hold_put_text(&s.applied_of, s.text)
+	hold_put_text(&s.error, movie_apply(&s.link, s.folder) ? "" : "Cannot write into the project folder.")
 }
 
 // The characters of the movie in s&box, then the ones that are only here.

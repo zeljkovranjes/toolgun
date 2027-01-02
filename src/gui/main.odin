@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
+import "core:time"
 
 import sdl "vendor:sdl3"
 
@@ -67,6 +68,9 @@ main :: proc() {
 	// Count our own windows, including minimized ones. A window-manager
 	// close is not a process-wide Quit command.
 	_ = sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0")
+	// SIGTERM and SIGINT end it at once. SDL would make the same Quit of them as
+	// the user's, which asks about what is not saved.
+	_ = sdl.SetHint(sdl.HINT_NO_SIGNAL_HANDLERS, "1")
 	// A click that brings a window forward also counts in it: going from a
 	// tool to the project bar takes one. On macOS no program counts it.
 	when ODIN_OS != .Darwin {
@@ -110,7 +114,7 @@ main :: proc() {
 		busy := app_busy()
 		again := false
 		for &w in windows {
-			again ||= w.window != nil && w.again
+			again ||= window_shown(&w) && w.again
 		}
 		got := false
 		if again {
@@ -141,7 +145,7 @@ main :: proc() {
 		// Only a window with something new draws: with vsync on, every window
 		// that presents waits for the display.
 		for &w in windows {
-			if w.window != nil && w.dirty {
+			if window_shown(&w) && w.dirty {
 				window_frame(&w)
 			}
 		}
@@ -174,6 +178,22 @@ when ODIN_OS == .Linux {
 	}
 }
 
+// Whether a window is on screen, not only open behind another part of its tool.
+window_shown :: proc(w: ^Ui) -> bool {
+	return w.window != nil && !w.hidden
+}
+
+// A minimized window is not raised everywhere. A shot brings none to the front.
+window_to_front :: proc(w: ^Ui) {
+	if shot.path != "" {
+		return
+	}
+	if .MINIMIZED in sdl.GetWindowFlags(w.window) {
+		_ = sdl.RestoreWindow(w.window)
+	}
+	_ = sdl.RaiseWindow(w.window)
+}
+
 @(private = "file")
 any_window_open :: proc() -> bool {
 	for &w in windows {
@@ -184,7 +204,6 @@ any_window_open :: proc() -> bool {
 	return false
 }
 
-@(private = "file")
 window_init :: proc(w: ^Ui, kind: Window) {
 	w^ = {kind = kind, pointer = {-1, -1}, graphite = kind == .Rigger || kind == .Retarget, ctx = context}
 	if kind != .Main {
@@ -196,20 +215,59 @@ launcher_open :: proc() -> bool {
 	return window_open(.Main, "toolgun", {shot.width, shot.height}, {720, 480})
 }
 
+// Gives the OS window of the part of a tool that is shown to another part of
+// it. What the pointer or the keys had begun in the one left ends there.
+@(private = "file")
+window_hand_over :: proc(from, to: ^Ui, minimum: [2]i32) {
+	to.window, to.renderer, to.id, to.hidden = from.window, from.renderer, from.id, false
+	to.pointer = from.pointer
+	from.hidden = true
+	from.pointer = {-1, -1}
+	from.down, from.right_down, from.dragging = false, false, false
+	if from.text_input {
+		_ = sdl.StopTextInput(from.window)
+		from.text_input = false
+	}
+	window_least(to, minimum)
+	if shot.window == from.kind {
+		shot.window = to.kind
+	}
+}
+
 // Opens a window, or brings it to the front when it is open (opening again
-// focuses it).
+// focuses it). A part of a tool takes the window its tool has open.
 window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool {
 	w := &windows[kind]
-	if w.window != nil {
-		// A shot never brings a window to the front.
-		if shot.path == "" {
-			if .MINIMIZED in sdl.GetWindowFlags(w.window) {
-				_ = sdl.RestoreWindow(w.window)
-			}
-			_ = sdl.RaiseWindow(w.window)
-		}
-		return true
+	if other := tool_window_beside(kind); other != nil {
+		window_hand_over(other, w, minimum)
 	}
+	if w.window != nil {
+		window_to_front(w)
+	} else if !window_create(w, title, size, minimum) {
+		return false
+	}
+	w.theme = windows[.Main].theme
+	// Measuring a new scale and Initialize make another context current; the
+	// window whose frame is being built keeps its own.
+	current := clay.GetCurrentContext()
+	measure_window(w)
+	if w.clay == nil {
+		context.allocator = w.ctx.allocator
+		w.typed = strings.builder_make()
+		memory := make([]u8, clay.MinMemorySize())
+		w.clay = clay.Initialize(clay.CreateArenaWithCapacityAndMemory(uint(len(memory)), raw_data(memory)), {w.width, w.height}, {handler = clay_error})
+		text_measure_attach()
+	}
+	if current != nil {
+		clay.SetCurrentContext(current)
+	}
+	w.last_frame = sdl.GetTicks()
+	w.again = true
+	return true
+}
+
+@(private = "file")
+window_create :: proc(w: ^Ui, title: cstring, size, minimum: [2]i32) -> bool {
 	flags := sdl.WINDOW_RESIZABLE + sdl.WINDOW_HIGH_PIXEL_DENSITY
 	if shot.path != "" {
 		flags += sdl.WINDOW_NOT_FOCUSABLE
@@ -219,7 +277,7 @@ window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool
 		fmt.eprintfln("toolgun: no window: %s", sdl.GetError())
 		return false
 	}
-	_ = sdl.SetWindowMinimumSize(w.window, minimum.x, minimum.y)
+	window_least(w, minimum)
 	set_window_icon(w.window)
 	w.renderer = sdl.CreateRenderer(w.window, nil)
 	if w.renderer == nil {
@@ -232,34 +290,33 @@ window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool
 	// Translucent fills (the dimmed screen under a window) blend with what is under them.
 	_ = sdl.SetRenderDrawBlendMode(w.renderer, sdl.BLENDMODE_BLEND)
 	w.id = sdl.GetWindowID(w.window)
-	w.theme = windows[.Main].theme
-	measure_window(w)
-	if w.clay == nil {
-		context.allocator = w.ctx.allocator
-		w.typed = strings.builder_make()
-		// Initialize makes the new context current; the window whose frame is
-		// being built keeps its own.
-		current := clay.GetCurrentContext()
-		memory := make([]u8, clay.MinMemorySize())
-		w.clay = clay.Initialize(clay.CreateArenaWithCapacityAndMemory(uint(len(memory)), raw_data(memory)), {w.width, w.height}, {handler = clay_error})
-		text_measure_attach()
-		if current != nil {
-			clay.SetCurrentContext(current)
-		}
-	}
-	w.last_frame = sdl.GetTicks()
-	w.dirty = true
 	return true
 }
 
-// Both close paths run outside Clay layout. Retire only this tool's work
-// and release its textures before destroying their renderer.
+// Both close paths run outside Clay layout. Retire only this tool's work, every
+// part of it, and release its textures before destroying their renderer.
 window_close :: proc(kind: Window) {
-	w := &windows[kind]
-	if w.window == nil {
+	window, renderer := windows[kind].window, windows[kind].renderer
+	if window == nil {
 		return
 	}
+	for &w in windows {
+		if w.window == window {
+			window_retire(&w)
+		}
+	}
+	sdl.DestroyRenderer(renderer)
+	sdl.DestroyWindow(window)
+}
+
+@(private = "file")
+window_retire :: proc(w: ^Ui) {
+	kind := w.kind
 	context = w.ctx
+	w.closing = 0
+	if app.quitting == kind {
+		app.quitting = nil
+	}
 	switch kind {
 	case .Main:
 	case .Retarget:
@@ -268,6 +325,8 @@ window_close :: proc(kind: Window) {
 		rigger_window_closed()
 	case .Arm:
 		arm_window_closed()
+	case .Anim_Check:
+		anim_check_window_closed()
 	case .Weapon:
 		weapon_window_closed()
 	case .Hold:
@@ -314,8 +373,6 @@ window_close :: proc(kind: Window) {
 		sdl.DestroyTexture(w.atlas)
 		w.atlas = nil
 	}
-	sdl.DestroyRenderer(w.renderer)
-	sdl.DestroyWindow(w.window)
 	w.window, w.renderer, w.id = nil, nil, 0
 	if kind != .Main {
 		if clay.GetCurrentContext() == w.clay {
@@ -362,17 +419,19 @@ event_window :: proc(event: ^sdl.Event) -> ^Ui {
 		return &windows[shot.window]
 	}
 	for &w in windows {
-		if w.window != nil && w.id == id {
+		if window_shown(&w) && w.id == id {
 			return &w
 		}
 	}
 	return nil
 }
 
-@(private = "file")
 handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	#partial switch event.type {
 	case .QUIT:
+		if quit_waits() {
+			return true
+		}
 		// A download in progress is cancelled and its folder removed first.
 		return toolgun_update_leave(true)
 	case .SYSTEM_THEME_CHANGED:
@@ -397,18 +456,22 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		if w.kind == .Motion && motion_close_held() {
 			return true
 		}
+		if w.kind != .Main && window_close_waits(w) {
+			return true
+		}
 		if w.kind != .Main || !toolgun_update_leave(false) {
 			window_close(w.kind)
 		}
 	case .WINDOW_MOUSE_LEAVE:
-		if !w.down {
-			w.pointer = {-1, -1}
-		}
+		// What was dragged out of the window ends where it was let go: the
+		// pointer goes once a frame has seen that.
+		w.left = true
 	case .MOUSE_MOTION:
+		w.left = false
 		w.pointer = {event.motion.x * w.density, event.motion.y * w.density}
 	case .MOUSE_BUTTON_DOWN:
 		if event.button.button == 1 {
-			w.down, w.pressed, w.double = true, true, event.button.clicks >= 2
+			w.down, w.pressed, w.double, w.keyed = true, true, event.button.clicks >= 2, false
 		} else if event.button.button == 3 {
 			w.right_down = true
 		}
@@ -425,8 +488,20 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 			if w.kind == .Motion && motion_close_held() {
 				return true
 			}
+			// A key that is held down closes no window that asks.
+			if event.key.repeat || window_close_waits(w) {
+				return true
+			}
 			window_close(w.kind)
 			return true
+		}
+		// A key that is held down presses a button once.
+		if event.key.repeat && (event.key.key == sdl.K_RETURN || event.key.key == sdl.K_KP_ENTER || event.key.key == sdl.K_SPACE) {
+			return true
+		}
+		switch event.key.key {
+		case sdl.K_TAB, sdl.K_UP, sdl.K_DOWN, sdl.K_LEFT, sdl.K_RIGHT, sdl.K_HOME, sdl.K_END:
+			w.keyed = true
 		}
 		append(&w.keys, Key{key = event.key.key, mod = event.key.mod})
 	case .TEXT_INPUT:
@@ -434,6 +509,10 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	case .DROP_BEGIN, .DROP_POSITION:
 		if event.type == .DROP_BEGIN {
 			clear(&w.drops)
+		}
+		if event.type == .DROP_POSITION {
+			// A drag from outside moves no mouse: what it is over is told here.
+			w.pointer = {event.drop.x * w.density, event.drop.y * w.density}
 		}
 		w.dragging = true
 	case .DROP_FILE:
@@ -464,13 +543,21 @@ follow_theme :: proc() {
 	if colorblind {
 		accessible_palette(&theme)
 	}
-	show_stats = gui_setting("viewport_stats") != "off"
+	show_stats = gui_setting("viewport_stats") == "on"
 	show_emission = gui_setting("selection_emission") != "off"
 	show_footfalls = gui_setting("footfall_pulses") != "off"
 	for &w in windows {
 		w.theme = theme
 		w.dirty = true
 	}
+}
+
+// The smallest a window gets, which is more pixels where things are drawn larger.
+@(private = "file")
+window_least :: proc(w: ^Ui, least: [2]i32) {
+	w.least = least
+	by := w.scale > 0 && w.density > 0 ? max(w.scale / w.density, 1) : 1
+	_ = sdl.SetWindowMinimumSize(w.window, i32(f32(least.x) * by), i32(f32(least.y) * by))
 }
 
 @(private = "file")
@@ -491,41 +578,68 @@ measure_window :: proc(w: ^Ui) {
 	if w.density <= 0 {
 		w.density = 1
 	}
+	window_least(w, w.least)
 	width, height: i32
 	_ = sdl.GetRenderOutputSize(w.renderer, &width, &height)
 	w.width, w.height = f32(width), f32(height)
 }
 
-@(private = "file")
+// Declares a window as it is now and has it placed.
+lay_out :: proc(w: ^Ui, delta: f32) -> (commands: clay.ClayArray(clay.RenderCommand)) {
+	clay.SetCurrentContext(w.clay)
+	clay.SetLayoutDimensions({w.width, w.height})
+	// The middle of the pixel: on the line between two rows it would be over both.
+	clay.SetPointerState(w.pointer + .5, w.down)
+	if w.pressed {
+		clear(&w.pressed_on)
+		over := clay.GetPointerOverIds()
+		for id in over.internalArray[:over.length] {
+			append(&w.pressed_on, id.id)
+		}
+	}
+	clay.UpdateScrollContainers(false, {}, delta)
+
+	scroll_wheel()
+	scroll_bars_drag()
+	focus_frame_begin()
+	w.text_field = false
+	clear(&w.openers)
+	clear(&w.openers_off)
+	layout_watch_start()
+	scroll_bars_begin()
+	clay.BeginLayout()
+	workspace_frame(delta)
+	commands = clay.EndLayout(delta)
+	scroll_bars_end()
+	layout_watch_stop(commands)
+	focus_frame_end()
+	pointer_shape_show()
+	seek_frame_end()
+	return
+}
+
 window_frame :: proc(w: ^Ui) {
 	ui = w
 	context = w.ctx
-	// One notch of the wheel moves a panel by about three rows. Clay
-	// multiplies the delta it is given by ten.
-	WHEEL_STEP :: 60
-	CLAY_WHEEL_GAIN :: 10
 	now := sdl.GetTicks()
 	delta := f32(now - w.last_frame) / 1000
 	w.last_frame = now
 	w.dirty = false
 
-	clay.SetCurrentContext(w.clay)
-	clay.SetLayoutDimensions({w.width, w.height})
-	clay.SetPointerState(w.pointer, w.down)
-	clay.UpdateScrollContainers(false, {w.wheel.x, w.wheel.y} * px(WHEEL_STEP) / CLAY_WHEEL_GAIN, delta)
-
-	focus_frame_begin()
-	w.text_field = false
-	clay.BeginLayout()
-	workspace_frame(delta)
-	commands := clay.EndLayout(delta)
-	focus_frame_end()
+	began := time.tick_now()
+	commands := lay_out(w, delta)
+	took := time.tick_since(began)
+	// A save that waited for a project has begun by now, or lacks something else.
+	if then, waits := app.project.then.?; waits && then == w.kind && app.project.loading == nil {
+		app.project.then = nil
+	}
 	if !w.down {
 		w.scrubbing = 0
 	}
 
-	// A text field takes text input only while it has the focus.
-	if w.text_field != w.text_input {
+	// A text field takes text input only while it has the focus, and not once
+	// this frame has given the window to another part.
+	if w.text_field != w.text_input && !w.hidden {
 		w.text_input = w.text_field
 		if w.text_input {
 			_ = sdl.StartTextInput(w.window)
@@ -538,6 +652,9 @@ window_frame :: proc(w: ^Ui) {
 	_ = sdl.SetRenderDrawColorFloat(w.renderer, bg.r / 255, bg.g / 255, bg.b / 255, 1)
 	_ = sdl.RenderClear(w.renderer)
 	render(&commands)
+	if shot.capture && ui.kind == shot.window {
+		layout_report(took)
+	}
 	shot_capture()
 	_ = sdl.RenderPresent(w.renderer)
 
@@ -548,9 +665,14 @@ window_frame :: proc(w: ^Ui) {
 	w.pressed, w.released, w.wheel = false, false, {}
 	clear(&w.keys)
 	strings.builder_reset(&w.typed)
+	if w.left && !w.down {
+		w.left, w.again = false, true
+		w.pointer = {-1, -1}
+	}
 }
 
 window_content :: proc() {
+	tool_drops_pass()
 	model_lists_watch()
 	model_lists_ask()
 	switch ui.kind {
@@ -562,6 +684,8 @@ window_content :: proc() {
 		rigger_frame()
 	case .Arm:
 		arm_frame()
+	case .Anim_Check:
+		anim_check_window()
 	case .Weapon:
 		weapon_frame()
 	case .Hold:

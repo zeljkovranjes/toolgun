@@ -28,6 +28,8 @@ Imported_Character :: struct {
 	file_axes:         [3][3]f32,
 	// Centimetres per file unit.
 	source_unit_cm:    f32,
+	// The file says so itself, or its format leaves no doubt.
+	source_unit_stated: bool,
 }
 
 Source_Variants :: struct {
@@ -128,6 +130,9 @@ Source_Bone :: struct {
 	name:     string,
 	parent:   int,
 	position: [3]f32,
+	// How the joint is turned at rest, in the character's space: clips made for
+	// the file are keyed against it.
+	rotation: quaternion128,
 }
 
 // Authored glTF specular/glossiness inputs (SpecularGlossinessMaterial).

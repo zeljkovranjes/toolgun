@@ -16,6 +16,8 @@ Glyph :: enum uintptr {
 	Info,
 	// A bare tick in the colour given, for a ticked box.
 	Check,
+	// Two strokes crossed, for what is closed or taken away.
+	Cross,
 	// A downward caret in the colour given, for a list that drops down.
 	Chevron,
 	// Dots around a ring, the brightest going round: something is under way.
@@ -45,6 +47,8 @@ Custom_Draw :: union {
 	Motion_View_Draw,
 	Ragdoll_Draw,
 	Sway_Draw,
+	Anim_Draw,
+	Anim_Strip_Draw,
 	Lod_Draw,
 	Gibs_Draw,
 	Material_Draw,
@@ -59,12 +63,16 @@ Custom_Draw :: union {
 
 @(private = "file")
 clips: [dynamic]sdl.Rect
+// The same as they were placed.
+@(private = "file")
+clipped: [dynamic]clay.BoundingBox
 
 // Draws a frame's render commands.
 render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 	context.allocator = windows[.Main].ctx.allocator
 	text_prepare(commands)
 	clear(&clips)
+	clear(&clipped)
 	for i in 0 ..< commands.length {
 		command := clay.RenderCommandArray_Get(commands, i)
 		box := command.boundingBox
@@ -101,9 +109,11 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 				}
 			}
 			append(&clips, rect)
+			append(&clipped, box)
 			_ = sdl.SetRenderClipRect(ui.renderer, &rect)
 		case .ScissorEnd:
 			if len(clips) > 0 {
+				scroll_bar_draw(pop(&clipped))
 				pop(&clips)
 			}
 			if len(clips) > 0 {
@@ -147,6 +157,10 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 					ragdoll_draw(box)
 				case Sway_Draw:
 					sway_draw(box)
+				case Anim_Draw:
+					anim_draw(box)
+				case Anim_Strip_Draw:
+					anim_strip_draw(box)
 				case Lod_Draw:
 					lod_draw(box)
 				case Gibs_Draw:
@@ -175,7 +189,7 @@ render :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
 	}
 }
 
-@(private = "file")
+@(private)
 fill_rounded :: proc(box: clay.BoundingBox, color: clay.Color, radius: f32) {
 	if radius <= 0 {
 		_ = sdl.SetRenderDrawColorFloat(ui.renderer, color.r / 255, color.g / 255, color.b / 255, color.a / 255)
@@ -348,6 +362,10 @@ draw_glyph :: proc(box: clay.BoundingBox, glyph: Glyph, color: clay.Color) {
 	case .Check:
 		line({c.x - r * 0.6, c.y}, {c.x - r * 0.15, c.y + r * 0.45}, stroke, fill)
 		line({c.x - r * 0.15, c.y + r * 0.45}, {c.x + r * 0.65, c.y - r * 0.45}, stroke, fill)
+	case .Cross:
+		r *= 0.7
+		line({c.x - r, c.y - r}, {c.x + r, c.y + r}, stroke, fill)
+		line({c.x - r, c.y + r}, {c.x + r, c.y - r}, stroke, fill)
 	case .Chevron:
 		w := max(1, math.round(r * 0.22))
 		line({c.x - r * 0.7, c.y - r * 0.3}, {c.x, c.y + r * 0.4}, w, fill)

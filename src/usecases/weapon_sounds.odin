@@ -205,6 +205,18 @@ weapon_sounds_chosen :: proc(s: Services, path: string, setup: ^weapon.Weapon_Se
 // time, written beside them as stem.sound.
 @(private)
 sound_event_put :: proc(b: ^Bake, stem: string, files: []string, volume, distance: f32) -> string {
+	heard := make([]string, len(files), context.temp_allocator)
+	for file, i in files {
+		heard[i] = strings.concatenate({file[:len(file) - len(filepath.ext(file))], ".vsnd"}, context.temp_allocator)
+	}
+	path := strings.concatenate({stem, ".sound"})
+	put_text(b, path, sound_event_text(heard, volume, distance))
+	return path
+}
+
+// An s&box sound event that plays one of these compiled sounds (.vsnd).
+@(private)
+sound_event_text :: proc(files: []string, volume, distance: f32) -> string {
 	event := make(jsondoc.Object)
 	jsondoc.set(&event, "UI", false)
 	jsondoc.set(&event, "Volume", num(volume))
@@ -213,7 +225,7 @@ sound_event_put :: proc(b: ^Bake, stem: string, files: []string, volume, distanc
 	jsondoc.set(&event, "SelectionMode", string("Random"))
 	sounds := make(jsondoc.Array)
 	for file in files {
-		append(&sounds, strings.concatenate({file[:len(file) - len(filepath.ext(file))], ".vsnd"}))
+		append(&sounds, file)
 	}
 	jsondoc.set(&event, "Sounds", sounds)
 	jsondoc.set(&event, "Occlusion", true)
@@ -223,9 +235,7 @@ sound_event_put :: proc(b: ^Bake, stem: string, files: []string, volume, distanc
 	jsondoc.set(&event, "Distance", jsondoc.Number(num(distance)))
 	jsondoc.set(&event, "__references", make(jsondoc.Array))
 	jsondoc.set(&event, "__version", jsondoc.Number("1"))
-	path := strings.concatenate({stem, ".sound"})
-	put_text(b, path, jsondoc.to_string(event))
-	return path
+	return jsondoc.to_string(event)
 }
 
 // Copies the sounds of each action into the weapon's folder, with the sound

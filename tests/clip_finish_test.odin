@@ -261,3 +261,35 @@ retimed_and_reversed_clips_keep_their_ends :: proc(t: ^testing.T) {
 	back := domain.reverse_clip(clip)
 	testing.expect(t, back.translations[0] == clip.translations[30 * 3])
 }
+
+// A punch ends in the stance it starts from, but it is one move: only a clip
+// that keeps moving, or says so, loops.
+@(test)
+a_punch_back_to_its_stance_is_no_loop :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+
+	skeleton, profile, clip := walker(31, 1)
+	options := domain.DEFAULT_FINISH
+	options.root_motion, options.ground = .Keep, false
+	clip.name = "take"
+	_, steps := domain.finish_clip(skeleton, profile, 0, clip, options)
+	testing.expect(t, steps.looping, "a cycle of a walk loops")
+	// A little sway all through it, and the punch in four frames.
+	for f in 0 ..< clip.frames {
+		clip.translations[f * 3] = clip.translations[0]
+		out := f > 10 && f < 16 ? 1 - abs(f32(f) - 13) / 3 : 0
+		sway := .01 * math.sin(f32(f) * math.TAU / 30)
+		clip.rotations[f * 3 + 1] = linalg.quaternion_angle_axis_f32(sway + 1.4 * out, {1, 0, 0})
+		clip.rotations[f * 3 + 2] = linalg.quaternion_angle_axis_f32(sway - out, {1, 0, 0})
+	}
+	_, punch := domain.finish_clip(skeleton, profile, 0, clip, options)
+	testing.expect(t, !punch.looping && !domain.clip_loops(skeleton, clip), "a punch does not")
+	options.loop = .On
+	_, asked := domain.finish_clip(skeleton, profile, 0, clip, options)
+	testing.expect(t, asked.looping, "unless it is asked for")
+	clip.name = "Punch_Loop"
+	testing.expect(t, domain.clip_loops(skeleton, clip), "or its name says so")
+}

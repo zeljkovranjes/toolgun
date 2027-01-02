@@ -46,9 +46,8 @@ weapon_page_skins :: proc() {
 		return
 	}
 	setup := &session.setup
-	section_label("Skins")
 	if !weapon.stats_apply(setup.type) {
-		muted("An item is baked without a weapon to change. Choose another type under File.", SIZE_SMALL)
+		muted("An item is baked without a weapon to change. Choose another Kind under Weapon.", SIZE_SMALL)
 		return
 	}
 	if len(setup.skins) == 0 {
@@ -90,7 +89,7 @@ weapon_page_skins :: proc() {
 				}
 				if len(setup.skins) > 0 {
 					on := first == i
-					if toggle("weapon-skin-first", &on, index = u32(i)) && on {
+					if check("weapon-skin-first", "", &on, index = u32(i)) && on {
 						for &skin, k in setup.skins {
 							skin.first = k + 1 == i
 						}
@@ -124,7 +123,7 @@ weapon_page_skins :: proc() {
 			weapon_skin_add({name = weapon.skin_name_free(setup.skins[:], TINTS[0].name, context.temp_allocator), tint = TINTS[0].color})
 		}
 	}
-	muted("A folder's images go to the materials they are named after.", SIZE_SMALL)
+	tip("A folder's images go to the materials they are named after.")
 }
 
 weapon_skin_add :: proc(skin: weapon.Skin) {
@@ -184,7 +183,7 @@ skin_details :: proc(setup: ^weapon.Weapon_Setup, index: int) {
 		}
 		label("Material", t.text_muted, SIZE_SMALL, wrap = .None)
 		was := picked
-		choice_grid("weapon-skin-material", names[:], &picked, 2)
+		_ = choices("weapon-skin-material", names[:], &picked, 2)
 		if picked != was {
 			skin.material = picked == 0 ? "" : session.materials.materials[picked - 1].name
 			weapon_setup_changed()

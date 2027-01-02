@@ -337,8 +337,10 @@ reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
 		axis = turn_point(turn, axis)
 	}
 	character.file_axes = axes
+	rotation := rig_q_from_rows(turn_point(turn, {1, 0, 0}), turn_point(turn, {0, 1, 0}), turn_point(turn, {0, 0, 1}))
 	for &b in character.existing_bones {
 		b.position = turn_point(turn, b.position)
+		b.rotation = rotation * b.rotation
 	}
 	for m in character.meshes {
 		for &p in m.vertices {
@@ -359,6 +361,49 @@ reorient :: proc(character: ^Rig_Character, turn: Turn, warning: string) {
 	if warning == "" {
 		return
 	}
+	rig_import_warn(character, warning)
+}
+
+// A unit the file does not state is the one the user says, else one the body's
+// size allows, as it is for whatever else opens the file (body_unit). A note says
+// what it was taken for, and that of a size few bodies have.
+rig_settle_unit :: proc(character: ^Rig_Character, file: string, said := Unit_Said{}, person := false) {
+	was := character.source_unit_cm / 100
+	if character.source_unit_stated || was <= 0 {
+		if said.meters > 0 && said.meters != was {
+			rig_import_warn(character, unit_stated_note(file, was))
+		}
+		return
+	}
+	extent := rig_character_maximum(character) - rig_character_minimum(character)
+	size := max(extent.x, extent.y, extent.z) / character.source_unit_cm
+	unit := body_unit({unit_meters = was}, size, said, person)
+	if unit == was {
+		if note := unit_size_note(file, size, unit); note != "" && said == {} {
+			rig_import_warn(character, note)
+		}
+		return
+	}
+	factor := unit / was
+	for &b in character.existing_bones {
+		b.position *= factor
+	}
+	for m in character.meshes {
+		for &p in m.vertices {
+			p *= factor
+		}
+		for morph in m.morphs {
+			for &d in morph.deltas {
+				d *= factor
+			}
+		}
+	}
+	character.source_unit_cm *= factor
+	rig_import_warn(character, unit_note(file, size, was, unit, said))
+}
+
+@(private = "file")
+rig_import_warn :: proc(character: ^Rig_Character, warning: string) {
 	warnings := make([]string, len(character.import_warnings) + 1)
 	copy(warnings, character.import_warnings)
 	warnings[len(warnings) - 1] = warning
@@ -497,6 +542,11 @@ rig_front_now :: proc(character: ^Rig_Character) -> Creature_Facing {
 	return front_named(character, {0, 0, 1})
 }
 
+// The front direction that has a character face the other way than it does now.
+rig_front_opposite :: proc(character: ^Rig_Character) -> Creature_Facing {
+	return front_named(character, {0, 0, -1})
+}
+
 // The front direction that turns this axis of the character as it stands now
 // to the front.
 @(private = "file")
@@ -588,10 +638,7 @@ center_distant_character :: proc(character: ^Rig_Character) {
 		center = torso
 	}
 	center_character(character, center)
-	warnings := make([]string, len(character.import_warnings) + 1)
-	copy(warnings, character.import_warnings)
-	warnings[len(warnings) - 1] = "The character stood far from the origin and was moved over it."
-	character.import_warnings = warnings
+	rig_import_warn(character, "The character stood far from the origin and was moved over it.")
 }
 
 // How far (in heights) a character may stand from the origin before it is
@@ -644,11 +691,11 @@ rig_creature_orient :: proc(c: ^Rig_Character, kind: Creature_Kind, facing: Crea
 	switch direction {
 	case .Auto, .Pos_Z:
 	case .Neg_Z:
-		reorient(c, .Face_Back, FACING_WARNING)
+		reorient(c, .Face_Back, "It was turned by 180 degrees to face the front.")
 	case .Pos_X:
-		reorient(c, .Face_Right, FACING_WARNING)
+		reorient(c, .Face_Right, "It was turned by 90 degrees to face the front.")
 	case .Neg_X:
-		reorient(c, .Face_Left, FACING_WARNING)
+		reorient(c, .Face_Left, "It was turned by 90 degrees to face the front.")
 	}
 }
 

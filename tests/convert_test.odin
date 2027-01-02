@@ -27,10 +27,10 @@ turn :: proc(degrees: f32, axis: [3]f32) -> quaternion128 {
 @(private = "file")
 limb :: proc() -> (skeleton: model.Skeleton, meshes: []model.Mesh, clips: []model.Clip) {
 	bones := make([]model.Bone, 4)
-	bones[0] = {"root", -1, {{1, 2, 3}, turn(30, {0, 0, 1}), 2}}
-	bones[1] = {"upper arm", 0, {{0, 5, 0}, turn(-50, {1, 0, 1}), 1}}
-	bones[2] = {"lower", 1, {{0, 4, 0.5}, turn(80, {0, 1, 1}), 1}}
-	bones[3] = {"tip", 2, {{0, 3, 0}, 1, 1}}
+	bones[0] = {name = "root", parent = -1, rest = {{1, 2, 3}, turn(30, {0, 0, 1}), 2}}
+	bones[1] = {name = "upper arm", parent = 0, rest = {{0, 5, 0}, turn(-50, {1, 0, 1}), 1}}
+	bones[2] = {name = "lower", parent = 1, rest = {{0, 4, 0.5}, turn(80, {0, 1, 1}), 1}}
+	bones[3] = {name = "tip", parent = 2, rest = {{0, 3, 0}, 1, 1}}
 	skeleton = {bones = bones, up_axis = .Z, unit_meters = 0.0254, unit_stated = true}
 	rest := make([]model.Transform, 4)
 	model.rest_world(skeleton, rest)
@@ -148,8 +148,8 @@ a_bvh_puts_the_joints_where_they_were :: proc(t: ^testing.T) {
 	}
 	// Straight up, X is at its limit in every frame.
 	bones := make([]model.Bone, 2)
-	bones[0] = {"a", -1, model.TRANSFORM_IDENTITY}
-	bones[1] = {"b", 0, {{0, 10, 0}, 1, 1}}
+	bones[0] = {name = "a", parent = -1, rest = model.TRANSFORM_IDENTITY}
+	bones[1] = {name = "b", parent = 0, rest = {{0, 10, 0}, 1, 1}}
 	stood := model.Skeleton{bones = bones, up_axis = .Y, unit_meters = 0.01}
 	clip := model.Clip{fps = 30, frames = 20, bone_count = 2, translations = make([][3]f32, 40), rotations = make([]quaternion128, 40), scales = make([][3]f32, 40)}
 	for f in 0 ..< 20 {
@@ -197,7 +197,7 @@ files_convert_to_every_format_and_back :: proc(t: ^testing.T) {
 			return
 		}
 		_, again := usecases.convert_write(s, &session, {to = to})
-		testing.expectf(t, strings.has_suffix(again, " already exists."), "%s was written over: %s", name, again)
+		testing.expectf(t, strings.contains(again, " already exist"), "%s was written over: %s", name, again)
 		back, back_error := usecases.convert_open(s, to)
 		if !testing.expectf(t, back_error == "" && len(back.clips) == 1, "%s does not read back: %s", name, back_error) {
 			return
@@ -315,4 +315,87 @@ an_animation_converts_without_its_mesh :: proc(t: ^testing.T) {
 	to := fmt.aprintf("%s/empty.glb", folder)
 	_, error := usecases.convert_write(s, &session, {to = to, animation_only = true})
 	testing.expect(t, strings.contains(error, "has no skeleton") && !os.exists(to), error)
+}
+
+// Has an FBX say that its front is -Z, as one exported to face away does.
+@(private = "file")
+state_back :: proc(t: ^testing.T, path: string) {
+	data := transmute([]byte)read_text(path)
+	for name in ([2]string{"FrontAxisSign", "CoordAxisSign"}) {
+		at := strings.index(string(data), name) + len(name)
+		// Behind the name are its type, its label and its flags, each with its length.
+		for _ in 0 ..< 3 {
+			at += 5 + int(data[at + 1])
+		}
+		testing.expect_value(t, data[at], 'I')
+		for &b in data[at + 1:][:4] {
+			b = 0xff
+		}
+	}
+	put_file(t, path, string(data))
+}
+
+// What a body faces is told by its toes, its sides and its head where they agree,
+// whatever the file states, and a note says so; a body that does not tell faces
+// as its file states.
+@(test)
+an_fbx_faces_as_its_body_does :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	s := adapters.os_services()
+	Joint :: struct {
+		name:   string,
+		parent: int,
+		at:     [3]f32,
+	}
+	joints := []Joint {
+		{"pelvis", -1, {0, 95, 0}},
+		{"spine_01", 0, {0, 110, 0}},
+		{"head", 1, {0, 155, 2}},
+		{"upperarm_l", 1, {18, 140, 0}},
+		{"lowerarm_l", 3, {45, 140, 0}},
+		{"upperarm_r", 1, {-18, 140, 0}},
+		{"lowerarm_r", 5, {-45, 140, 0}},
+		{"thigh_l", 0, {10, 90, 0}},
+		{"calf_l", 7, {10, 48, 1}},
+		{"foot_l", 8, {10, 8, -2}},
+		{"toe_l", 9, {10, 2, 12}},
+		{"thigh_r", 0, {-10, 90, 0}},
+		{"calf_r", 11, {-10, 48, 1}},
+		{"foot_r", 12, {-10, 8, -2}},
+		{"toe_r", 13, {-10, 2, 12}},
+	}
+	for named in ([2]bool{true, false}) {
+		bones := make([]model.Bone, len(joints))
+		for j, i in joints {
+			bones[i] = {name = named ? j.name : fmt.aprintf("b%c", 'a' + i), parent = j.parent, rest = {j.at - (j.parent < 0 ? 0 : joints[j.parent].at), 1, 1}}
+		}
+		skeleton := model.Skeleton{bones = bones, up_axis = .Y, unit_meters = .01, unit_stated = true}
+		front, clear := domain.body_front(skeleton)
+		testing.expectf(t, clear == named && (!clear || front == [3]f32{0, 0, 1}), "named %v: %v %v", named, front, clear)
+
+		path := join(folder, named ? "named.fbx" : "plain.fbx")
+		made := usecases.Conversion{source = {skeleton = skeleton, model_scale = 1}}
+		_, error := usecases.convert_write(s, &made, {to = path})
+		testing.expect_value(t, error, "")
+		state_back(t, path)
+		session, open_error := usecases.convert_open(s, path)
+		testing.expect_value(t, open_error, "")
+		out := join(folder, named ? "named.glb" : "plain.glb")
+		written, write_error := usecases.convert_write(s, &session, {to = out})
+		testing.expect_value(t, write_error, "")
+		notes := strings.join(written.notes, "\n")
+		testing.expect(t, strings.contains(notes, "faces +Z") == named, notes)
+
+		back, _ := usecases.retarget_open(s, out, images = false)
+		rest := make([]model.Transform, len(back.skeleton.bones))
+		model.rest_world(back.skeleton, rest)
+		foot, toe := model.find_bone(back.skeleton, bones[9].name), model.find_bone(back.skeleton, bones[10].name)
+		left := rest[foot].translation.x
+		testing.expectf(t, (rest[toe].translation.z > rest[foot].translation.z) == named && (left > 0) == named, "named %v: the foot is at %v, its toe at %v", named, rest[foot].translation, rest[toe].translation)
+	}
 }

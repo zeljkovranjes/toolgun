@@ -4,9 +4,10 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
+import "core:time/timezone"
 
-import sdl "vendor:sdl3"
 
+import "../domain"
 import ac "../domain/assetcheck"
 import "../formats/model"
 import "../presenters"
@@ -29,6 +30,8 @@ Asset_Check_Job :: struct {
 	ready:   []bool,
 	fix:     usecases.Asset_Fix_Request,
 	fixed:   usecases.Asset_Fix_Result,
+	// The fix run to undo.
+	run:     string,
 	undone:  usecases.Asset_Undo_Result,
 }
 
@@ -52,29 +55,33 @@ Asset_Check_State :: struct {
 	error:          string,
 	// The install the last check read its mounts from.
 	engine_for:     string,
-	// Severities shown; kinds whose every finding is listed.
+	// Severities left out.
 	hidden:         bit_set[ac.Severity],
-	all:            bit_set[ac.Kind],
-	closed:         [ac.Kind]bool,
+	list:           List,
+	// The findings by what is wrong, whose order it is, and the ticked ones.
+	order:          [dynamic]int,
+	ordered:        u64,
+	on:             [dynamic]bool,
 	only_fixable:   bool,
 	finding:        int,
-	notes_closed, details_closed, changes_closed: bool,
+	notes_closed, changes_closed: bool,
 	review_start:   int,
 	// Offer the quarantine in a project other games load files of.
 	quarantine_shared: bool,
 	// The findings a fix waits on the user's word for (empty: none).
 	confirm:        [dynamic]int,
+	confirm_at:     u64,
+	// The fix runs made since the window was opened: what Ctrl+Z takes back.
+	own:            [dynamic]string,
+	// An older one that waits for the user's word, and what it is called.
+	older, older_text: string,
+	older_at:       u64,
 	// Thumbnails, one slot per finding.
 	using browser:  Browser,
 }
 
-// Findings a kind lists before "Show all".
-@(private = "file")
-ASSET_CHECK_ROWS :: 25
 @(private = "file")
 ASSET_CHECK_THUMB :: 32
-@(private = "file")
-ASSET_CHECK_DOCK :: 280
 
 asset_check_open_window :: proc() {
 	s := &app.asset_check
@@ -82,11 +89,11 @@ asset_check_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Asset_Check, "toolgun · Asset check", size, {720, 480}) {
+	if !window_open(.Asset_Check, "toolgun · Project check", size, {860, 560}) {
 		return
 	}
 	if windows[.Asset_Check].focus == 0 {
-		windows[.Asset_Check].focus = clay.ID("check-run").id
+		windows[.Asset_Check].focus = clay.ID("check-go").id
 	}
 	if s.started {
 		return
@@ -153,6 +160,7 @@ asset_check_mode :: proc(model_mode: bool) {
 	s.model_mode = model_mode
 	job_drop(&s.scanning)
 	clear(&s.confirm)
+	s.older = ""
 	s.finding = -1
 	s.only_fixable = false
 	s.hidden = {}
@@ -179,6 +187,7 @@ asset_check_scan :: proc() {
 		return
 	}
 	clear(&s.confirm)
+	s.older = ""
 	job_drop(&s.scanning)
 	delete(s.error)
 	s.error = ""
@@ -243,7 +252,7 @@ asset_check_job_run :: proc(job: ^Job, s: usecases.Services) {
 		c.fixed, job.error = usecases.asset_check_fix(s, report, c.fix, &job.progress)
 		job.ok = job.error == ""
 	case .Asset_Check_Undo:
-		c.undone, job.error = usecases.asset_check_undo(s, c.request.path)
+		c.undone, job.error = usecases.asset_check_undo(s, c.request.path, c.run)
 		job.ok = job.error == "" && len(c.undone.errors) == 0
 	}
 }
@@ -275,6 +284,9 @@ asset_check_poll :: proc() {
 		job_drop(&s.fixed)
 		job_drop(&s.undone)
 		s.fixed, s.fixing = s.fixing, nil
+		if run := s.fixed.asset_check.fixed.journal; run != "" {
+			append(&s.own, strings.clone(run, ui.ctx.allocator))
+		}
 		asset_check_scan()
 	}
 	if s.undoing != nil && job_done(s.undoing) {
@@ -338,19 +350,46 @@ asset_check_can_fix :: proc() -> bool {
 	return asset_check_current() && s.fixing == nil && s.undoing == nil && s.scanning == nil
 }
 
-// The findings with a fix that the list shows: what Fix all fixes.
-asset_check_fixable :: proc() -> []int {
+// The findings with a fix that are in sight: as the list has them, without what
+// its search and the switches leave out.
+@(private = "file")
+asset_check_in_sight :: proc() -> []int {
+	s := &app.asset_check
 	report := asset_check_report()
-	out := make([dynamic]int, context.temp_allocator)
-	if report == nil || !asset_check_current() || report.contract != "" {
+	if report == nil || !asset_check_current() || report.contract != "" || s.ordered != s.scanned.serial {
 		return nil
 	}
-	for f, i in report.findings {
-		if f.fix.kind != .None && asset_check_shown(f) {
-			append(&out, i)
+	out := make([dynamic]int, context.temp_allocator)
+	for k in s.list.found {
+		if f := report.findings[s.order[k]]; f.fix.kind != .None && asset_check_shown(f) {
+			append(&out, s.order[k])
 		}
 	}
 	return out[:]
+}
+
+// What the blue button fixes: the ticked ones in sight, or without a tick all in
+// sight but files nothing uses, unused copies too. Those are put away only when
+// asked for.
+asset_check_fixable :: proc() -> (findings: []int, ticked: bool) {
+	s := &app.asset_check
+	all := asset_check_in_sight()
+	out := make([dynamic]int, context.temp_allocator)
+	for i in all {
+		if s.on[i] {
+			append(&out, i)
+		}
+	}
+	if len(out) > 0 {
+		return out[:], true
+	}
+	report := asset_check_report()
+	for i in all {
+		if fix := report.findings[i].fix; fix.kind != .Quarantine || len(fix.edits) > 0 {
+			append(&out, i)
+		}
+	}
+	return out[:], false
 }
 
 // Asks before fixing: the confirmation lists what the fixes change.
@@ -360,6 +399,7 @@ asset_check_ask :: proc(findings: []int) {
 		return
 	}
 	s.review_start = 0
+	s.confirm_at, s.older = ui.last_frame, ""
 	clear(&s.confirm)
 	append(&s.confirm, ..findings)
 	windows[.Asset_Check].again = true
@@ -381,12 +421,53 @@ asset_check_fix_start :: proc() {
 	windows[.Asset_Check].again = true
 }
 
-asset_check_undo_start :: proc() {
+// Fixes what was asked about, once that could be read.
+@(private = "file")
+asset_check_agree :: proc() {
+	if answer_counts(app.asset_check.confirm_at) {
+		asset_check_fix_start()
+	}
+}
+
+@(private = "file")
+asset_check_can_undo :: proc() -> bool {
 	s := &app.asset_check
-	if s.model_mode || s.undoing != nil || s.fixing != nil || s.scanning != nil || len(s.confirm) > 0 || asset_check_project() == "" {
+	return !s.model_mode && s.undoing == nil && s.fixing == nil && s.scanning == nil && len(s.confirm) == 0 && asset_check_project() != ""
+}
+
+// Takes back the last fix when it was made since the window was opened. With
+// older, one from before is asked about; without, it is left alone.
+asset_check_undo_last :: proc(older: bool) {
+	s := &app.asset_check
+	if !asset_check_can_undo() {
+		return
+	}
+	run, changes := usecases.asset_check_last_fix(app.services, asset_check_project(), context.temp_allocator)
+	own := run == ""
+	for made in s.own {
+		own ||= domain.same_path(made, run)
+	}
+	switch {
+	case own && (older || run != ""):
+		// Without one it says so.
+		asset_check_undo_start(run)
+	case older:
+		delete(s.older_text, ui.ctx.allocator)
+		region, _ := timezone.region_load("local", context.temp_allocator)
+		s.older, s.older_at = strings.clone(run, ui.ctx.allocator), ui.last_frame
+		s.older_text = strings.clone(presenters.asset_fix_question(filepath.base(run), region, changes), ui.ctx.allocator)
+	}
+	windows[.Asset_Check].again = true
+}
+
+asset_check_undo_start :: proc(run := "") {
+	s := &app.asset_check
+	if !asset_check_can_undo() {
 		return
 	}
 	job := job_new(.Asset_Check_Undo)
+	job.asset_check.run = job_text(job, run)
+	s.older = ""
 	job.asset_check.request.path = job_text(job, asset_check_project())
 	s.undoing = job_go(job)
 	windows[.Asset_Check].again = true
@@ -449,130 +530,86 @@ asset_check_frame :: proc() {
 		asset_check_scan()
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		if s.model_mode {
 			dialog_open_file(.Asset_Check_Model)
 		} else {
 			dialog_open_folder(.Asset_Check_Project)
 		}
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(asset_check_command())
-	case key_pressed(sdl.K_F5):
+	case act(.Again):
 		asset_check_scan()
-	case key_pressed(sdl.K_ESCAPE):
+	case len(app.asset_check.confirm) > 0 && act_cancel():
 		clear(&s.confirm)
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case s.older != "" && act_cancel():
+		s.older = ""
+	case act(.Main):
 		if len(s.confirm) > 0 {
-			asset_check_fix_start()
-		} else if fixable := asset_check_fixable(); len(fixable) > 0 {
+			asset_check_agree()
+		} else if fixable, _ := asset_check_fixable(); len(fixable) > 0 {
 			asset_check_ask(fixable)
+		} else if project, contract := asset_check_target(); !asset_check_current() && project != "" && (!s.model_mode || contract != "") && s.scanning == nil {
+			asset_check_scan()
 		}
-	case key_pressed(sdl.K_Z, CTRL):
-		asset_check_undo_start()
+	case act(.Undo):
+		asset_check_undo_last(older = false)
 	}
 	t := ui.theme
 	if clay.UI(clay.ID("check-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		asset_check_header()
-		if len(s.confirm) > 0 {
-			asset_check_confirmation()
-		} else {
-			asset_check_main()
-		}
+		asset_check_main()
 	}
 }
 
 @(private = "file")
 asset_check_header :: proc() {
 	s := &app.asset_check
-	t := ui.theme
 	report := asset_check_report()
 	busy := s.fixing != nil || s.undoing != nil || s.scanning != nil
 	project, contract := asset_check_target()
-	title := ""
-	detail := ""
-	if report != nil && asset_check_current() {
-		title = report.title != "" ? report.title : report.sbproj
-		detail = fmt.tprintf("%d files · %s · %.2f s", report.files, ac.size_text(report.bytes), report.seconds)
-	}
-	if workbar(title) {
-		if len(s.confirm) > 0 {
-			if button("check-cancel", "Cancel") {
-				clear(&s.confirm)
-			}
-			if button("check-apply", "Apply", .Primary, enabled = asset_check_can_fix()) {
-				asset_check_fix_start()
-			}
-		} else {
-			model_mode := s.model_mode
-			if toggle("check-contract-mode", &model_mode, enabled = s.fixing == nil && s.undoing == nil) {
-				asset_check_mode(model_mode)
-			}
-			label("Model contract", t.text, SIZE_SMALL, wrap = .None)
-			if !s.model_mode && button("check-undo", "Undo fix", enabled = project != "" && !busy) {
-				asset_check_undo_start()
-			}
-			count := 0
-			if report != nil && asset_check_current() {
-				for f in report.findings {
-					if f.fix.kind != .None && asset_check_shown(f) {
-						count += 1
-					}
-				}
-			}
-			if !s.model_mode && button("check-fix-all", count > 0 ? fmt.tprintf("Fix all %d", count) : "Fix all", .Primary, enabled = count > 0 && !busy) {
-				asset_check_ask(asset_check_fixable())
-			}
+	if workbar() {
+		mode := int(s.model_mode)
+		if segmented("check-contract-mode", {"Project", "One model"}, &mode) && s.fixing == nil && s.undoing == nil {
+			asset_check_mode(mode == 1)
 		}
-	}
-	if len(s.confirm) == 0 {
-		if clay.UI()({
-			layout = {sizing = {grow(), fit()}, padding = pad(12, 8), childGap = pxu(8), childAlignment = {y = .Center}},
-			backgroundColor = t.surface,
-			border = {color = t.divider, width = {bottom = 1}},
-		}) {
+		if button("check-choose", "Open…", enabled = !busy) {
 			if s.model_mode {
-				section_label("Model")
-				_ = field("check-model", &s.model, "Model .vmdl", path = true)
-				if button("check-choose-model", "Choose…", enabled = !busy) {
-					dialog_open_file(.Asset_Check_Model)
-				}
-				section_label("Contract")
-				_ = field("check-contract", &s.contract, "Rules .json", path = true)
-				if button("check-choose-contract", "Choose…", enabled = !busy) {
-					dialog_open_file(.Asset_Check_Contract)
-				}
+				dialog_open_file(.Asset_Check_Model)
 			} else {
-				section_label("Project")
-				_ = field("check-project", &s.project, "Project folder or .sbproj", path = true)
-				if button("check-choose", "Choose…", enabled = !busy) {
-					dialog_open_folder(.Asset_Check_Project)
-				}
-			}
-			in_field := ui.focus == clay.ID("check-project").id || ui.focus == clay.ID("check-model").id || ui.focus == clay.ID("check-contract").id
-			if button("check-run", "Check", enabled = project != "" && (!s.model_mode || contract != "") && !busy) || in_field && key_pressed(sdl.K_RETURN) {
-				asset_check_scan()
+				dialog_open_folder(.Asset_Check_Project)
 			}
 		}
+		act_tip(clay.ID("check-choose"), .Open, s.model_mode ? "A model" : "A project")
+		work_file(s.model_mode ? project : report != nil && asset_check_current() ? report.project_dir : project)
+		if !s.model_mode && project != "" && button("check-undo", "Undo fix", enabled = !busy) {
+			asset_check_undo_last(older = true)
+		}
+		act_tip(clay.ID("check-undo"), .Undo)
+		if report != nil && asset_check_current() && button("check-run", "Check again", enabled = !busy) {
+			asset_check_scan()
+		}
+		act_tip(clay.ID("check-run"), .Again)
 	}
 	switch {
 	case s.scanning != nil:
-		work_status(fmt.tprintf("Checking assets · %d files read", usecases.progress_count(&s.scanning.progress)), detail)
+		work_status(fmt.tprintf("Looking through the files, %d so far", usecases.progress_count(&s.scanning.progress)))
 	case s.fixing != nil:
-		work_status(fmt.tprintf("Applying fixes · %d steps done", usecases.progress_count(&s.fixing.progress)), detail)
+		work_status(fmt.tprintf("Fixing, %d steps done", usecases.progress_count(&s.fixing.progress)))
 	case s.undoing != nil:
-		work_status("Undoing the last fix…", detail)
+		work_status("Putting the last fix back…")
 	case s.error != "":
-		work_status(s.error, detail, .Error)
+		work_status(s.error, .Error)
+	case len(s.confirm) > 0 && !asset_check_current():
+		work_status("The files changed. Check again first.", .Warning)
 	case len(s.confirm) > 0:
-		work_status("Ctrl+Enter to apply · Esc to cancel", detail)
+		work_status("Undo fix puts every file back.")
 	case report != nil && asset_check_current():
-		work_status(presenters.asset_check_summary(report.findings), detail)
-	case s.model_mode:
-		work_status("Choose or drop a .vmdl and its JSON contract, then check the model.")
-	case asset_check_project() != "":
-		work_status("Check the selected project to see its findings.")
+		work_status(presenters.asset_check_summary(report.findings))
+	case s.model_mode && contract == "":
+		work_status("Choose the rules the model has to meet.")
 	case:
-		work_status("Drop a project folder or .sbproj here.")
+		work_status("")
 	}
 	work_command(asset_check_command())
 }
@@ -585,81 +622,144 @@ asset_check_main :: proc() {
 	if !asset_check_current() {
 		report = nil
 	}
-	if s.scanning != nil || s.fixing != nil || s.undoing != nil {
-		progress_bar(-1)
+	project, contract := asset_check_target()
+	busy := s.fixing != nil || s.undoing != nil || s.scanning != nil
+	if project == "" {
+		if s.model_mode {
+			empty_view("check-drop-model", "Drop a model and its rules", "A .vmdl, and a .json that says what it has to have", .Asset_Check_Model)
+		} else {
+			empty_view("check-drop", "Drop a project folder", "The folder with the .sbproj in it", .Asset_Check_Project, folder = true)
+		}
+		return
 	}
-	if report != nil && len(report.findings) > 0 {
-		asset_check_summary_row(report)
-	}
-	wide := workspace_width() >= 920
-	if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = wide ? .LeftToRight : .TopToBottom}}) {
-		if clay.UI(clay.ID("check-main"))({
-			layout = {sizing = {grow(), grow()}, padding = pad(12, 8), childGap = pxu(8), layoutDirection = .TopToBottom},
-			backgroundColor = ui.dragging ? t.selection : t.background,
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
-			asset_check_outcome()
-			if s.error != "" {
-				if banner(.Error) {
-					glyph(.Error)
-					banner_body("check-error", s.error)
+	if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+		if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.dragging ? t.selection : t.background}) {
+			if len(s.confirm) > 0 {
+				asset_check_confirmation()
+			} else {
+				if report != nil && len(report.findings) > 0 {
+					asset_check_summary_row(report)
 				}
-			}
-			if report == nil {
-				if s.scanning == nil && s.error == "" {
-					if s.model_mode {
-						heading("Check a model contract")
-						muted("Validate exposed graph parameters, attachments, bounds, collision, materials and shader attributes against your JSON rules.", SIZE_SMALL)
-					} else {
-						heading("Check project assets")
-						muted("Find missing references, broken files, stale builds, oversized textures, duplicates and unused assets.", SIZE_SMALL)
-					}
-				}
-				return
-			}
-			asset_check_shared_banner(report)
-			if len(report.notes) > 0 && disclosure("check-notes", fmt.tprintf("Scan notes (%d)", len(report.notes)), &s.notes_closed) {
-				for n in report.notes {
-					muted(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(asset_check_list_width() - 28)), SIZE_SMALL)
-				}
-			}
-			if len(report.findings) == 0 {
-				severity(.Success, "No problems found")
-				return
-			}
-			if s.finding >= 0 && !asset_check_shown(report.findings[s.finding]) {
-				s.finding = -1
-			}
-			found := false
-			for kind in presenters.kind_order(report.findings) {
-				found = asset_check_group(report, kind) || found
-			}
-			if !found {
-				if row() {
-					muted("No findings match the filters.")
-					if link("check-reset", "Show all") {
-						s.only_fixable, s.hidden = false, {}
-					}
+				if clay.UI(clay.ID("check-main"))({
+					layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+				}) {
+					asset_check_list(report)
 				}
 			}
 		}
-		if s.finding >= 0 {
-			width := wide ? ASSET_CHECK_DOCK : workspace_width()
-			if clay.UI(clay.ID("check-inspector", u32(s.finding)))({
-				layout = {sizing = {wide ? fixed(width) : grow(), wide ? grow() : clay.SizingFit({max = px(144)})}, padding = pad(12, 8), childGap = pxu(8), layoutDirection = .TopToBottom},
-				backgroundColor = t.surface,
-				border = {color = t.divider, width = {left = wide ? 1 : 0, top = wide ? 0 : 1}},
-				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-			}) {
-				asset_check_details(report.findings[s.finding], width - 24)
+		if side_panel("check-side") {
+			if side_scroll("check-inspector", u32(s.finding + 1)) {
+				if s.model_mode {
+					if property_row("Rules") {
+						_ = suggest_field("check-contract", &s.contract, .Folder, "A .json file", needs = false)
+						if button("check-choose-contract", "…", enabled = !busy) {
+							dialog_open_file(.Asset_Check_Contract)
+						}
+					}
+				}
+				if report != nil && s.finding >= 0 && len(s.confirm) == 0 {
+					asset_check_details(report.findings[s.finding], work_dock_width() - 2 * SPACE_3)
+				}
+			}
+			if side_foot() {
+				asset_check_outcome()
+				if s.older != "" {
+					asset_check_older()
+				}
+				foot_state(busy)
+				fixable, ticked := asset_check_fixable()
+				switch {
+				case len(s.confirm) > 0:
+					if button("check-cancel", "Cancel") {
+						clear(&s.confirm)
+					}
+					act_tip(clay.ID("check-cancel"), .Close)
+					if main_button("check-apply", fmt.tprintf("Fix %s", presenters.plural(usecases.asset_fix_files(report, s.confirm[:]).all, "file", "files")), enabled = asset_check_can_fix()) {
+						asset_check_agree()
+					}
+				case report == nil:
+					if main_button("check-go", s.model_mode ? "Check model" : "Check project", enabled = (!s.model_mode || contract != "") && !busy) {
+						asset_check_scan()
+					}
+				case len(fixable) > 0:
+					files := presenters.plural(usecases.asset_fix_files(report, fixable).all, "file", "files")
+					if main_button("check-fix-all", fmt.tprintf(ticked ? "Fix ticked: %s…" : "Fix all: %s…", files), enabled = !busy) {
+						asset_check_ask(fixable)
+					}
+				case len(asset_check_in_sight()) > 0:
+					muted("Tick the unused files that are to be put away.", SIZE_SMALL)
+				}
 			}
 		}
 	}
 }
 
 @(private = "file")
+asset_check_list :: proc(report: ^usecases.Asset_Check_Report) {
+	s := &app.asset_check
+	if report == nil {
+		return
+	}
+	asset_check_shared_banner(report)
+	if len(report.findings) == 0 {
+		severity(.Success, "No problems found")
+	}
+	if s.ordered != s.scanned.serial {
+		// By what is wrong, the worst first.
+		s.ordered = s.scanned.serial
+		clear(&s.order)
+		clear(&s.on)
+		resize(&s.on, len(report.findings))
+		for kind in presenters.kind_order(report.findings) {
+			for f, i in report.findings {
+				if f.kind == kind {
+					append(&s.order, i)
+				}
+			}
+		}
+	}
+	at := -1
+	for i, k in s.order {
+		if i == s.finding {
+			at = k
+		}
+	}
+	of := List_Of {
+		count = len(s.order), version = s.ordered * 64 + u64(transmute(u8)s.hidden) * 2 + (s.only_fixable ? 1 : 0),
+		name = proc(_: rawptr, i: int) -> string {return asset_check_report().findings[app.asset_check.order[i]].file},
+		words = proc(_: rawptr, i: int) -> string {return asset_check_report().findings[app.asset_check.order[i]].reason},
+		group = proc(_: rawptr, i: int) -> string {return ac.KINDS[asset_check_report().findings[app.asset_check.order[i]].kind].title},
+		skip = proc(_: rawptr, i: int) -> bool {return !asset_check_shown(asset_check_report().findings[app.asset_check.order[i]])},
+		head = asset_check_head,
+		one = "finding", many = "findings", height = 40,
+	}
+	if !s.model_mode {
+		of.tick = proc(_: rawptr, i: int) -> ^bool {return &app.asset_check.on[app.asset_check.order[i]]}
+	}
+	if v, open := list_open("check-row", &s.list, of, &at); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				asset_check_row(&v, report, i)
+			}
+		}
+		list_shut(&v)
+		if list_chosen(&v, &at) || at < 0 && len(v.list.found) > 0 {
+			s.finding = at >= 0 ? s.order[at] : -1
+		}
+		if len(v.list.found) == 0 && len(v.list.filter.text) == 0 && len(report.findings) > 0 && link("check-reset", "Show all") {
+			s.only_fixable, s.hidden = false, {}
+		}
+	}
+	if len(report.notes) > 0 && disclosure("check-notes", fmt.tprintf("Notes (%d)", len(report.notes)), &s.notes_closed) {
+		for n in report.notes {
+			muted(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(asset_check_list_width() - 28)), SIZE_SMALL)
+		}
+	}
+}
+
+@(private = "file")
 asset_check_list_width :: proc() -> f32 {
-	return workspace_width() - (workspace_width() >= 920 && app.asset_check.finding >= 0 ? ASSET_CHECK_DOCK : 0)
+	return workspace_width() - work_dock_width()
 }
 
 // A project other games load files of (citizen, a library): why nothing
@@ -670,20 +770,10 @@ asset_check_shared_banner :: proc(report: ^usecases.Asset_Check_Report) {
 	if report.index == nil || report.index.shared == "" {
 		return
 	}
-	if banner(report.quarantine_shared ? .Warning : .Info) {
-		glyph(report.quarantine_shared ? .Warning : .Info)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			if report.quarantine_shared {
-				body(fmt.tprintf("%s. Quarantine is enabled. Check that other projects don’t need these files.", report.index.shared))
-			} else {
-				body(fmt.tprintf("%s. Quarantine is off because other projects may use these files.", report.index.shared))
-			}
-		}
-		label("Quarantine", ui.theme.text, SIZE_SMALL, wrap = .None)
-		if toggle("check-quarantine-shared", &s.quarantine_shared, enabled = asset_check_can_fix()) {
-			asset_check_scan()
-		}
+	if check("check-quarantine-shared", "Put unused files away all the same", &s.quarantine_shared, enabled = asset_check_can_fix()) {
+		asset_check_scan()
 	}
+	muted(fmt.tprintf("%s. Other projects may use its files.", report.index.shared), SIZE_SMALL)
 }
 
 // The counts per severity, each a toggle of its rows.
@@ -695,153 +785,73 @@ asset_check_summary_row :: proc(report: ^usecases.Asset_Check_Report) {
 		counts[f.severity] += 1
 	}
 	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(12, 8), childGap = pxu(12), childAlignment = {y = .Center}},
-		backgroundColor = ui.theme.surface,
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
 		border = {color = ui.theme.divider, width = {bottom = 1}},
 	}) {
 		names := [3]string{"Errors", "Warnings", "Info"}
 		for level, k in ([3]ac.Severity{.Error, .Warning, .Info}) {
 			on := level not_in s.hidden
-			if toggle("check-severity", &on, index = u32(k)) {
+			if check("check-severity", fmt.tprintf("%s (%d)", names[k], counts[level]), &on, index = u32(k)) {
 				s.hidden ~= {level}
 			}
-			label(fmt.tprintf("%s (%d)", names[k], counts[level]), on ? ui.theme.text : ui.theme.text_muted, SIZE_SMALL, wrap = .None)
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if !s.model_mode {
-			_ = toggle("check-only-fixable", &s.only_fixable)
-			label("Fixable only", ui.theme.text, SIZE_SMALL, wrap = .None)
+			_ = check("check-only-fixable", "Only what can be fixed", &s.only_fixable)
 		}
 	}
 }
 
+// At the right of a group's name: its fixes, to look at before they are made.
 @(private = "file")
-asset_check_group :: proc(report: ^usecases.Asset_Check_Report, kind: ac.Kind) -> bool {
+asset_check_head :: proc(_: rawptr, first: int) {
 	s := &app.asset_check
-	total, fixable := 0, 0
-	for f, i in report.findings {
-		if f.kind == kind && asset_check_shown(f) {
-			if s.finding < 0 && !s.closed[kind] {
-				s.finding = i
-			}
-			total += 1
-			if f.fix.kind != .None {
-				fixable += 1
-			}
+	report := asset_check_report()
+	kind := report.findings[s.order[first]].kind
+	chosen := make([dynamic]int, context.temp_allocator)
+	for i in asset_check_in_sight() {
+		if report.findings[i].kind == kind {
+			append(&chosen, i)
 		}
 	}
-	if total == 0 {
-		return false
-	}
-	info := ac.KINDS[kind]
-	if column(4) {
-		if !disclosure(fmt.tprintf("check-kind-%d", int(kind)), fmt.tprintf("%s (%d)", info.title, total), &s.closed[kind]) {
-			return true
+	if len(chosen) > 0 && asset_check_can_fix() {
+		if link("check-kind-fix", len(chosen) == 1 ? "Look at the fix" : fmt.tprintf("Look at %d fixes", len(chosen)), index = u32(kind), size = SIZE_SMALL) {
+			asset_check_ask(chosen[:])
 		}
-		if fixable > 0 && info.fix != "" {
-			if row() {
-				muted(info.fix, SIZE_SMALL)
-				if fixable > 1 && asset_check_can_fix() && link("check-kind-fix", fmt.tprintf("Review %d fixes", fixable), index = u32(kind), size = SIZE_SMALL) {
-					chosen := make([dynamic]int, 0, fixable, context.temp_allocator)
-					for f, i in report.findings {
-						if f.kind == kind && f.fix.kind != .None && asset_check_shown(f) {
-							append(&chosen, i)
-						}
-					}
-					asset_check_ask(chosen[:])
-				}
-			}
-		}
-		group := clay.ID("check-group", u32(kind))
-		if clay.UI(group)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-			// An expanded group can contain thousands of unused files.
-			// Reserve its full height but request thumbnails only near the view.
-			count := kind in s.all ? total : min(ASSET_CHECK_ROWS, total)
-			first, last := 0, count
-			height := px(40)
-			if count > ASSET_CHECK_ROWS {
-				view := clay.GetElementData(clay.ID("check-main"))
-				box := clay.GetElementData(group)
-				if view.found && box.found {
-					offset := view.boundingBox.y - box.boundingBox.y
-					first = clamp(int(offset / height) - 4, 0, count)
-					last = clamp(int((offset + view.boundingBox.height) / height) + 5, first, count)
-				} else {
-					last = ASSET_CHECK_ROWS
-					ui.again = true
-				}
-			}
-			if first > 0 {
-				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(first) * height)}}}) {}
-			}
-			shown := 0
-			for f, i in report.findings {
-				if shown >= last {
-					break
-				}
-				if f.kind != kind || !asset_check_shown(f) {
-					continue
-				}
-				if shown >= first {
-					asset_check_row(report, i)
-				}
-				shown += 1
-			}
-			if last < count {
-				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(count - last) * height)}}}) {}
-			}
-			if total > ASSET_CHECK_ROWS {
-				if link("check-show-all", count < total ? fmt.tprintf("Show all %d", total) : "Show fewer", index = u32(kind), size = SIZE_SMALL) {
-					s.all ~= {kind}
-				}
-			}
+		if hovered(clay.ID("check-kind-fix", u32(kind))) {
+			tooltip(ac.KINDS[kind].fix, .Regular)
 		}
 	}
-	return true
 }
 
 @(private = "file")
-asset_check_row :: proc(report: ^usecases.Asset_Check_Report, i: int) {
+asset_check_row :: proc(v: ^List_View, report: ^usecases.Asset_Check_Report, entry: i32) {
 	s := &app.asset_check
 	t := ui.theme
+	i := s.order[entry]
 	f := report.findings[i]
-	id := clay.ID("check-row", u32(i))
-	focused := focusable(id)
-	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-		s.finding = i
-		s.details_closed = false
-		focus_on(id)
+	if f.preview != "" {
+		if s.thumb_state[i] == 0 {
+			append(&s.wanted, i)
+		}
+		browser_thumb(&s.browser, i, ASSET_CHECK_THUMB)
+	} else {
+		if clay.UI()({layout = {sizing = {fixed(ASSET_CHECK_THUMB), fit()}}}) {}
 	}
-	item := list_row(id, s.finding == i)
-	item.layout.sizing.height = fixed(40)
-	item.layout.padding = pad(8, 0)
-	item.layout.childGap = pxu(8)
-	if focused {
-		item.border = list_frame(true)
+	glyph(f.severity == .Error ? .Error : f.severity == .Warning ? .Warning : .Info, SIZE_SMALL)
+	wide := asset_check_list_width() >= 560
+	over := int(entry) == v.selected || hovered(clay.ID("check-row", u32(entry) + 1))
+	if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+		place := f.line > 0 ? fmt.tprintf("%s:%d", f.file, f.line) : f.file
+		room := px(asset_check_list_width() - ASSET_CHECK_THUMB - (v.tick != nil ? 24 : 0) - (over ? 180 : wide && f.fix.kind != .None ? 130 : 80))
+		label(elide(place, .Regular, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Regular, .None)
+		label(elide(f.reason, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
 	}
-	if clay.UI(id)(item) {
-		if f.preview != "" {
-			if s.thumb_state[i] == 0 {
-				append(&s.wanted, i)
-			}
-			browser_thumb(&s.browser, i, ASSET_CHECK_THUMB)
-		} else {
-			if clay.UI()({layout = {sizing = {fixed(ASSET_CHECK_THUMB), fit()}}}) {}
-		}
-		if clay.UI()({layout = {sizing = {fixed(76), fit()}}}) {
-			g := f.severity == .Error ? Glyph.Error : f.severity == .Warning ? Glyph.Warning : Glyph.Info
-			severity(g, ac.SEVERITY_NAMES[f.severity], SIZE_SMALL)
-		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-			place := f.line > 0 ? fmt.tprintf("%s:%d", f.file, f.line) : f.file
-			room := px(asset_check_list_width() - 296)
-			label(elide(place, .Mono, pxu(SIZE_SMALL), room, from_start = true), t.text, SIZE_SMALL, .Mono, .None)
-			label(elide(f.reason, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		if f.fix.kind != .None && button("check-fix", "Fix", enabled = asset_check_can_fix() && len(s.confirm) == 0, index = u32(i)) {
+	if over || wide && f.fix.kind != .None {
+		if f.fix.kind != .None && button("check-fix", "Fix…", enabled = asset_check_can_fix() && len(s.confirm) == 0, index = u32(i)) {
 			asset_check_ask({i})
 		}
-		if link("check-copy", "Copy", u32(i), size = SIZE_SMALL) {
+		if over && link("check-copy", "Copy", u32(i), size = SIZE_SMALL) {
 			copy_text(presenters.asset_finding_line(f))
 		}
 	}
@@ -851,52 +861,42 @@ asset_check_row :: proc(report: ^usecases.Asset_Check_Report, i: int) {
 asset_check_details :: proc(f: ac.Finding, width: f32) {
 	s := &app.asset_check
 	t := ui.theme
-	if !disclosure(fmt.tprintf("check-details-%d", s.finding), "Finding", &s.details_closed, remember = false) {
-		return
-	}
-	if workspace_width() >= 920 && f.preview != "" && s.textures[s.finding] != nil {
+	heading(ac.KINDS[f.kind].title)
+	if f.preview != "" && s.textures[s.finding] != nil {
 		browser_thumb(&s.browser, s.finding, 160)
 	}
-	if workspace_width() >= 920 {
-		heading(ac.KINDS[f.kind].title)
-	}
 	place := f.line > 0 ? fmt.tprintf("%s:%d", f.file, f.line) : f.file
-	label(break_long_words(place, .Mono, pxu(SIZE_SMALL), px(width)), t.text, SIZE_SMALL, .Mono)
+	label(break_long_words(place, .Regular, pxu(SIZE_SMALL), px(width)), t.text, SIZE_SMALL, .Regular)
 	body(break_long_words(f.reason, .Regular, pxu(SIZE_BODY), px(width)))
 	if f.bytes > 0 {
 		muted(ac.size_text(f.bytes), SIZE_SMALL)
 	}
 	if f.fix.kind != .None {
-		section_label("Proposed fix")
+		section_label("The fix")
 		body(break_long_words(f.fix.description, .Regular, pxu(SIZE_BODY), px(width)))
 	}
 	if f.ref != "" {
-		section_label("Reference")
+		section_label("It asks for")
 		path_line(fmt.tprintf("check-reference-%d", s.finding), f.ref, t.text_muted)
 	}
 	if len(f.candidates) > 0 {
-		section_label("Candidates")
+		section_label("It could be")
 		for candidate, k in f.candidates {
 			path_line(fmt.tprintf("check-candidate-%d-%d", s.finding, k), candidate, t.text_muted)
 		}
 	}
 }
 
-// Review lives outside the findings scroll pane: even a fix on the last
-// visible row opens at the first change, with Apply and Cancel pinned.
+// Every change before it is made. Lives outside the findings' scroll pane: even
+// a fix on the last visible row opens at the first change.
 @(private = "file")
 asset_check_confirmation :: proc() {
 	s := &app.asset_check
 	t := ui.theme
-	report := asset_check_report()
-	plan := usecases.asset_fix_plan(report, s.confirm[:], context.temp_allocator)
+	plan := usecases.asset_fix_plan(asset_check_report(), s.confirm[:], context.temp_allocator)
 	page :: 40
-	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(12, 8), childGap = pxu(4), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.divider, width = {bottom = 1}},
-	}) {
-		if panel_heading(fmt.tprintf("Review %s", presenters.plural(len(plan), "change", "changes"))) {
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
+		if panel_heading("What is going to change") {
 			if len(plan) > page {
 				if button("check-back", "Previous", enabled = s.review_start > 0) {
 					s.review_start -= page
@@ -906,19 +906,40 @@ asset_check_confirmation :: proc() {
 				}
 			}
 		}
-		path_line("check-review-path", report.project_dir, t.text)
-		muted("Undo fix (Ctrl+Z) restores files from .toolgun/asset-check in this project.", SIZE_SMALL)
+	}
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, 0)}}) {
+		muted(presenters.asset_fix_files_text(usecases.asset_fix_files(asset_check_report(), s.confirm[:])))
 	}
 	if clay.UI(clay.ID("check-plan", u32(s.review_start)))({
-		layout = {sizing = {grow(), grow()}, padding = pad(12, 8), childGap = pxu(8), layoutDirection = .TopToBottom},
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
 		for i in s.review_start ..< min(s.review_start + page, len(plan)) {
 			if row() {
-				if clay.UI()({layout = {sizing = {fixed(48), fit()}}}) {
-					label(fmt.tprintf("%d", i + 1), t.text_muted, SIZE_SMALL, .Mono)
+				if clay.UI()({layout = {sizing = {fixed(32), fit()}}}) {
+					label(fmt.tprintf("%d", i + 1), t.text_muted, SIZE_SMALL, .Regular)
 				}
-				body(break_long_words(plan[i], .Regular, pxu(SIZE_BODY), px(workspace_width() - 88)))
+				body(break_long_words(plan[i], .Regular, pxu(SIZE_BODY), px(asset_check_list_width() - 72)))
+			}
+		}
+	}
+}
+
+// Whether to undo a fix from before the window was opened.
+@(private = "file")
+asset_check_older :: proc() {
+	s := &app.asset_check
+	if banner(.Warning) {
+		glyph(.Warning)
+		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+			body(s.older_text)
+			if row() {
+				if button("check-older-undo", "Undo it") && answer_counts(s.older_at) {
+					asset_check_undo_start(s.older)
+				}
+				if button("check-older-keep", "Keep it") {
+					s.older = ""
+				}
 			}
 		}
 	}
@@ -928,60 +949,33 @@ asset_check_confirmation :: proc() {
 @(private = "file")
 asset_check_outcome :: proc() {
 	s := &app.asset_check
-	t := ui.theme
-	if s.fixing != nil || s.undoing != nil {
+	if s.fixing != nil || s.undoing != nil || len(s.confirm) > 0 {
 		return
 	}
 	if job := s.fixed; job != nil && job.asset_check.request.path == asset_check_project() {
 		r := job.asset_check.fixed
-		ok := job.ok && len(r.errors) == 0
-		if banner(ok ? .Success : .Warning) {
-			glyph(ok ? .Success : .Warning)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-				if job.error != "" {
-					banner_body("check-fix-error", job.error)
-				} else {
-					body(fmt.tprintf("Fixed in %.1f s: %s edited, %s moved to the quarantine, %s written smaller.", r.seconds, presenters.plural(r.edits, "reference", "references"), presenters.plural(r.moved, "file", "files"), presenters.plural(r.downscaled, "image", "images")))
-					if len(r.done) > 0 && disclosure("check-change-list", fmt.tprintf("Changes (%d)", len(r.done)), &s.changes_closed) {
-						for line in r.done {
-							muted(break_long_words(line, .Regular, pxu(SIZE_SMALL), px(asset_check_list_width() - 84)), SIZE_SMALL)
-						}
-					}
-					for e in r.errors {
-						label(break_long_words(e, .Regular, pxu(SIZE_SMALL), px(asset_check_list_width() - 84)), t.error, SIZE_SMALL)
-					}
-					path_line("check-journal", r.journal, t.text_muted)
-				}
-				if row() {
-					if r.journal != "" {
-						if button("check-outcome-show", show_in_file_manager_label()) {
-							open_path(r.journal)
-						}
-					}
-					if button("check-outcome-dismiss", "Dismiss") {
-						job_drop(&s.fixed)
-					}
+		text := job.error
+		if text == "" {
+			text = fmt.tprintf("Fixed: %s changed, %s put away, %s made smaller", presenters.plural(r.edits, "reference", "references"), presenters.plural(r.moved, "file", "files"), presenters.plural(r.downscaled, "image", "images"))
+		}
+		if result_notice("check-fixed", job.ok && len(r.errors) == 0, text, r.journal, r.errors[:]) {
+			job_drop(&s.fixed)
+		} else if len(r.done) > 0 && disclosure("check-change-list", fmt.tprintf("Changes (%d)", len(r.done)), &s.changes_closed) {
+			if clay.UI(clay.ID("check-changes"))({
+				layout = {sizing = {grow(), clay.SizingFit({max = px(120)})}, layoutDirection = .TopToBottom},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				for line in r.done {
+					muted(break_long_words(line, .Regular, pxu(SIZE_SMALL), px(work_dock_width() - 2 * SPACE_3)), SIZE_SMALL)
 				}
 			}
 		}
 	}
 	if job := s.undone; job != nil && job.asset_check.request.path == asset_check_project() {
 		r := job.asset_check.undone
-		if banner(job.ok ? .Success : .Error) {
-			glyph(job.ok ? .Success : .Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-				if job.error != "" {
-					banner_body("check-undo-error", job.error)
-				} else {
-					body(fmt.tprintf("Undid the fix: %s put back.", presenters.plural(r.restored, "change", "changes")))
-					for e in r.errors {
-						label(break_long_words(e, .Regular, pxu(SIZE_SMALL), px(asset_check_list_width() - 84)), t.error, SIZE_SMALL)
-					}
-				}
-				if button("check-undone-dismiss", "Dismiss") {
-					job_drop(&s.undone)
-				}
-			}
+		text := job.error != "" ? job.error : fmt.tprintf("Put %s back", presenters.plural(r.restored, "change", "changes"))
+		if result_notice("check-undone", job.ok, text, "", r.errors[:]) {
+			job_drop(&s.undone)
 		}
 	}
 }

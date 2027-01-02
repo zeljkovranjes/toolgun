@@ -293,7 +293,20 @@ fbx_connect_prop :: proc(doc: ^Fbx_Document, child, parent: i64, property: strin
 }
 
 @(private = "file")
-fbx_add_armature :: proc(doc: ^Fbx_Document) -> i64 {
+fbx_add_armature :: proc(doc: ^Fbx_Document, bones: []$Bone) -> i64 {
+	// The skeleton has its own where all its bones hang from what is none, and
+	// a bone of that name is the armature then: of two nodes of one name a
+	// reader takes the wrong one.
+	held := true
+	for b in bones {
+		if b.name == "Armature" {
+			return 0
+		}
+		held &&= b.parent >= 0 || b.holder
+	}
+	if held && len(bones) > 0 {
+		return 0
+	}
 	container := fbx_next_id(doc)
 	armature := node("Model", container, "Armature\x00\x01Model", "Null")
 	add(armature, node("Version", i32(232)), node("Properties70"))
@@ -303,13 +316,16 @@ fbx_add_armature :: proc(doc: ^Fbx_Document) -> i64 {
 }
 
 @(private = "file")
-fbx_add_limb_node :: proc(doc: ^Fbx_Document, bone_id, parent_id: i64, name: string, translation, rotation_deg, scaling: [3]f64) {
-	m := node("Model", bone_id, fbx_object_name(name, "Model"), "LimbNode")
+fbx_add_limb_node :: proc(doc: ^Fbx_Document, bone_id, parent_id: i64, name: string, translation, rotation_deg, scaling: [3]f64, holder: bool) {
+	m := node("Model", bone_id, fbx_object_name(name, "Model"), holder ? "Null" : "LimbNode")
 	props := node("Properties70")
 	add(props, p70("Lcl Translation", "Lcl Translation", translation.x, translation.y, translation.z), p70("Lcl Rotation", "Lcl Rotation", rotation_deg.x, rotation_deg.y, rotation_deg.z), p70("Lcl Scaling", "Lcl Scaling", scaling.x, scaling.y, scaling.z))
 	add(m, node("Version", i32(232)), props, node("Shading", true), node("Culling", "CullingOff"))
 	add(doc.objects, m)
 	fbx_connect(doc, bone_id, parent_id)
+	if holder {
+		return
+	}
 	attribute_id := fbx_next_id(doc)
 	attribute := node("NodeAttribute", attribute_id, fbx_object_name(name, "NodeAttribute"), "LimbNode")
 	add(attribute, node("TypeFlags", "Skeleton"))
@@ -435,7 +451,7 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 	container: i64
 	bone_ids := animated_ids
 	if animated_ids == nil {
-		container = fbx_add_armature(doc)
+		container = fbx_add_armature(doc, bones)
 		bone_ids = make([]i64, len(bones))
 		for _, i in bones {
 			bone_ids[i] = fbx_next_id(doc)
@@ -456,7 +472,7 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 				local = rig_matrix_mul(local, rig_matrix_rigid_inverse(bind[b.parent]))
 			}
 			e := euler(local)
-			fbx_add_limb_node(doc, bone_ids[i], b.parent < 0 ? container : bone_ids[b.parent], b.name, {f64(local[12]), f64(local[13]), f64(local[14])}, {f64(e.x), f64(e.y), f64(e.z)}, {1, 1, 1})
+			fbx_add_limb_node(doc, bone_ids[i], b.parent < 0 ? container : bone_ids[b.parent], b.name, {f64(local[12]), f64(local[13]), f64(local[14])}, {f64(e.x), f64(e.y), f64(e.z)}, {1, 1, 1}, b.holder)
 		}
 		pn := node("PoseNode")
 		add(pn, node("Node", bone_ids[i]), node("Matrix", doubles(bind[i])))
@@ -666,6 +682,9 @@ fbx_add_mesh :: proc(doc: ^Fbx_Document, character: ^Rig_Character, rig: ^Rig_Ge
 			}
 		}
 		for b in 0 ..< len(bones) {
+			if bones[b].holder {
+				continue
+			}
 			cluster_id := fbx_next_id(doc)
 			from, to := counts[b], counts[b] + fill[b]
 			cluster := node("Deformer", cluster_id, fbx_object_name(bones[b].name, "SubDeformer"), "Cluster")
@@ -859,7 +878,7 @@ fbx_write_animation :: proc(skeleton: model.Skeleton, clips: []model.Clip, chara
 		)
 	}
 
-	container := fbx_add_armature(&doc)
+	container := fbx_add_armature(&doc, skeleton.bones)
 	bone_count := len(skeleton.bones)
 	bone_ids := make([]i64, bone_count)
 	rest_eulers := make([][3]f64, bone_count)
@@ -870,7 +889,7 @@ fbx_write_animation :: proc(skeleton: model.Skeleton, clips: []model.Clip, chara
 		rest_translation := [3]f64{f64(b.rest.translation.x), f64(b.rest.translation.y), f64(b.rest.translation.z)} * scale_to_cm
 		rest_eulers[i] = euler_from_quat(b.rest.rotation, nil)
 		rest_scaling := [3]f64{f64(b.rest.scale.x), f64(b.rest.scale.y), f64(b.rest.scale.z)}
-		fbx_add_limb_node(&doc, bone_ids[i], b.parent < 0 ? container : bone_ids[b.parent], b.name, rest_translation, rest_eulers[i], rest_scaling)
+		fbx_add_limb_node(&doc, bone_ids[i], b.parent < 0 ? container : bone_ids[b.parent], b.name, rest_translation, rest_eulers[i], rest_scaling, b.holder)
 	}
 
 	if rig != nil {

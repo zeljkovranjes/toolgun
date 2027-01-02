@@ -25,7 +25,7 @@ HAND_ROW :: 62
 @(private = "file")
 PART_ROW :: 77
 @(private = "file")
-STRIP_HEIGHT :: 86
+HOLD_STRIP_HEIGHT :: 86
 
 @(private = "file")
 Strip_Drag :: enum {
@@ -69,7 +69,7 @@ hold_buttons: struct {
 
 @(private = "file")
 button_watch :: proc "c" (_: rawptr, event: ^sdl.Event) -> bool {
-	if event.type == .MOUSE_BUTTON_DOWN && event.button.windowID == windows[.Hold].id {
+	if event.type == .MOUSE_BUTTON_DOWN && event.button.windowID == windows[.Hold].id && !windows[.Hold].hidden {
 		hold_buttons.right ||= event.button.button == sdl.BUTTON_RIGHT
 		hold_buttons.middle ||= event.button.button == sdl.BUTTON_MIDDLE
 	}
@@ -112,21 +112,21 @@ hold_strip :: proc() {
 	if clay.UI()({
 		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 		backgroundColor = t.surface,
-		border = {color = t.window_border, width = {top = 1}},
 	}) {
 		length := hold_seconds()
 		// As wide as the longer word and the last time, so the strip stays.
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(text_width("Pause", .Regular, pxu(SIZE_BODY)) + 2 * px(SPACE_2) + 2), fit()}, childAlignment = {x = .Center}}}) {
-			if button("hold-play", s.playing ? "Pause" : "Play", enabled = length > 0) || length > 0 && ui.focus != clay.ID("hold-play").id && !ui.text_input && key_pressed(sdl.K_SPACE) {
-				s.playing = !s.playing
+			if button("hold-play", s.playing ? "Pause" : "Play", enabled = length > 0) || length > 0 && ui.focus != clay.ID("hold-play").id && act(.Play) {
+				s.playing, s.loop = !s.playing, {}
 				ui.again = true
 			}
+			act_tip(clay.ID("hold-play"), .Play)
 		}
 		id := clay.ID("hold-strip")
 		focused := focusable(id)
 		box := clay.GetElementData(id).boundingBox
 		if clay.UI(id)({
-			layout = {sizing = {grow(), fixed(STRIP_HEIGHT)}},
+			layout = {sizing = {grow(), fixed(HOLD_STRIP_HEIGHT)}},
 			backgroundColor = t.field,
 			border = list_frame(focused),
 			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
@@ -141,8 +141,8 @@ hold_strip :: proc() {
 				strip_draw(id, box, width / length, side, length)
 			}
 		}
-		if clay.UI()({layout = {sizing = {clay.SizingFixed(math.ceil(text_width(fmt.tprintf("%.2f s", max(length, 10)), .Mono, pxu(SIZE_SMALL)))), fit()}, childAlignment = {x = .Right}}}) {
-			label(fmt.tprintf("%.2f s", s.time), t.text_muted, SIZE_SMALL, .Mono, .None)
+		if clay.UI()({layout = {sizing = {clay.SizingFixed(math.ceil(text_width(fmt.tprintf("%.2f s", max(length, 10)), .Regular, pxu(SIZE_SMALL)))), fit()}, childAlignment = {x = .Right}}}) {
+			label(fmt.tprintf("%.2f s", s.time), t.text_muted, SIZE_SMALL, .Regular, .None)
 		}
 	}
 	if !ui.down {
@@ -226,9 +226,6 @@ strip_input :: proc(id: clay.ElementId, box: clay.BoundingBox, pps, side, length
 	s := &app.hold
 	at := clamp((ui.pointer.x - box.x - side) / pps, 0, length)
 	over := hovered(id)
-	if over && ui.work.message == "" {
-		work_status("Click to go there · drag a border or a mark to move it · double-click to split · right-click for more")
-	}
 	if right && over && len(hold_blocks()) > 0 {
 		focus_on(id)
 		s.playing = false
@@ -245,7 +242,7 @@ strip_input :: proc(id: clay.ElementId, box: clay.BoundingBox, pps, side, length
 	if ui.pressed && over {
 		focus_on(id)
 		ui.scrubbing = id.id
-		s.playing = false
+		s.playing, s.loop = false, {}
 		strip.used, strip.grab, strip.moved = .None, ui.pointer.x, false
 		kind, index := strip_mark_near(box, pps, side)
 		near := strip_border_near(box, pps, side)
@@ -309,6 +306,34 @@ strip_input :: proc(id: clay.ElementId, box: clay.BoundingBox, pps, side, length
 	}
 }
 
+// What happens in a piece, as one would tell it.
+@(private = "file")
+hold_piece_name :: proc(blocks: []hold.Block, i: int) -> string {
+	c := hold_chosen()
+	switch b := blocks[i]; b.kind {
+	case .Use:
+		if c.item != nil && c.item.what != .None {
+			return hold.WHATS[c.item.what].doing
+		}
+		return "Uses it"
+	case .Free:
+		if i == 0 {
+			return "Not taken yet"
+		}
+		rests := [hold.Rest]string{.Fall = "Drops it", .Stay = "Lets go", .Back = "Puts it back", .Hip = "On the hip", .Shoulders = "On the back"}
+		return rests[b.rest]
+	case .Left, .Right, .Both:
+		if i > 0 && blocks[i - 1].kind == .Free {
+			return "Picks it up"
+		}
+		if b.kind == .Both {
+			return "In both hands"
+		}
+		return b.kind == .Left ? "In the left hand" : "In the right hand"
+	}
+	return ""
+}
+
 @(private = "file")
 strip_draw :: proc(id: clay.ElementId, box: clay.BoundingBox, pps, side, length: f32) {
 	s := &app.hold
@@ -322,9 +347,14 @@ strip_draw :: proc(id: clay.ElementId, box: clay.BoundingBox, pps, side, length:
 		w := (min(b.to, length) - b.from) * pps
 		color := hold_color(b.kind)
 		color.a = i == here ? 210 : 120
-		bar(x, top, max(w - 1, 1), tall, color, 11)
-		if w > text_width(HOLD_KIND_NAMES[b.kind], .Regular, pxu(SIZE_SMALL)) + px(10) {
-			tag(x + px(5), top + (tall - px(SIZE_SMALL) * 1.3) / 2, HOLD_KIND_NAMES[b.kind], t.text, 12)
+		if clay.UI()({
+			layout = {sizing = {clay.SizingFixed(max(w - 1, 1)), clay.SizingFixed(tall)}, padding = {left = pxu(5)}, childAlignment = {y = .Center}},
+			floating = {attachTo = .Parent, offset = {x, top}, zIndex = 11, clipTo = .AttachedParent, pointerCaptureMode = .Passthrough},
+			backgroundColor = color,
+		}) {
+			if name := hold_piece_name(blocks, i); w > text_width(name, .Regular, pxu(SIZE_SMALL)) + px(10) {
+				label(name, t.text, SIZE_SMALL, wrap = .None)
+			}
 		}
 	}
 	over := hovered(id)
@@ -373,6 +403,10 @@ strip_draw :: proc(id: clay.ElementId, box: clay.BoundingBox, pps, side, length:
 		return
 	}
 	if c.result == nil {
+		return
+	}
+	if border >= 0 {
+		tooltip("Drag to change when", .Regular)
 		return
 	}
 	at := (ui.pointer.x - box.x - side) / pps
@@ -534,7 +568,7 @@ strip_hold_rows :: proc(block: hold.Block, count: int, magazine: bool) {
 		hold_split()
 		strip.menu = .None
 	}
-	if menu_row(21, "Remove this hold", enabled = count > 1) {
+	if menu_row(21, "Remove this piece", enabled = count > 1) {
 		hold_remove()
 		strip.menu, strip.used = .None, .None
 	}

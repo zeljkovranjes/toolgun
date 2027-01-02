@@ -101,7 +101,7 @@ publish_check_model :: proc(s: Services, model_path, engine_path: string, alloca
 	switch {
 	case check.has_ragdoll:
 	case check.can_add_ragdoll:
-		append(&notes, "The model has no ragdoll; toolgun's Ragdoll tool can fit one.")
+		append(&notes, "The model has no ragdoll; Physics in Toolgun can fit one.")
 	case check.has_collision:
 	case check.can_add_collision:
 		append(&notes, "The model has no collision; toolgun can fit some to its mesh.")
@@ -688,6 +688,16 @@ publish_send_model :: proc(s: Services, account: ^Publish_Account, plan: ^Publis
 			return result, fmt.aprintf("%s is archived on sbox.game.", full)
 		}
 		result.created = !pkg.exists
+	}
+	if request.told != .Nothing {
+		switch {
+		case lookup_error != "":
+			return result, fmt.aprintf("Nothing was sent: %s", lookup_error)
+		case request.told == .Makes_New && pkg.exists:
+			return result, fmt.aprintf("Nothing was sent: %s is taken by now. Look at it again.", full)
+		case request.told == .Updates && !pkg.exists:
+			return result, fmt.aprintf("Nothing was sent: there is no %s to update any more. Look at it again.", full)
+		}
 	}
 	publish_rename_thumbnail(plan, request)
 	if lookup_error == "" && pkg.exists {

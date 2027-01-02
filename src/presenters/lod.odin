@@ -23,16 +23,16 @@ lod_switch_meters :: proc(threshold: f32) -> f32 {
 	return inches * domain.INCH_METERS
 }
 
-// A length in model units in metres or centimetres.
+// A length in model units in metres, as all lengths of this tool are.
 lod_length_text :: proc(units, unit_meters: f32, allocator := context.temp_allocator) -> string {
 	m := units * unit_meters
 	switch {
 	case m >= 1:
 		return fmt.aprintf("%.2f m", m, allocator = allocator)
 	case m >= 0.01:
-		return fmt.aprintf("%.1f cm", m * 100, allocator = allocator)
+		return fmt.aprintf("%.3f m", m, allocator = allocator)
 	}
-	return fmt.aprintf("%.2f mm", m * 1000, allocator = allocator)
+	return fmt.aprintf("%.5f m", m, allocator = allocator)
 }
 
 lod_count_text :: proc(n: int, allocator := context.temp_allocator) -> string {
@@ -142,6 +142,19 @@ lod_json :: proc(session: usecases.Lod_Session, result: usecases.Lod_Result, wri
 		append(&shapes, o)
 	}
 	jsondoc.set(&root, "shapes", shapes)
+	if m := result.measures; m.has_before || m.has_after {
+		cm := f64(session.unit_meters) * 100
+		o := make(jsondoc.Object)
+		jsondoc.set(&o, "within_cm", num(m.within * cm))
+		if m.has_before {
+			jsondoc.set(&o, "before", collide_measure_json(m.before, m.within, cm))
+		}
+		if m.has_after {
+			jsondoc.set(&o, "after", collide_measure_json(m.after, m.within, cm))
+		}
+		jsondoc.set(&o, "kept", num(f64(result.kept)))
+		jsondoc.set(&root, "off", o)
+	}
 	files := make(jsondoc.Array)
 	for f in written.files {
 		append(&files, f.path)
@@ -210,6 +223,8 @@ Lod_Command :: struct {
 	hulls:         int,
 	hull_vertices: int,
 	resolution:    int,
+	// Follow's tolerance in centimetres, 0 for the model's own by its size.
+	within:        f32,
 	surface:       string,
 }
 
@@ -247,10 +262,13 @@ lod_command :: proc(c: Lod_Command, allocator := context.temp_allocator) -> stri
 	if c.collision != c.default_collision {
 		fmt.sbprintf(&b, " --collision %s", domain.COLLISION_MODE_NAMES[c.collision])
 	}
+	if c.collision == .Follow && c.within > 0 {
+		fmt.sbprintf(&b, " --within %g", c.within)
+	}
+	if (c.collision == .Hulls || c.collision == .Follow) && c.hulls > 0 && c.hulls != domain.collision_defaults(c.collision).max_hulls {
+		fmt.sbprintf(&b, " --hulls %d", c.hulls)
+	}
 	if c.collision == .Hulls {
-		if c.hulls > 0 && c.hulls != domain.COLLISION_DEFAULTS.max_hulls {
-			fmt.sbprintf(&b, " --hulls %d", c.hulls)
-		}
 		if c.resolution > 0 && c.resolution != domain.COLLISION_DEFAULTS.resolution {
 			fmt.sbprintf(&b, " --resolution %d", c.resolution)
 		}

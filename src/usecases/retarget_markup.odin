@@ -41,13 +41,17 @@ clip_markup_hips :: proc(m: ^Clip_Markup) -> int {
 
 // A clip's footstep events (none when options turn them off) and, for a
 // biped, its foot-down markers. Each sounds at the model's foot_L or
-// foot_R attachment when it has one; an animal's carries its leg's slot.
-clip_events :: proc(m: ^Clip_Markup, clip: domain.Clip, options: domain.Foot_Contact_Options, allocator := context.allocator) -> (footsteps: []vmdl.Footstep, phases: []vmdl.Foot_Phase) {
+// foot_R attachment when it has one; an animal's carries its leg's slot. known
+// is when the feet come down, where that need not be found.
+clip_events :: proc(m: ^Clip_Markup, clip: domain.Clip, options: domain.Foot_Contact_Options, allocator := context.allocator, known: []domain.Footstep_Event = nil) -> (footsteps: []vmdl.Footstep, phases: []vmdl.Foot_Phase) {
 	if !options.footsteps || domain.leg_count(m.profile) == 0 || clip.frames < 2 {
 		return
 	}
-	contacts := domain.detect_foot_contacts(m.skeleton, clip, m.profile, options, m.standing, context.temp_allocator)
-	events := domain.footstep_events(contacts, context.temp_allocator)
+	events := known
+	if events == nil {
+		contacts := domain.detect_foot_contacts(m.skeleton, clip, m.profile, options, m.standing, context.temp_allocator)
+		events = domain.footstep_events(contacts, context.temp_allocator)
+	}
 	biped := m.profile.kind == .Humanoid || domain.leg_count(m.profile) == 2
 	footsteps = make([]vmdl.Footstep, len(events), allocator)
 	phase_list := make([dynamic]vmdl.Foot_Phase, allocator)
@@ -70,7 +74,7 @@ clip_events :: proc(m: ^Clip_Markup, clip: domain.Clip, options: domain.Foot_Con
 // The model's attachment for a biped's left (side 0) or right foot, as the
 // Citizen names them (foot_L, foot_R); "" for none: the event sounds at the
 // model's origin.
-@(private = "file")
+@(private)
 foot_attachment :: proc(attachments: []string, side: int, biped: bool) -> string {
 	if !biped {
 		return ""

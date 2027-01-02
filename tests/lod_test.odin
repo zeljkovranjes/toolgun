@@ -6,6 +6,7 @@ import "core:math/linalg"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -427,6 +428,34 @@ lod_model_round_trips_through_its_vmdl :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(after.files), len(rebuilt.levels) + 1)
 	after_doc, _ := vmdl.read(read_text(model_path), {})
 	testing.expect_value(t, len(after_doc.physics.shapes), len(rebuilt.shapes))
+
+	// The levels are in the files they were in, and in no others; one another model
+	// uses, or that somebody made anew, is left as it is and named.
+	levels :: proc(folder: string) -> (names: [dynamic]string) {
+		for sub in ([2]string{"sphere", "sphere_lods"}) {
+			entries, _ := os.read_all_directory_by_path(join(folder, sub), context.allocator)
+			for e in entries {
+				if strings.contains(e.name, "_lod") {
+					append(&names, fmt.aprintf("%s/%s", sub, e.name))
+				}
+			}
+		}
+		slice.sort(names[:])
+		return
+	}
+	props := filepath.dir(model_path)
+	was := levels(props)
+	testing.expectf(t, len(was) == len(result.levels), "%v for %d levels", was, len(result.levels))
+	put_file(t, join(props, "other.vmdl"), `"props/sphere/SPHERE_lod1.dmx"`)
+	put_file(t, join(props, "sphere", "sphere_lod2.dmx"), "made by hand")
+	again, _ = usecases.lod_open(s, model_path, "")
+	into, into_error = usecases.lod_write(s, again, rebuilt, {no_backup = true}, "")
+	testing.expect_value(t, into_error, "")
+	now := levels(props)
+	testing.expectf(t, slice.contains(now[:], "sphere_lods/sphere_lod1.dmx") && slice.contains(now[:], "sphere_lods/sphere_lod2.dmx"), "%v", now)
+	testing.expect_value(t, read_text(join(props, "sphere", "sphere_lod2.dmx")), "made by hand")
+	said := strings.join(into.notes, "\n")
+	testing.expect(t, strings.contains(said, "sphere_lod1.dmx") && strings.contains(said, "sphere_lod2.dmx"), said)
 }
 
 @(test)

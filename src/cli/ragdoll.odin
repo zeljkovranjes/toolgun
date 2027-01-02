@@ -61,7 +61,7 @@ ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
 			append(&changes, change)
 		}
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"to", "mode", "reference", "density", "mass", "percentile", "surface", "lists", "engine"}, 1, {"capsules", "no-hitboxes", "keep-hitboxes", "compare", "no-backup", "dry-run", "json", "timing"})
+	parsed, error, ok := parse_arguments(rest[:], {"to", "mode", "reference", "density", "mass", "percentile", "surface", "lists", "engine"}, 1, {"capsules", "no-hitboxes", "keep-hitboxes", "compare", "no-backup", "dry-run", "json", "timing"}, others = {"edit", "hitbox", "add-hitbox", "remove-hitbox"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -181,11 +181,10 @@ ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
 	if as_json {
 		fmt.println(presenters.ragdoll_json(session, ragdoll, written, timings))
 	} else {
-		units := domain.unit_name(ragdoll.unit_meters, context.temp_allocator)
 		fmt.printfln("model      %s", session.source.path)
 		fmt.printfln("mapped as  %s", presenters.ragdoll_mode_text(ragdoll, session.preset))
 		fmt.printfln("limits     %s", session.reference.source != "" ? session.reference.source : "the built-in copy of the Human's")
-		fmt.printfln("bodies     %d, %d joints, %d hitboxes, %.1f kg, %.0f%% of the skin inside a shape (sizes in model units, %s)", len(ragdoll.bodies), len(ragdoll.joints), len(ragdoll.hitboxes), ragdoll.total_mass, ragdoll.coverage * 100, units)
+		fmt.printfln("bodies     %d, %d joints, %d hitboxes, %.1f kg, %.0f%% of the skin inside a shape", len(ragdoll.bodies), len(ragdoll.joints), len(ragdoll.hitboxes), ragdoll.total_mass, ragdoll.coverage * 100)
 		fmt.println()
 		fmt.print(presenters.format_table(presenters.ragdoll_body_rows(ragdoll), "  "))
 		fmt.println()
@@ -196,7 +195,7 @@ ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		if compare {
 			fmt.println()
-			fmt.println("Compared with the model's own ragdoll (model units):")
+			fmt.printfln("Compared with the model's own ragdoll (sizes in model units, %s):", domain.unit_name(ragdoll.unit_meters, context.temp_allocator))
 			fmt.print(presenters.format_table(presenters.ragdoll_compare_rows(comparison), "  "))
 		}
 		for n in session.notes {

@@ -145,7 +145,6 @@ gibs_history :: proc(now := false) {
 	history_keep()
 }
 
-@(private = "file")
 history_go :: proc(back: bool) {
 	s := &app.gibs
 	if s.drag != .None || !s.keeping {
@@ -176,13 +175,13 @@ gibs_edit_keys :: proc() {
 		return
 	}
 	switch {
-	case key_pressed(sdl.K_Z, CTRL):
+	case act(.Undo):
 		history_go(true)
-	case key_pressed(sdl.K_R, CTRL), key_pressed(sdl.K_Y, CTRL), key_pressed(sdl.K_Z, CTRL + SHIFT):
+	case act(.Redo):
 		history_go(false)
 	case (key_pressed(sdl.K_DELETE) || key_pressed(sdl.K_BACKSPACE)) && s.cut >= 0:
 		cut_delete(s.cut)
-	case s.choice_open == 0 && key_pressed(sdl.K_ESCAPE):
+	case s.choice_open == 0 && (s.drag != .None ? key_pressed(sdl.K_ESCAPE) : act_cancel()):
 		switch {
 		case s.drag != .None:
 			s.drag = .None
@@ -192,7 +191,7 @@ gibs_edit_keys :: proc() {
 			s.part, s.cut, s.selected = -1, -1, -1
 		}
 		windows[.Gibs].again = true
-	case gibs_result() != nil && key_pressed(sdl.K_S):
+	case gibs_result() != nil && act(.Slice):
 		mode_use(s.mode == .Slice ? .Select : .Slice)
 	}
 }
@@ -785,10 +784,9 @@ gibs_edit_panel :: proc() {
 		if s.cut < len(result.cut.sliced) && !result.cut.sliced[s.cut].cut && !s.stale && s.building == nil {
 			muted("It cuts nothing here: move it into the model, or make it larger.", SIZE_SMALL)
 		}
-		if row() {
-			label("Cuts", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
+		if property_row("Cuts") {
 			at := cut.reach.x > 0 ? 0 : 1
-			if segmented("gibs-cut-reach", {"Inside its ring", "All the way"}, &at) {
+			if choices("gibs-cut-reach", {"Inside its ring", "All the way"}, &at) {
 				list := make([]domain.Fracture_Slice, len(s.settings.cut.slices), context.temp_allocator)
 				copy(list, s.settings.cut.slices)
 				_, along, across := cut_face(cut, s.cut)
@@ -867,14 +865,11 @@ gibs_edit_panel :: proc() {
 @(private = "file")
 gibs_menu_row :: proc(id, caption: string, choices: []string, selected: ^int) -> (changed: bool) {
 	s := &app.gibs
-	if row() {
-		if clay.UI()({layout = {sizing = {fixed(76), fit()}}}) {
-			label(caption, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-		}
+	if property_row(caption) {
 		opener := clay.ID(id).id
 		open := s.choice_open == opener
 		was := open
-		changed = choice_menu(&s.choice_list, id, &open, choices, selected, 164)
+		changed = choice_menu(&s.choice_list, id, &open, choices, selected, work_dock_width() - 2 * SPACE_3 - LABEL_WIDTH - GAP)
 		if open != was {
 			s.choice_open = open ? opener : 0
 		}
@@ -1045,9 +1040,8 @@ gibs_limbs_row :: proc(session: ^usecases.Gibs_Session) {
 			break
 		}
 	}
-	if row() {
-		label("Joints", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-		if segmented("gibs-limbs", {"None", "Few", "More", "All"}, &at) {
+	if property_row("Joints") {
+		if choices("gibs-limbs", {"None", "Few", "More", "All"}, &at) {
 			list := make([dynamic]domain.Fracture_Slice, context.temp_allocator)
 			if at > 0 {
 				append(&list, ..session.limbs[at - 1])
@@ -1062,42 +1056,18 @@ gibs_limbs_row :: proc(session: ^usecases.Gibs_Session) {
 			s.part, s.cut, s.selected = -1, -1, -1
 		}
 	}
-	if row() {
-		label("Made as", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-		kind := int(s.settings.made_for)
-		if segmented("gibs-for", {"Auto", "Prop", "Character"}, &kind) {
-			s.settings.made_for = usecases.Gibs_For(kind)
-			s.stale = true
-		}
-	}
 }
 
-// The modes and the way back, over the view.
+// What a click or a drag on the model does.
 gibs_edit_strip :: proc() {
 	s := &app.gibs
-	result := gibs_result()
-	if clay.UI()(mesh_strip()) {
-		mode := int(s.mode)
-		modes := [?]string{"Select", "Slice", "Hit point"}
-		if s.mode == .Hit && result.character {
-			s.mode, mode = .Select, 0
-		}
-		if segmented("gibs-mode", result.character ? modes[:2] : modes[:], &mode) {
-			mode_use(Gibs_Mode(mode))
-		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if button("gibs-undo", "Undo", enabled = len(s.undo) > 0) {
-			history_go(true)
-		}
-		if hovered(clay.ID("gibs-undo")) {
-			tooltip("Ctrl+Z", .Regular)
-		}
-		if button("gibs-redo", "Redo", enabled = len(s.redo) > 0) {
-			history_go(false)
-		}
-		if hovered(clay.ID("gibs-redo")) {
-			tooltip("Ctrl+R", .Regular)
-		}
+	mode := int(s.mode)
+	modes := [?]string{"Select", "Slice", "Hit point"}
+	if s.mode == .Hit && gibs_result().character {
+		s.mode, mode = .Select, 0
+	}
+	if segmented("gibs-mode", gibs_result().character ? modes[:2] : modes[:], &mode) {
+		mode_use(Gibs_Mode(mode))
 	}
 }
 
@@ -1105,60 +1075,44 @@ gibs_edit_strip :: proc() {
 gibs_tree :: proc() {
 	s := &app.gibs
 	result := gibs_result()
-	t := ui.theme
 	if len(s.settings.cut.slices) > 0 && disclosure("gibs-cuts-section", "Cuts", &s.closed.cuts) {
-		list := clay.ID("gibs-cuts")
-		if _, changed := list_keys(list, &s.cut, len(s.settings.cut.slices)); changed {
-			s.part, s.selected = -1, -1
-			windows[.Gibs].again = true
-		}
-		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-			for _, i in s.settings.cut.slices {
-				id := clay.ID("gibs-cut-row", u32(i))
-				if clicked(id) {
-					focus_on(list)
-					s.cut = s.cut == i ? -1 : i
-					s.part, s.selected = -1, -1
-					s.mode = .Select
-					if s.cut >= 0 {
-						s.explode = 0
-						gibs_unsmash()
-					}
+		of := List_Of{count = len(s.settings.cut.slices), name = proc(_: rawptr, i: int) -> string {return cut_name(i)}, one = "cut", many = "cuts"}
+		at := s.cut
+		if v, open := list_open("gibs-cut-row", &s.cuts_list, of, &at, 6); open {
+			for i in v.rows {
+				if list_entry(&v, i) {
+					nothing := int(i) < len(result.cut.sliced) && !result.cut.sliced[i].cut
+					list_name(&v, i, cut_name(int(i)), nothing ? "cuts nothing" : "")
 				}
-				if clay.UI(id)(mesh_row(id, s.cut == i)) {
-					label(cut_name(i), t.text, SIZE_SMALL, wrap = .None)
-					if i < len(result.cut.sliced) && !result.cut.sliced[i].cut {
-						label("cuts nothing", t.text_muted, SIZE_SMALL, wrap = .None)
-					}
-				}
+			}
+			list_shut(&v)
+			if list_chosen(&v, &at) {
+				s.cut, s.part, s.selected = at, -1, -1
+				s.mode, s.explode = .Select, 0
+				gibs_unsmash()
+				windows[.Gibs].again = true
 			}
 		}
 	}
 	if len(result.cut.sections) > 1 && disclosure("gibs-parts-section", "Parts", &s.closed.parts) {
-		list := clay.ID("gibs-parts-list")
-		if _, changed := list_keys(list, &s.part, len(result.cut.sections)); changed {
-			s.cut, s.selected, s.part_at = -1, -1, {}
-			windows[.Gibs].again = true
+		counts := make([]int, len(result.cut.sections), context.temp_allocator)
+		for p in result.cut.pieces {
+			if p.section >= 0 && p.section < len(counts) {
+				counts[p.section] += 1
+			}
 		}
-		if clay.UI(list)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-			counts := make([]int, len(result.cut.sections), context.temp_allocator)
-			for p in result.cut.pieces {
-				if p.section >= 0 && p.section < len(counts) {
-					counts[p.section] += 1
+		of := List_Of{count = len(result.cut.sections), version = u64(uintptr(raw_data(result.cut.sections))), name = proc(_: rawptr, i: int) -> string {return part_name(gibs_result(), i)}, one = "part", many = "parts"}
+		at := s.part
+		if v, open := list_open("gibs-part-row", &s.parts_list, of, &at, 6); open {
+			for i in v.rows {
+				if list_entry(&v, i) {
+					list_name(&v, i, part_name(result, int(i)), fmt.tprintf("%s%s", result.cut.sections[i].choice >= 0 ? "its own, " : "", presenters.plural(counts[i], "piece", "pieces")))
 				}
 			}
-			for section, i in result.cut.sections {
-				id := clay.ID("gibs-part-row", u32(i))
-				if clicked(id) {
-					focus_on(list)
-					s.part = s.part == i ? -1 : i
-					s.cut, s.selected, s.part_at = -1, -1, {}
-				}
-				if clay.UI(id)(mesh_row(id, s.part == i)) {
-					label(part_name(result, i), t.text, SIZE_SMALL, wrap = .None)
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-					label(fmt.tprintf("%s%s", section.choice >= 0 ? "its own · " : "", presenters.plural(counts[i], "piece", "pieces")), t.text_muted, SIZE_SMALL, wrap = .None)
-				}
+			list_shut(&v)
+			if list_chosen(&v, &at) {
+				s.part, s.cut, s.selected, s.part_at = at, -1, -1, {}
+				windows[.Gibs].again = true
 			}
 		}
 	}

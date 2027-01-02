@@ -14,12 +14,12 @@ import "../usecases"
 
 // toolgun lod MODEL [--to NEW.vmdl] [--levels R,...] [--thresholds T,...]
 // [--max-error PERCENT] [--pixel-error PX] [--no-lods] [--collision MODE]
-// [--hulls N] [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
-// [--replace-ragdoll] [--no-backup] [--dry-run] [--json] [--timing]
+// [--within CM] [--hulls N] [--hull-vertices N] [--resolution VOXELS]
+// [--surface NAME] [--keep WORD,...] [--replace-ragdoll] [--no-backup] [--dry-run] [--json] [--timing]
 // [--engine DIR]: makes levels of detail and collision for a model and writes
 // them into its VMDL (backed up first) or a new one.
 lod_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"to", "levels", "thresholds", "max-error", "pixel-error", "collision", "hulls", "hull-vertices", "resolution", "surface", "engine"}, 1, {"no-lods", "replace-ragdoll", "no-backup", "dry-run", "json", "timing"})
+	parsed, error, ok := parse_arguments(args, {"to", "levels", "thresholds", "max-error", "pixel-error", "collision", "hulls", "hull-vertices", "resolution", "surface", "within", "keep", "engine"}, 1, {"no-lods", "replace-ragdoll", "no-backup", "dry-run", "json", "timing"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -110,15 +110,23 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 		found := false
 		for name, mode in domain.COLLISION_MODE_NAMES {
 			if text == name {
-				collision.mode, found = mode, true
+				collision, found = domain.collision_defaults(mode), true
 			}
 		}
 		if !found {
-			return usage_error(fmt.tprintf("unknown collision '%s': choose hulls, hull, box, sphere, capsule or none", text))
+			return usage_error(fmt.tprintf("unknown collision '%s': choose hulls, follow, hull, box, sphere, capsule or none", text))
 		}
 		mode_given = true
 	}
-	hulls, vertices, resolution: f32
+	hulls, vertices, resolution, within: f32
+	if within, flag_error = number(parsed, "within", 0.01, 1000); flag_error != "" {
+		return usage_error(flag_error)
+	}
+	options.within = f64(within) / 100
+	options.keep = collide_keep(parsed)
+	if (within > 0 || len(options.keep) > 0) && collision.mode != .Follow {
+		return usage_error("--within and --keep go with --collision follow")
+	}
 	if hulls, flag_error = number(parsed, "hulls", 1, 256); flag_error != "" {
 		return usage_error(flag_error)
 	}
@@ -144,6 +152,9 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 	if collision.surface != "" && !slice.contains(domain.COLLISION_SURFACES[:], collision.surface) {
 		return usage_error(fmt.tprintf("unknown surface '%s': choose %s", collision.surface, strings.join(domain.COLLISION_SURFACES[:], ", ", context.temp_allocator)))
 	}
+	if missing := needs_to(s, parsed); missing != "" {
+		return failure(missing)
+	}
 	request: usecases.Lod_Write_Request
 	request.to = parsed.flags["to"]
 	_, request.dry_run = parsed.flags["dry-run"]
@@ -167,6 +178,14 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 		return failure(fmt.tprintf("%s. --replace-ragdoll writes it all the same", problem))
 	}
 	options.collision = collision
+	if collision.mode == .Follow {
+		if read_error := usecases.lod_read_collision(s, &session); read_error != "" {
+			return failure(read_error)
+		}
+		if keep_problem := usecases.lod_keep_problem(session, options.keep); keep_problem != "" {
+			return failure(keep_problem)
+		}
+	}
 	kept := ""
 	switch {
 	case mode_given || collision.mode != .None:
@@ -197,6 +216,10 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 		} else if collision.mode == .None {
 			fmt.println()
 			fmt.println(kept != "" ? fmt.tprintf("No collision written: %s.", kept) : "No collision written.")
+		}
+		if text := presenters.collide_fit_text(session, result); text != "" {
+			fmt.println()
+			fmt.print(text)
 		}
 		for n in session.notes {
 			fmt.printfln("note: %s", n)

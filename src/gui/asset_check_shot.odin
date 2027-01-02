@@ -73,7 +73,7 @@ asset_check_shot_start :: proc() {
 }
 
 asset_check_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Asset_Check && check_shot.phase < 5
+	return shot.path != "" && shot.asked == .Asset_Check && check_shot.phase < 5
 }
 
 asset_check_shot_drive :: proc() {
@@ -88,10 +88,16 @@ asset_check_shot_drive :: proc() {
 	}
 	switch check_shot.phase {
 	case 0:
+		if s.scanned != nil && s.ordered != s.scanned.serial {
+			// Its list is made in this frame.
+			ui.again = true
+			return
+		}
 		check_shot.phase = 1
 		if report := asset_check_report(); report != nil && check_shot.fix != "" {
 			if check_shot.fix == "all" {
-				asset_check_ask(asset_check_fixable())
+				fixable, _ := asset_check_fixable()
+				asset_check_ask(fixable)
 			} else if n, ok := strconv.parse_int(check_shot.fix); ok && n >= 0 && n < len(report.findings) {
 				asset_check_ask({n})
 			}

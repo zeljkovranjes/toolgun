@@ -33,7 +33,7 @@ public static class Cli
 	/// <summary>
 	/// A path an agent gave: absolute, or relative to the project folder, its Assets or an
 	/// install addon's Assets (models/citizen/citizen.vmdl). Kept as given when none has it,
-	/// for toolgun to read.
+	/// for toolgun to read. A relative one stays in the folder it is relative to.
 	/// </summary>
 	public static string Resolve( string path )
 	{
@@ -49,15 +49,49 @@ public static class Cli
 		foreach ( var folder in folders )
 		{
 			var full = Path.GetFullPath( Path.Combine( folder, path ) );
-			if ( File.Exists( full ) || Directory.Exists( full ) )
+			if ( Within( folder, full ) && (File.Exists( full ) || Directory.Exists( full )) )
 				return full;
 		}
+		Inside( path, root );
 		return path;
+	}
+
+	static bool Within( string folder, string full )
+	{
+		var relative = Path.GetRelativePath( folder, full );
+		return relative != ".." && !relative.StartsWith( "../", StringComparison.Ordinal ) && !relative.StartsWith( "..\\", StringComparison.Ordinal ) && !Path.IsPathRooted( relative );
+	}
+
+	/// <summary>
+	/// A path in full, relative to a folder of the project unless it is absolute. Only an
+	/// absolute one leads out of the project: what an agent writes elsewhere, it has to mean.
+	/// </summary>
+	public static string Inside( string path, string folder )
+	{
+		if ( Path.IsPathRooted( path ) )
+			return path;
+		var full = Path.GetFullPath( Path.Combine( folder, path ) );
+		return Within( Project, full ) ? full : throw new ToolgunError( $"{path} leads out of the project: give the whole path if it is meant" );
+	}
+
+	// Flags an agent writes itself go to toolgun as they are, which takes them from the
+	// project folder: none of their paths may lead out of it either.
+	static void CheckPaths( IEnumerable<string> arguments )
+	{
+		foreach ( var argument in arguments )
+		{
+			var value = argument.StartsWith( "--", StringComparison.Ordinal ) ? argument[(argument.IndexOf( '=' ) + 1)..] : argument;
+			foreach ( var part in value.Split( ',', '=' ) )
+			{
+				if ( part.Split( '/', '\\' ).Contains( ".." ) )
+					Inside( part.Trim(), Project );
+			}
+		}
 	}
 
 	/// <summary>
 	/// A file toolgun writes: absolute, or relative to the project's Assets (where s&box finds
-	/// it), with the extension it must have.
+	/// it) and then inside the project, with the extension it must have.
 	/// </summary>
 	public static string Output( string path, string extension )
 	{
@@ -66,7 +100,7 @@ public static class Cli
 		path = path.Trim();
 		if ( !path.EndsWith( extension, StringComparison.OrdinalIgnoreCase ) )
 			path += extension;
-		return Path.IsPathRooted( path ) ? path : Path.GetFullPath( Path.Combine( Project, "Assets", path ) );
+		return Inside( path, Path.Combine( Project, "Assets" ) );
 	}
 
 	/// <summary>
@@ -116,11 +150,13 @@ public static class Cli
 	/// --engine. Returns the command and what it printed; a command that fails (an exit code
 	/// other than 0, or the timeout) is a ToolgunError with its output. What a command that
 	/// writes put into the project's Assets is registered with the asset system and compiled,
-	/// so the editor has it at once.
+	/// so the editor has it at once. findings says that exit 1 means the command found faults,
+	/// which it lists, and not that it failed: these commands exit with 3 when they could not run.
 	/// </summary>
-	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true, bool writes = true )
+	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true, bool writes = true, bool findings = false )
 	{
 		var args = arguments.Where( x => x is not null ).ToList();
+		CheckPaths( args );
 		if ( engine )
 			args.AddRange( ["--engine", Api.Engine] );
 		var assets = Path.Combine( Project, "Assets" );
@@ -130,10 +166,11 @@ public static class Cli
 		var output = Shorten( result.Output );
 		if ( result.TimedOut )
 			throw new ToolgunError( $"{command}\nstopped after {Timeout.TotalMinutes:0} minutes\n{output}" );
-		if ( result.ExitCode != 0 )
+		// A check that found something has done its work: what it found is the answer.
+		if ( result.ExitCode != 0 && !(findings && result.ExitCode == 1) )
 			throw new ToolgunError( $"{command}\nexit {result.ExitCode}\n{output}" );
 		var registered = writes ? await Register( assets, started ) : "";
-		return $"{command}\nexit 0 after {result.Took.TotalSeconds:0.0} s{registered}\n{output}";
+		return $"{command}\nexit {result.ExitCode} after {result.Took.TotalSeconds:0.0} s{registered}\n{output}";
 	}
 
 	// s&box finds files written outside the editor only on its next scan: the ones toolgun

@@ -178,7 +178,12 @@ Convert_Request :: struct {
 	// proportions through a reference/proportions delta layer, no clip
 	// copied; falls back to retargeting every clip when the skeletons differ.
 	source_proportions: bool,
+	// Counts the clips made, and stops before the next one when cancelled.
+	progress:      ^Progress,
 }
+
+// What a convert ends with when its progress was cancelled.
+CONVERT_STOPPED :: "Stopped."
 
 // A bone's local transform, by name.
 Bone_Pose :: struct {
@@ -275,6 +280,7 @@ Convert_Result :: struct {
 // clip's report, and the last clip retargeted (pieces of one clip share it).
 @(private = "file")
 Convert_Maker :: struct {
+	progress:  ^Progress,
 	from:      Retarget_Rig,
 	presets:   []domain.Preset,
 	preset:    string,
@@ -435,14 +441,18 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	result.setup_seconds = time.duration_seconds(time.tick_since(started))
 
 	maker := new(Convert_Maker, context.temp_allocator)
-	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1, source_range = request.source_range}
+	finish_loop: Maybe(bool)
+	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1, source_range = request.source_range, progress = request.progress}
 	defer virtual.arena_destroy(&maker.made)
-	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip
+	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, loops: Maybe(bool), allocator := context.allocator) -> Finished_Clip
 	if f, given := request.finish.?; given {
 		if request.no_motion_extraction && (f.root_motion == .Auto || f.root_motion == .Extract) {
 			f.root_motion = .Keep
 		}
 		maker.finish, finish = f, convert_finish
+		if f.loop != .Auto {
+			finish_loop = f.loop == .On
+		}
 	}
 	if request.dry_run && made {
 		// Nothing to append to yet: the plan is the target's own.
@@ -458,7 +468,7 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		graph_of = target.path
 	}
 	written, append_error := retarget_append(s, model_path, {
-		file = source.path, clips = clips, dry_run = request.dry_run,
+		file = source.path, clips = clips, dry_run = request.dry_run, loop = finish_loop,
 		maker = {data = maker, make = convert_make, finish = finish}, target_rig = &maker.target,
 		no_backup = made || request.no_backup, graph_of = graph_of, contacts = options.contacts,
 		no_motion_extraction = request.no_motion_extraction, variants = request.variants, forward_parity = request.forward_parity,
@@ -485,6 +495,9 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 @(private = "file")
 convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (clip: domain.Clip, error: string) {
 	maker := (^Convert_Maker)(data)
+	if !progress_step(maker.progress) {
+		return {}, CONVERT_STOPPED
+	}
 	if raw_data(maker.onto_for) != raw_data(model.skeleton.bones) {
 		mapping, preset := maker.target.mapping, maker.target.preset
 		if !same_bones(model.skeleton, maker.target.source.skeleton) {
@@ -541,14 +554,21 @@ convert_make :: proc(data: rawptr, s: Services, source: Retarget_Source, index: 
 // model's skeleton, what the motion is, how good the result is, and its keys
 // reduced when asked.
 @(private = "file")
-convert_finish :: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> (finished: Finished_Clip) {
+convert_finish :: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, loops: Maybe(bool), allocator := context.allocator) -> (finished: Finished_Clip) {
 	maker := (^Convert_Maker)(data)
 	rig := &maker.onto
 	hips := rig.mapping.bones[.Hips]
 	c := &maker.converted[k]
 	c.finished = true
 	c.motion = domain.classify_motion(model.skeleton, rig.profile, hips, clip, maker.options.contacts, standing = model.standing)
-	out, report := domain.finish_clip(model.skeleton, rig.profile, hips, clip, maker.finish, model.standing, allocator)
+	options := maker.finish
+	said, is_said := loops.?
+	if is_said && !said {
+		// Its end is not to be blended into its beginning either.
+		options.loop = .Off
+	}
+	out, report := domain.finish_clip(model.skeleton, rig.profile, hips, clip, options, model.standing, allocator)
+	report.looping = is_said ? said : report.looping
 	c.finish = report
 	c.quality = domain.measure_quality(model.skeleton, rig.profile, hips, out, report, c.report.check, maker.options.contacts, domain.DEFAULT_QUALITY, model.standing)
 	finished = {clip = out, looping = report.looping}
@@ -630,7 +650,7 @@ same_bones :: proc(a, b: domain.Skeleton) -> bool {
 		return false
 	}
 	for bone, i in a.bones {
-		if bone.name != b.bones[i].name {
+		if bone.name != b.bones[i].name && model.find_bone(b, bone.name) != i {
 			return false
 		}
 	}

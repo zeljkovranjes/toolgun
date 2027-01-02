@@ -77,3 +77,9 @@ mesh_glb :: proc(positions: [][3]f32, indices: []u16) -> []byte {
 	)
 	return gltf.write_glb(transmute([]byte)doc, data[:], context.allocator)
 }
+
+// A contract was written; backup is the copy of the one before it.
+contract_kept :: proc(t: ^testing.T, backup, error: string, loc := #caller_location) -> string {
+	testing.expect_value(t, error, "", loc = loc)
+	return backup
+}

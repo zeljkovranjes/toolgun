@@ -12,6 +12,7 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:thread"
 import "core:time"
@@ -44,6 +45,15 @@ Lod_Options :: struct {
 	collision:   domain.Collision_Options,
 	// Collision only: no levels are made or written.
 	no_lods:     bool,
+	// How far collision that follows the mesh may be off it, in metres; 0 picks
+	// it by the model's size (domain.collision_within).
+	within:      f64,
+	// Words in the names of the model's own shapes that stay as they are when
+	// the others make way (Follow; lod_read_collision first).
+	keep:        []string,
+	// Tells how far off the model's own collision and the new one are, in any
+	// mode; Follow always does.
+	measure:     bool,
 }
 
 LOD_PIXEL_ERROR :: f32(1)
@@ -65,8 +75,10 @@ Lod_Session :: struct {
 	inches:       f32,
 	unit_meters:  f32,
 	skinned:      bool,
-	// What a VMDL collides with now.
+	// What a VMDL collides with now, and where those shapes are once
+	// lod_read_collision was asked for them.
 	bodies:       Model_Bodies,
+	collision:    Model_Collision,
 	triangles:    int,
 	vertices:     int,
 	// The bounds' diagonal, model units.
@@ -218,7 +230,7 @@ lod_open :: proc(s: Services, path: string, engine_path: string, images := false
 		unit := source.skeleton.unit_meters
 		if unit <= 0 {
 			extent := domain.model_extent(source.skeleton, source.meshes)
-			unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z))
+			unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z), s.unit)
 		}
 		session.node_scale = 1
 		session.unit_meters = unit
@@ -399,6 +411,11 @@ Lod_Result_Level :: struct {
 Lod_Result :: struct {
 	levels:            []Lod_Result_Level,
 	shapes:            []domain.Collision_Shape,
+	// How far off the collision was and is, in the model's units.
+	measures:          domain.Collision_Measures,
+	// Names of the model's own shapes that stay, and how many do.
+	keep:              []string,
+	kept:              int,
 	lod_seconds:       f64,
 	collision_seconds: f64,
 	notes:             []string,
@@ -419,6 +436,7 @@ lod_build :: proc(session: Lod_Session, options: Lod_Options, allocator := conte
 		meshes:    []domain.Mesh,
 		materials: []domain.Material,
 		options:   domain.Collision_Options,
+		measures:  ^domain.Collision_Measures,
 		heap:      virtual.Arena,
 		shapes:    []domain.Collision_Shape,
 		seconds:   f64,
@@ -428,11 +446,31 @@ lod_build :: proc(session: Lod_Session, options: Lod_Options, allocator := conte
 		materials = session.source.materials,
 		options   = options.collision,
 	}
+	measures: domain.Collision_Measures
+	follow := options.collision.mode == .Follow
+	if options.measure || follow {
+		own := make([dynamic]domain.Collision_Solid, context.temp_allocator)
+		stays := make([dynamic]domain.Collision_Solid, context.temp_allocator)
+		for shape in session.collision.shapes {
+			append(&own, shape.solid)
+			kept := follow && collision_kept(session, shape, options.keep)
+			result.kept += kept ? 1 : 0
+			if shape.stays || kept {
+				append(&stays, shape.solid)
+			}
+		}
+		measures.own, measures.stays = own[:], stays[:]
+		work.measures = &measures
+		work.options.within = lod_within(session, options.within)
+		if result.kept > 0 {
+			result.keep = slice.clone(options.keep)
+		}
+	}
 	collider: ^thread.Thread
-	if options.collision.mode != .None && virtual.arena_init_growing(&work.heap) == nil {
+	if (options.collision.mode != .None || work.measures != nil) && virtual.arena_init_growing(&work.heap) == nil {
 		collider = thread.create_and_start_with_poly_data(&work, proc(w: ^Collision_Work) {
 			start := time.tick_now()
-			w.shapes = domain.collision_build(w.meshes, w.materials, w.options, virtual.arena_allocator(&w.heap))
+			w.shapes = domain.collision_build(w.meshes, w.materials, w.options, virtual.arena_allocator(&w.heap), w.measures)
 			w.seconds = time.duration_seconds(time.tick_since(start))
 			free_all(context.temp_allocator)
 		})
@@ -501,13 +539,28 @@ lod_build :: proc(session: Lod_Session, options: Lod_Options, allocator := conte
 			s.points = slice.clone(shape.points)
 			s.triangles = slice.clone(shape.triangles)
 			s.surface = strings.clone(shape.surface)
+			result.shapes[i] = s
+		}
+		if follow {
+			inherit_collision(session, result.shapes, options.keep, options.collision.surface != "")
+		}
+		for &s in result.shapes {
 			if session.surfaces != nil && !slice.contains(session.surfaces, s.surface) {
 				append(&notes, fmt.aprintf("the install has no %s surface: a shape guessed as %s is written as default", s.surface, s.surface))
 				s.surface = "default"
 			}
-			result.shapes[i] = s
 		}
 		virtual.arena_destroy(&work.heap)
+		measures.own, measures.stays = nil, nil
+		result.measures = measures
+		if measures.bound {
+			append(&notes, fmt.aprintf("%d hulls are too few to follow the mesh this closely: allow more of them, or a wider tolerance", options.collision.max_hulls))
+		}
+		for u in session.collision.unread {
+			if work.measures != nil {
+				append(&notes, fmt.aprintf("not measured: %s", u))
+			}
+		}
 		result.collision_seconds = work.seconds
 	}
 	result.notes = notes[:]
@@ -552,7 +605,7 @@ Lod_Node :: struct {
 lod_write :: proc(s: Services, session: Lod_Session, result: Lod_Result, request: Lod_Write_Request, engine_path: string, allocator := context.allocator) -> (written: Lod_Write_Result, error: string) {
 	context.allocator = allocator
 	start := time.tick_now()
-	if len(result.levels) == 0 && len(result.shapes) == 0 {
+	if len(result.levels) == 0 && !writes_collision(result) {
 		return {}, "nothing to write: no levels and no collision"
 	}
 	previous: f32
@@ -570,6 +623,13 @@ lod_write :: proc(s: Services, session: Lod_Session, result: Lod_Result, request
 	written.levels, written.shapes = len(result.levels), len(result.shapes)
 	written.seconds = time.duration_seconds(time.tick_since(start))
 	return
+}
+
+// Whether a result changes the model's shape list: what is kept may be all that
+// is needed, and the rest still goes.
+@(private = "file")
+writes_collision :: proc(result: Lod_Result) -> bool {
+	return len(result.shapes) > 0 || result.kept > 0
 }
 
 // A mesh file: a new model of it (retarget export's), then its levels and
@@ -642,7 +702,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 	for f in lods.files {
 		append(&lod0, f.name)
 	}
-	spliced, splice_error := splice_levels(string(text), lods, {}, nil, add[:], lod0[:], result, session)
+	spliced, splice_error := splice_levels(s, string(text), lods, {}, nil, add[:], lod0[:], result, session)
 	if splice_error != "" {
 		return written, splice_error
 	}
@@ -657,7 +717,7 @@ lod_write_new :: proc(s: Services, session: Lod_Session, result: Lod_Result, req
 // model's own levels dropped, the new files added, the groups and the shape
 // list replaced.
 @(private = "file")
-splice_levels :: proc(text: string, lods: vmdl.Lod_Model, names: map[int]string, remove: []int, add: []vmdl.Lod_New_File, lod0: []string, result: Lod_Result, session: Lod_Session, physics_lists := vmdl.Physics_Lists{.Shapes}) -> (out: string, error: string) {
+splice_levels :: proc(s: Services, text: string, lods: vmdl.Lod_Model, names: map[int]string, remove: []int, add: []vmdl.Lod_New_File, lod0: []string, result: Lod_Result, session: Lod_Session, physics_lists := vmdl.Physics_Lists{.Shapes}) -> (out: string, error: string) {
 	out = text
 	if len(result.levels) > 0 {
 		groups := make([dynamic]vmdl.Lod_Group, context.temp_allocator)
@@ -675,10 +735,14 @@ splice_levels :: proc(text: string, lods: vmdl.Lod_Model, names: map[int]string,
 			return
 		}
 	}
-	if len(result.shapes) > 0 {
+	if writes_collision(result) {
 		stem := strings.to_lower(filepath.stem(session.source.path), context.temp_allocator)
-		physics := domain.collision_modeldoc(result.shapes, session.node_scale, stem, context.temp_allocator)
-		out, error = vmdl.splice_physics(out, physics, physics_lists)
+		physics := collision_nodes(session, result.shapes, stem)
+		content := Content{s, session.source.roots}
+		out, error = vmdl.splice_shapes(out, physics, result.keep, {load_prefab, &content})
+		if error == "" && physics_lists - {.Shapes} != {} {
+			out, error = vmdl.splice_physics(out, physics, physics_lists - {.Shapes})
+		}
 	}
 	return
 }
@@ -719,7 +783,7 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 		return {}, read_error
 	}
 	physics_lists := vmdl.Physics_Lists{.Shapes}
-	if len(result.shapes) > 0 {
+	if writes_collision(result) {
 		problem := lod_collision_problem(now)
 		if problem != "" && !request.replace_bodies {
 			return {}, problem
@@ -735,18 +799,28 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 		// What stays without those lists: a list can hold a prefab too, which
 		// goes with it.
 		left := now.bodies
+		own_left := 0
 		if into && now.bodies.shapes + now.bodies.joints > 0 {
-			rest, rest_error := vmdl.splice_physics(text, {}, physics_lists, context.temp_allocator)
+			content := Content{s, source.roots}
+			rest, rest_error := vmdl.splice_shapes(text, {}, result.keep, {load_prefab, &content}, context.temp_allocator)
+			if rest_error == "" && physics_lists - {.Shapes} != {} {
+				rest, rest_error = vmdl.splice_physics(rest, {}, physics_lists - {.Shapes}, context.temp_allocator)
+			}
 			if rest_error != "" {
 				return {}, rest_error
 			}
 			if left, read_error = model_bodies(s, source.roots, rest, context.temp_allocator); read_error != "" {
 				return {}, read_error
 			}
+			own, own_error := vmdl.own_shapes(rest, {load_prefab, &content}, context.temp_allocator)
+			if own_error != "" {
+				return {}, own_error
+			}
+			own_left = vmdl.physics_shape_count(own)
 			written.replaced_shapes = now.bodies.shapes - left.shapes
 			written.replaced_joints = now.bodies.joints - left.joints
 		}
-		if left.shapes > 0 {
+		if left.shapes > own_left {
 			append(&notes, "the model's prefabs bring collision of their own: ModelDoc then lists both; remove the prefab's list in ModelDoc if it is not wanted")
 		}
 	}
@@ -845,7 +919,7 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 			}
 		}
 	}
-	if len(result.shapes) > 0 && lods.has_shape_list && !into {
+	if writes_collision(result) && lods.has_shape_list && !into {
 		return {}, fmt.aprintf("%s has its own PhysicsShapeList, which a model pulling it in would list twice: write into it instead (it is backed up first)", filepath.base(path))
 	}
 
@@ -866,6 +940,11 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	for name in lod0 {
 		used_names[strings.to_lower(name, context.temp_allocator)] = true
 	}
+	// The files of levels an earlier run made for this model take the new ones.
+	earlier: []Lod_Earlier
+	if into && len(remove) > 0 {
+		earlier = lod_earlier_files(s, source.roots, path, text, lods, remove[:], out_layout.root)
+	}
 	for l, i in result.levels {
 		for n, k in nodes {
 			// "roadcone01_LOD0" makes "roadcone01_lod1", not "roadcone01_LOD0_lod1".
@@ -879,21 +958,40 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 				name = fmt.aprintf("%s_lod%d_%d", base, i + 1, suffix)
 			}
 			used_names[strings.to_lower(name, context.temp_allocator)] = true
-			// A backup VMDL still references its old DMXs. Never replace
-			// those, or collapse two sanitized names onto one file.
-			file := join({folder, fmt.tprintf("%s_lod%d.dmx", stem, i + 1)})
-			for suffix := 2; used_files[file] || s.files.kind(file) != .Missing; suffix += 1 {
-				file = join({folder, fmt.tprintf("%s_lod%d_%d.dmx", stem, i + 1, suffix)})
+			// Nothing else's file is replaced, and no two levels share one.
+			level := fmt.tprintf("%s_lod%d", stem, i + 1)
+			file, asset := "", ""
+			for &old in earlier {
+				if old.own && !old.taken && lod_level_stem(filepath.stem(old.path), level) {
+					file, asset, old.taken = old.path, old.asset, true
+					break
+				}
+			}
+			if file == "" {
+				file = join({folder, fmt.tprintf("%s.dmx", level)})
+				for suffix := 2; used_files[file] || s.files.kind(file) != .Missing; suffix += 1 {
+					file = join({folder, fmt.tprintf("%s_%d.dmx", level, suffix)})
+				}
+				asset = sbox_path({prefix, filepath.base(file)})
 			}
 			used_files[file] = true
 			append(&planned, Planned{k, i, file, name})
-			append(&add, vmdl.Lod_New_File{name = name, filename = sbox_path({prefix, filepath.base(file)}), from = n.file})
+			append(&add, vmdl.Lod_New_File{name = name, filename = asset, from = n.file})
 			triangles := 0
 			for m in n.meshes {
 				triangles += len(l.levels[m].indices) / 3
 			}
 			append(&files, Output_File{path = file, kind = .Mesh, note = fmt.aprintf("LOD%d of %s, %d triangles", i + 1, n.file.name, triangles)})
 		}
+	}
+	left := make([dynamic]string, context.temp_allocator)
+	for old in earlier {
+		if !old.taken {
+			append(&left, filepath.base(old.path))
+		}
+	}
+	if len(left) > 0 {
+		append(&notes, fmt.aprintf("the model no longer uses %s, which an earlier run may have made: they stay where they are", strings.join(left[:], ", ", context.temp_allocator)))
 	}
 	backup := ""
 	if into {
@@ -917,7 +1015,7 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	written.notes = notes[:]
 	variant := ""
 	if into {
-		spliced, splice_error := splice_levels(text, lods, names, remove[:], add[:], lod0[:], result, session, physics_lists)
+		spliced, splice_error := splice_levels(s, text, lods, names, remove[:], add[:], lod0[:], result, session, physics_lists)
 		if splice_error != "" {
 			return written, splice_error
 		}
@@ -941,7 +1039,7 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 		physics: vmdl.Physics
 		lists: vmdl.Physics_Lists
 		if len(result.shapes) > 0 {
-			physics = domain.collision_modeldoc(result.shapes, session.node_scale, strings.to_lower(filepath.stem(source.path), context.temp_allocator), context.temp_allocator)
+			physics = collision_nodes(session, result.shapes, strings.to_lower(filepath.stem(source.path), context.temp_allocator))
 			lists = {.Shapes}
 		}
 		variant = vmdl.write_lod_model(asset_path_of(s, source.path), settings, add[:], groups[:], physics, lists)
@@ -992,6 +1090,74 @@ lod_write_vmdl :: proc(s: Services, session: Lod_Session, result: Lod_Result, re
 	}
 	written.written = true
 	return
+}
+
+// A level's file the model lists now, and what it calls it. own is one this tool
+// made and nothing but the model uses.
+@(private = "file")
+Lod_Earlier :: struct {
+	path:  string,
+	asset: string,
+	own:   bool,
+	taken: bool,
+}
+
+// Whether a file's stem is that of a level, or of it with a number behind.
+@(private = "file")
+lod_level_stem :: proc(stem, level: string) -> bool {
+	if !strings.has_prefix(stem, level) {
+		return false
+	}
+	behind := stem[len(level):]
+	if behind == "" {
+		return true
+	}
+	_, number := strconv.parse_uint(behind[1:], 10)
+	return behind[0] == '_' && number
+}
+
+// The files of the levels that make way.
+@(private = "file")
+lod_earlier_files :: proc(s: Services, roots: []string, path, text: string, lods: vmdl.Lod_Model, remove: []int, root: string) -> []Lod_Earlier {
+	files := make([dynamic]Lod_Earlier)
+	assets := make([dynamic]string, context.temp_allocator)
+	for k in remove {
+		asset := lods.files[k].filename
+		file := resolve(s, roots, asset)
+		if file == "" {
+			continue
+		}
+		data, _ := s.files.read_file(file, context.temp_allocator)
+		slashed, _ := strings.replace_all(asset, "\\", "/", context.temp_allocator)
+		append(&assets, strings.to_lower(slashed, context.temp_allocator))
+		append(&files, Lod_Earlier{path = file, asset = asset, own = domain.path_inside(file, root) && strings.count(text, asset) == 1 && dmx.is_own_model(data, filepath.stem(file))})
+	}
+	any_own := false
+	for old in files {
+		any_own ||= old.own
+	}
+	if !any_own {
+		return files[:]
+	}
+	// Whatever else in the project names one of them.
+	others := make([dynamic]string, context.temp_allocator)
+	list_folder(s, root, true, &others)
+	for other in others {
+		switch strings.to_lower(filepath.ext(other), context.temp_allocator) {
+		case ".vmdl", ".vmdl_prefab", ".anim", ".skel":
+		case:
+			continue
+		}
+		if domain.same_path(other, path) {
+			continue
+		}
+		data, read := s.files.read_file(other, context.temp_allocator)
+		said := strings.to_lower(string(data), context.temp_allocator)
+		for &old, i in files {
+			old.own &&= read && !strings.contains(said, assets[i])
+		}
+	}
+	return files[:]
 }
 
 // A mesh file a VMDL renders, read in its own space.

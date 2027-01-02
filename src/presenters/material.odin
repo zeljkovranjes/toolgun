@@ -116,6 +116,37 @@ material_maps_text :: proc(m: mat.Material) -> string {
 	return strings.to_string(b)
 }
 
+// The maps a material has, in words.
+material_maps_words :: proc(m: mat.Material) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	maps := [?]struct {
+		present: bool,
+		name:    string,
+	}{{mat.has(m.color), "color"}, {mat.has(m.normal), "normal"}, {mat.has(m.roughness), "roughness"}, {mat.has(m.metalness), "metal"}, {mat.has(m.occlusion), "shadow"}, {mat.has(m.height), "height"}, {mat.has(m.emissive), "glow"}, {mat.has(m.opacity), "opacity"}, {mat.has(m.specular), "shine"}}
+	for map_ in maps {
+		if map_.present {
+			if strings.builder_len(b) > 0 {
+				strings.write_string(&b, ", ")
+			}
+			strings.write_string(&b, map_.name)
+		}
+	}
+	return strings.builder_len(b) > 0 ? strings.to_string(b) : "no images"
+}
+
+// How its normal map is read.
+material_normal_text :: proc(m: mat.Material) -> string {
+	switch {
+	case !mat.has(m.normal):
+		return "No normal map."
+	case m.normal_is_bump:
+		return "Its bump map becomes a normal map."
+	case m.normal_convention == .Unknown:
+		return "The direction of its normal map is measured."
+	}
+	return strings.concatenate({"Its normal map is ", mat.NORMAL_CONVENTION_NAMES[m.normal_convention], "."}, context.temp_allocator)
+}
+
 material_scan_rows :: proc(session: ^usecases.Material_Session, options: mat.Options) -> [][]string {
 	rows := make([dynamic][]string, context.temp_allocator)
 	append(&rows, row("Material", "From", "Becomes", "Maps", "Alpha", "Normal map"))

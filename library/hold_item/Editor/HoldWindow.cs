@@ -28,7 +28,7 @@ public sealed class HoldWindow : Widget
 	public HoldPart Part { get; private set; }
 	public bool Turning { get; private set; }
 
-	private static readonly string[] Scopes = { "Always", "This hold", "This moment" };
+	private static readonly string[] Scopes = { "Always", "This piece", "This moment" };
 	private int _scope;
 
 	private readonly Label _next, _note;
@@ -164,10 +164,10 @@ public sealed class HoldWindow : Widget
 		_removeOther = Press( row, "Remove second item", "close", "The character holds only the first item again.", () => Character?.RemoveOther() );
 		row.AddStretchCell();
 
-		_side = Section( all, "This hold" );
+		_side = Section( all, "This piece" );
 		_kind = Choice( _side.AddRow(), "What the hands do at this time", name => SetKind( HoldStrip.Kinds.First( k => k.Name == name ).Kind ), HoldStrip.Kinds.Select( k => k.Name ).ToArray() );
 		_rest = Choice( _side.AddRow(), "Where the item is while nothing holds it", name => SetRest( HoldStrip.Rests.First( r => r.Name == name ).Id ), HoldStrip.Rests.Select( r => r.Name ).ToArray() );
-		Slider( "Blend time", "Seconds the hands take to get into this hold.", 0, 1.5f, "s", () => Block?.Ease ?? 0, v =>
+		Slider( "Change takes", "Seconds the hands take to get from the piece before into this one.", 0, 1.5f, "s", () => Block?.Ease ?? 0, v =>
 		{
 			Character.OwnBlocks();
 			if ( Character.Settings.BlockAt( Character.Playhead ) is { } block )
@@ -175,12 +175,12 @@ public sealed class HoldWindow : Widget
 		} );
 		row = _side.AddRow();
 		row.Spacing = 6;
-		_split = Press( row, "Split here", "content_cut", "Two holds from here on. A double-click on the strip does it too.", () => Split( Character?.Playhead ?? 0 ) );
-		_remove = Press( row, "Remove this hold", "delete", "The hold before it takes its time.", RemoveBlock );
-		Press( row, "Find again", "auto_fix_high", "Toolgun finds the holds from the motion again.", FindAgain );
+		_split = Press( row, "Split here", "content_cut", "Two pieces from here on. A double-click on the strip does it too.", () => Split( Character?.Playhead ?? 0 ) );
+		_remove = Press( row, "Remove this piece", "delete", "The piece before it takes its time.", RemoveBlock );
+		Press( row, "Find again", "auto_fix_high", "Toolgun finds the pieces from the motion again.", FindAgain );
 		row.AddStretchCell();
 
-		_side = Section( all, "Adjust" );
+		_side = Section( all, "Move and turn" );
 		row = _side.AddRow();
 		row.Spacing = 8;
 		_part = Choice( row, "What is adjusted. You can also click it in the view.", name => Part = (HoldPart)Array.IndexOf( PartNames, name ), PartNames );
@@ -210,10 +210,10 @@ public sealed class HoldWindow : Widget
 			_changes = -1;
 		} );
 		_keep = Press( row, "Keep for this item", "push_pin", "Saves the hands as they are set under Always with the item, for every character that holds it.", () => _ = KeepHands() );
-		_reset = Press( row, "Reset", "restart_alt", "Takes back what is adjusted here: always, in this hold or at this moment.", ResetAdjust );
+		_reset = Press( row, "Reset", "restart_alt", "Takes back what is adjusted here: always, in this piece or at this moment.", ResetAdjust );
 		row.AddStretchCell();
 
-		_side = Section( all, "Moves" );
+		_side = Section( all, "Hands and parts that move" );
 		_moves = _side.AddColumn();
 		_moves.Spacing = 2;
 		row = _side.AddRow();
@@ -238,7 +238,7 @@ public sealed class HoldWindow : Widget
 		row.AddStretchCell();
 		_side = outside;
 
-		_side = Section( all, "More", open: false );
+		_side = Section( all, "How it is carried", open: false );
 		Slider( "Front hand", "Moves the hand on the barrel or handle forward or back, inches.", -12, 12, "in", () => Character?.Settings.Front ?? 0, v => Character.Settings.Front = v );
 		Slider( "Keep upright", "In one hand, turns the item until its top is up. For motions that were recorded without it.", 0, 1, "", () => Character?.Settings.Upright ?? Character?.Info?.Upright ?? 0, v => Character.Settings.Upright = v );
 		Slider( "Smooth", "How steady the item is: more takes out shaking.", 0, 1, "", () => Character?.Settings.Calm ?? 0, v => Character.Settings.Calm = v );

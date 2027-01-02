@@ -5,7 +5,6 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 
-import sdl "vendor:sdl3"
 
 import "../domain"
 import "../presenters"
@@ -26,14 +25,26 @@ Project_State :: struct {
 	opened:  int,
 	// Of the last one counted: its folder, .sbproj and title.
 	directory, file, title: string,
-	// The list of the bar at the top, and whether the project comes from it.
+	// The list of the chip in each bar, the window it is open in, and whether
+	// the project comes from it.
 	switching: Choice_Menu,
-	switch_open, switched: bool,
+	chip_open, switched: bool,
+	chip_in: Window,
 	// The editor going from the last project to this one, and why it did not.
 	moving:  ^Job,
 	unmoved: string,
+	// The last frame in which it did not ask about a change.
+	held_at: u64,
 	// The model each window failed to read last: not offered there again.
 	refused:   [Window]string,
+	// The model last worked on while no project is open.
+	last_model: domain.Project_Model,
+	// Closed by the user: not taken again for a model that lies in it.
+	left:      string,
+	// Taken for the model it holds: the s&box editor stays as it is.
+	quiet:     bool,
+	// The window whose save asked for a project, and goes on once it is open.
+	asking, then: Maybe(Window),
 	// Its models, for every tool's list.
 	index:     Model_Index,
 }
@@ -76,13 +87,16 @@ project_poll :: proc() {
 			s.path = strings.clone(s.shown.project.path, ui.ctx.allocator)
 			// One that cannot be read is no other project: s&box and the tools stay.
 			if directory := s.shown.project.project.directory; s.shown.project.error != "" {
+				s.then = nil
 				if s.switched {
 					go(.Project)
 				}
 			} else {
 				other := directory != s.directory && !app.services.files.same(directory, s.directory)
 				if other {
-					project_move_editor(directory)
+					if !s.quiet {
+						project_move_editor(directory)
+					}
 					s.directory = strings.clone(directory, ui.ctx.allocator)
 				}
 				if other || s.path != s.file {
@@ -96,11 +110,14 @@ project_poll :: proc() {
 				s.title = strings.clone(project_title(s.shown.project), ui.ctx.allocator)
 			}
 			projects_recent()
-		} else if s.switched {
-			// It says there why it could not be opened.
-			go(.Project)
+		} else {
+			s.then = nil
+			if s.switched {
+				// It says there why it could not be opened.
+				go(.Project)
+			}
 		}
-		s.switched = false
+		s.switched, s.quiet = false, false
 		ui.again = true
 	}
 	if job_done(s.opening) {
@@ -170,6 +187,7 @@ project_move_editor :: proc(directory: string) {
 // No project is open any more. The tools keep the one they have.
 project_close :: proc() {
 	s := &app.project
+	s.left = strings.clone(s.file, windows[.Main].ctx.allocator)
 	job_drop(&s.shown)
 	job_drop(&s.loading)
 	job_drop(&s.opening)
@@ -181,108 +199,42 @@ project_close :: proc() {
 	ui.again = true
 }
 
-PROJECT_BAR_HEIGHT :: 30
+// Opens a project for a tool, without its page and without the s&box editor.
+project_take :: proc(path: string) {
+	from, kept := ui, context
+	ui = &windows[.Main]
+	context = ui.ctx
+	app.project.quiet = true
+	project_load(path)
+	ui.again = true
+	ui = from
+	context = kept
+}
 
-// The bar over everything in the main window while a project is open: its
-// name, which leads to its page, and the way to another one.
-project_bar :: proc() {
-	s := &app.project
-	t := ui.theme
-	if s.path == "" {
-		return
-	}
-	name := s.shown != nil && s.shown.ok ? project_title(s.shown.project) : filepath.stem(s.path)
-	menu := min(f32(240), ui.width / ui.scale * 0.4)
-	failed := s.shown != nil && (!s.shown.ok || s.shown.project.error != "")
-	note, action := "", ""
-	held := s.moving != nil && sync.atomic_load(&s.moving.switching.held)
-	switch {
-	case held:
-		note, action = "Movie Maker has a change that is not applied.", "Close anyway"
-	case s.moving != nil && sync.atomic_load(&s.moving.switching.started):
-		note = "Starting s&box…"
-	case s.moving != nil && job_slow(s.moving, 500):
-		note, action = fmt_tprint("Closing ", s.moving.title, " in s&box…"), "Leave it open"
-		if s.moving.folder == project_directory() {
-			note, action = fmt_tprint("Opening ", s.moving.title, " again once s&box has closed…"), "Do not open"
-		}
-	case s.moving == nil:
-		note = s.unmoved
-	}
-	room := max(ui.width / ui.scale - menu - 150, 0)
-	if clay.UI(clay.ID("project-bar"))({
-		layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT)}, padding = {pxu(SPACE_3), pxu(SPACE_2), 0, 0}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = t.accent,
-	}) {
-		id := clay.ID("project-bar-name")
-		focused := focusable(id)
-		if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-			focus_on(id)
-			go(.Project)
-		}
-		if clay.UI(id)({
-			layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT - 6)}, padding = pad(SPACE_1, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}},
-			backgroundColor = hovered(id) ? t.accent_hover : t.accent,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = action_focus(focused),
-			clip = {horizontal = true},
-		}) {
-			label(failed ? "Could not open:" : "Current project:", t.on_accent, SIZE_BODY, wrap = .None)
-			label(elide(name, .Semibold, pxu(SIZE_BODY), px(note != "" ? room * 0.4 : room)), t.on_accent, SIZE_BODY, .Semibold, .None)
-			if hovered(id) {
-				tooltip(s.path)
-			}
-		}
-		if note != "" {
-			note_id := clay.ID("project-bar-note")
-			if clay.UI(note_id)({}) {
-				label(elide(note, .Regular, pxu(SIZE_SMALL), px(max(room * 0.6 - (action != "" ? 110 : 0), 60))), t.on_accent, SIZE_SMALL, wrap = .None)
-				if hovered(note_id) {
-					tooltip(note, .Regular)
-				}
-			}
-			if action != "" && button("project-bar-stay", action) {
-				if held {
-					sync.atomic_store(&s.moving.switching.anyway, true)
-				} else {
-					job_drop(&s.moving)
-				}
-			}
-		}
-		project_switcher(menu)
+// Why a save is off that needs a project.
+NO_PROJECT :: "It is saved into an s&box project, and none is open."
+
+// The blue button while a save has no project to go to. It goes on by itself
+// once one is chosen: project_goes_on.
+project_ask_button :: proc(id: string) {
+	if main_button(id, "Choose a project…", enabled = app.project.loading == nil) {
+		app.project.asking = ui.kind
+		dialog_open_file(.Open_Project)
 	}
 }
 
-// The recent projects, one from a file and none at all.
-@(private = "file")
-project_switcher :: proc(width: f32) {
-	s := &app.project
-	names := make([dynamic]string, context.temp_allocator)
-	folders := make([dynamic]string, context.temp_allocator)
-	paths := make([dynamic]string, context.temp_allocator)
-	if recent := app.projects.recent; recent != nil {
-		for r in recent.rows {
-			if r.path != s.path && r.error == "" {
-				append(&names, project_title(r))
-				append(&folders, filepath.base(filepath.dir(r.path)))
-				append(&paths, r.path)
-			}
-		}
+// Once, when the project has loaded: a save that lacks something else by then
+// waits for its button. So ask this before what else is missing.
+project_goes_on :: proc() -> bool {
+	if app.project.then == nil || app.project.then.? != ui.kind || app.project.loading != nil {
+		return false
 	}
-	append(&names, "Open another project…", "Close this project")
-	picked := -1
-	if !choice_menu(&s.switching, "project-switch", &s.switch_open, names[:], &picked, width, folders[:], "Switch project") {
-		return
-	}
-	switch picked {
-	case len(paths):
-		dialog_open_file(.Open_Project)
-	case len(paths) + 1:
-		project_close()
-	case:
-		s.switched = true
-		project_load(paths[picked])
-	}
+	app.project.then = nil
+	return project_directory() != ""
+}
+
+project_folder_name :: proc(path: string) -> string {
+	return filepath.base(filepath.dir(path))
 }
 
 // The .sbproj open in Toolgun; "" when none is.
@@ -339,22 +291,40 @@ project_model_setting :: proc(project: string) -> string {
 // shows only what it is told to.
 project_model :: proc(reads: []string, bones: bool) -> string {
 	project := project_directory()
-	if project == "" || shot.path != "" {
+	if shot.path != "" {
 		return ""
 	}
-	path := usecases.project_model_for(app.services, project, gui_setting(project_model_setting(project)), reads, bones)
+	path := ""
+	if project != "" {
+		path = usecases.project_model_for(app.services, project, gui_setting(project_model_setting(project)), reads, bones)
+	} else if domain.project_model_fits(app.project.last_model, reads, bones) && app.services.files.kind(app.project.last_model.path) == .File {
+		path = app.project.last_model.path
+	}
 	return domain.same_path(path, app.project.refused[ui.kind]) ? "" : path
 }
 
 // A model this window opened: the other tools start with it from now on.
 project_model_opened :: proc(path: string, bones: bool) {
 	project := project_directory()
+	if project == "" && app.project.loading == nil {
+		if file, _, found := usecases.find_project(app.services, filepath.dir(path), context.temp_allocator); found && file != app.project.left {
+			project_take(file)
+		}
+	}
 	model := domain.Project_Model{path, !bones}
-	if project == "" || shot.path != "" || !domain.project_model_fits(model, domain.MODEL_FILES[:], false) || !usecases.project_holds(app.services, project, path) {
+	if shot.path != "" || !domain.project_model_fits(model, domain.MODEL_FILES[:], false) || project != "" && !usecases.project_holds(app.services, project, path) {
 		return
 	}
 	if domain.same_path(app.project.refused[ui.kind], path) {
 		app.project.refused[ui.kind] = ""
+	}
+	if project == "" {
+		// For as long as Toolgun runs: another day's work is another model.
+		if app.project.last_model.path != path || app.project.last_model.static != model.static {
+			delete(app.project.last_model.path, windows[.Main].ctx.allocator)
+			app.project.last_model = {strings.clone(path, windows[.Main].ctx.allocator), model.static}
+		}
+		return
 	}
 	key, text := project_model_setting(project), domain.project_model_text(model, context.temp_allocator)
 	if gui_setting(key) != text {
@@ -425,7 +395,7 @@ project_screen :: proc() {
 		if app.engine == nil {
 			if row() {
 				muted("Choose an install to open the editor.")
-				if link("project-install", "Install") {
+				if link("project-install", "s&box install") {
 					go(.Install)
 				}
 			}
@@ -499,7 +469,7 @@ project_findings :: proc(r: Project_Row, width: f32) {
 					}
 					if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
 						body(break_long_words(finding.message, .Regular, pxu(SIZE_BODY), px(width - 184)))
-						label(break_long_words(finding.field, .Mono, pxu(SIZE_SMALL), px(width - 184)), t.text_muted, SIZE_SMALL, .Mono)
+						label(break_long_words(finding.field, .Regular, pxu(SIZE_SMALL), px(width - 184)), t.text_muted, SIZE_SMALL, .Regular)
 					}
 					if button("project-finding-copy", "Copy", index = u32(index)) {
 						copy_text(finding.message)
@@ -547,7 +517,7 @@ main_details :: proc(rows: [][]string, label_width: f32 = 112) {
 					muted(break_long_words(pair[0], .Regular, pxu(SIZE_SMALL), px(label_width)), SIZE_SMALL)
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(break_long_words(pair[1], .Mono, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, .Mono)
+					label(break_long_words(pair[1], .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, .Regular)
 				}
 			}
 		}

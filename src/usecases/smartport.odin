@@ -287,7 +287,7 @@ smartport_asset_path :: proc(file: string, allocator := context.allocator) -> (a
 smartport_compiled_skeleton :: proc(m: resource.Model, allocator := context.allocator) -> domain.Skeleton {
 	bones := make([]model.Bone, len(m.bones), allocator)
 	for b, i in m.bones {
-		bones[i] = {b.name, b.parent, {b.position, b.rotation, {1, 1, 1}}}
+		bones[i] = {name = b.name, parent = b.parent, rest = {b.position, b.rotation, {1, 1, 1}}}
 	}
 	return {bones = bones, up_axis = .Z, unit_meters = 0.0254, unit_stated = true}
 }
@@ -354,7 +354,7 @@ smartport_output :: proc(s: Services, request: Smartport_Request, allocator := c
 	o.assets, o.target_asset, _ = smartport_asset_path(o.target_file)
 	importing := !strings.equal_fold(filepath.ext(o.target_file), ".vmdl")
 	if importing && request.mode == .Add {
-		return {}, "Use source setup for a rig without a graph. Add clips needs a target VMDL with a graph."
+		return {}, "This character has no graph to add clips to. Give it the whole setup of the other model."
 	}
 	o.folder, _ = strings.replace_all(strings.trim_space(request.folder), `\`, "/")
 	if filepath.is_abs(o.folder) {

@@ -27,10 +27,10 @@ Arm_Target_Info :: struct {
 }
 
 ARM_TARGETS := [Arm_Target_Choice]Arm_Target_Info {
-	.Human = {"Human FPS arms", "The install's v_first_person_arms_human.vmdl (its compiled .vmdl_c where the install ships no source)", "human"},
-	.Citizen = {"Citizen FPS arms", "The install's v_first_person_arms_citizen.fbx, imported into the project", "citizen"},
+	.Human = {"Human FPS arms", "s&box's own first-person arms of the Human", "human"},
+	.Citizen = {"Citizen FPS arms", "s&box's own first-person arms of the Citizen, brought into the project", "citizen"},
 	.Custom_Model = {"Custom model", "An s&box model (.vmdl) with arms and hands", ""},
-	.Custom_Hands = {"Custom hands", "An FBX of arms and hands, imported into the project at its FPS scale", ""},
+	.Custom_Hands = {"Custom hands", "An FBX of arms and hands, brought into the project", ""},
 }
 
 Arm_Option :: enum u8 {
@@ -53,17 +53,17 @@ Arm_Option_Info :: struct {
 }
 
 ARM_OPTIONS := [Arm_Option]Arm_Option_Info {
-	.Auto_Graph = {"Auto-configure AnimGraph", "Gives each weapon a model that plays your arms: its own graph copied and kept working, or a graph made for a weapon without one, with a prefab to drop under the camera.", "--no-graph", false},
-	.Backup = {"Back up the target", "Copies the output model to a .bak file before changing a model that is already there.", "--no-backup", false},
-	.Weapon_Compatible = {"Weapon-compatible arms", "Leaves the hands model without a graph of its own, so a weapon's graph drives it through bonemerge.", "--weapon-compatible", true},
-	.Source_Tracks = {"Preserve source tracks", "Keeps the source's other bones (weapon, magazine, camera) where the target has a bone of the same name, parent and rest.", "--no-source-tracks", false},
-	.Arm_Ik = {"Arm IK", "Bends the elbows so each hand reaches where the source's hand is, instead of only copying joint rotations.", "--no-ik", false},
-	.Wrist_Travel = {"Wrist travel", "Moves the wrists through space as the source's do, not only turns them.", "--no-travel", false},
-	.Travel_Scale = {"Scale wrist travel", "Scales that travel by how much longer or shorter your arms are than the source's.", "--no-travel-scale", false},
-	.Weapon_Grip = {"Preserve grip", "Keeps both hands on the weapon's grip, the weapon moved by the difference between the two eyes, so a two-handed hold stays closed.", "--no-grip", false},
+	.Auto_Graph = {"Make a model for each weapon", "It plays your arms with the weapon's own graph, or with a new one where it has none. Put its prefab under the camera.", "--no-graph", false},
+	.Backup = {"Back up the model first", "Keeps a model that is there already as a .bak file before it is changed.", "--no-backup", false},
+	.Weapon_Compatible = {"Let the weapon's graph move the arms", "The arms get no graph of their own.", "--weapon-compatible", true},
+	.Source_Tracks = {"Keep other bones", "The weapon, magazine or camera still move where your arms have the same bones.", "--no-source-tracks", false},
+	.Arm_Ik = {"Bend the elbows to reach", "Each hand gets to where it is in the animation.", "--no-ik", false},
+	.Wrist_Travel = {"Move the hands through the room", "As in the animation. Off, they only turn.", "--no-travel", false},
+	.Travel_Scale = {"By the length of your arms", "Longer arms move the hands further.", "--no-travel-scale", false},
+	.Weapon_Grip = {"Keep both hands on the weapon", "The weapon moves with the hands, so that they stay closed around it.", "--no-grip", false},
 }
 
-ARM_FPS_HELP :: "Frames per second the clips are sampled at, from 1 to 240."
+ARM_FPS_HELP :: "How many the new clips get, from 1 to 240."
 
 // The request's switch an option sets.
 arm_option :: proc(r: ^usecases.Arm_Convert_Request, o: Arm_Option) -> ^bool {

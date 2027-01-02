@@ -669,6 +669,13 @@ public sealed class HoldCharacter
 		_ = Fit();
 	}
 
+	/// <summary>The same, and whether what is set there is what is shown here by now.</summary>
+	public bool TakeOver()
+	{
+		Watch();
+		return !Busy && (!_capture.Moves || !File.Exists( DocumentPath ) || File.GetLastWriteTimeUtc( DocumentPath ) == _seen);
+	}
+
 	/// <summary>The scene says what the items are, whatever a document says. Whether that changed it.</summary>
 	private bool KeepPrepared()
 	{

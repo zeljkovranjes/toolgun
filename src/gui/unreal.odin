@@ -44,7 +44,7 @@ unreal_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Unreal, "toolgun · Unreal importer", size, {720, 480}) {
+	if !window_open(.Unreal, "toolgun · Import", size, {860, 560}) {
 		return
 	}
 	if windows[.Unreal].focus == 0 {
@@ -55,6 +55,7 @@ unreal_open_window :: proc() {
 	}
 	s.started = true
 	s.browser.name = "unreal"
+	s.hide_options, s.details_closed = true, true
 	s.cursor = -1
 }
 
@@ -114,8 +115,6 @@ unreal_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 		return
 	}
 	#partial switch purpose {
-	case .Unreal_File, .Unreal_Folder:
-		unreal_open_source(paths[0])
 	case .Unreal_Output:
 		field_set(&s.output, paths[0])
 	case .Unreal_Mappings:
@@ -261,37 +260,31 @@ unreal_frame :: proc() {
 @(private = "file")
 unreal_options :: proc() {
 	s := &app.unreal
-	width := browser_side_width() - 2 * SPACE_3
-	if disclosure("unreal-engine-folder", "Project engine", &s.hide_engine) {
-		if import_properties() {
-			if row() {
-				heading("Engine folder")
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if button("unreal-engine-choose", "Choose…") {
-					dialog_open_folder(.Unreal_Engine)
-				}
-			}
-			_ = field("unreal-engine-dir", &s.engine_dir, "Auto-detect beside project", width = width, path = true)
-			muted("Use UE_5.x/Engine for shared materials and meshes.", SIZE_SMALL)
+	if disclosure("unreal-options", "A game that is built", &s.hide_options) {
+		if property_row("Version") {
+			_ = field("unreal-engine", &s.engine, "Found by itself")
+			tip("The Unreal version it was made with, like 5.0.")
 		}
+		if property_row("Mappings") {
+			_ = field("unreal-mappings", &s.mappings, "None", path = true)
+			tip("A .usmap file, for a game whose properties have no versions.")
+			if button("unreal-mappings-choose", "…") {
+				dialog_open_file(.Unreal_Mappings)
+			}
+		}
+		if property_row("AES keys") {
+			_ = field("unreal-keys", &s.keys, "None")
+			tip("[GUID:]0xKEY, with commas between several.")
+		}
+		muted("Reload (F5) to read it with these.", SIZE_SMALL)
 	}
-	if disclosure("unreal-options", "Cooked game", &s.hide_options) {
-		if import_properties() {
-			if row() {
-				muted("Version")
-				_ = field("unreal-engine", &s.engine, "Auto-detect, e.g. 5.0")
+	if disclosure("unreal-engine-folder", "A project's engine", &s.hide_engine) {
+		if property_row("Folder") {
+			_ = field("unreal-engine-dir", &s.engine_dir, "Found by itself", path = true)
+			tip("Unreal's own Engine folder (UE_5.x/Engine), for the materials and meshes projects share.")
+			if button("unreal-engine-choose", "…") {
+				dialog_open_folder(.Unreal_Engine)
 			}
-			if row() {
-				heading("Mappings")
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if button("unreal-mappings-choose", "Choose…") {
-					dialog_open_file(.Unreal_Mappings)
-				}
-			}
-			_ = field("unreal-mappings", &s.mappings, "Unversioned properties (.usmap)", width = width, path = true)
-			heading("AES keys")
-			_ = field("unreal-keys", &s.keys, "[GUID:]0xKEY, …", width = width)
-			muted("Reload (F5) to apply changes.", SIZE_SMALL)
 		}
 	}
 }

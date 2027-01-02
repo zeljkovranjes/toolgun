@@ -25,7 +25,7 @@ rig_is_finger_role :: proc(role: string, side: Rig_Side) -> bool {
 
 @(private = "file")
 side_prefix :: proc(side: Rig_Side) -> (hand, fingers: string) {
-	return side == .L ? "L hand" : "R hand", side == .L ? "L fingers" : "R fingers"
+	return side == .L ? "The left hand" : "The right hand", side == .L ? "The left fingers" : "The right fingers"
 }
 
 @(private = "file")
@@ -653,9 +653,9 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 		clear(&best)
 		append(&best, ..pooled[:])
 	}
-	hand_warning, fingers_warning := side_prefix(side)
+	hand_warning, _ := side_prefix(side)
 	if len(best) == 0 {
-		append(&anatomy.warnings, strings.concatenate({fingers_warning, " are not separated; palm-only skinning will be used."}))
+		append(&anatomy.warnings, strings.concatenate({hand_warning, " has no separate fingers, so it moves as one piece."}))
 		return false
 	}
 	if len(best) == 1 {
@@ -663,7 +663,7 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 		tip := branch_tip(surface, branch, wrist, axis)
 		start := extreme_mean(surface, branch, wrist, axis, max(4, len(branch) / 8), false)
 		place_chain("Index", side, start, tip, vertices[:], height, anatomy)
-		append(&anatomy.warnings, strings.concatenate({hand_warning, " has one detected finger branch; check its assignment."}))
+		append(&anatomy.warnings, strings.concatenate({hand_warning, " has one finger. Check which it is."}))
 		return false
 	}
 	// Branches ordered across the palm (stable).
@@ -765,7 +765,7 @@ detect_geometry :: proc(character: ^Rig_Character, anatomy: ^Rig_Anatomy, side: 
 	if len(best) < 5 && !side_thumb {
 		count := len(best)
 		digits := [6]string{"0", "1", "2", "3", "4", "5"}
-		append(&anatomy.warnings, strings.concatenate({hand_warning, " has ", digits[count], " detected finger branches; check their assignments."}))
+		append(&anatomy.warnings, strings.concatenate({hand_warning, " has ", digits[count], " fingers. Check which they are."}))
 	}
 	for b in best {
 		if len(b) < 8 {

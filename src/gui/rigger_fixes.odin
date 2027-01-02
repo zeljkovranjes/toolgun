@@ -40,7 +40,7 @@ rigger_prepare_fixes :: proc(f: ^Rigger_Fixes, s: usecases.Services, w: ^domain.
 		if f.pending.version != 0 {
 			f.bindings = f.pending.attachments
 			if !usecases.rig_restore_points(w, f.pending) {
-				f.problem = "A saved landmark is missing. Review the points before exporting."
+				f.problem = "A saved point is missing. Look at the points before you save."
 			}
 			f.message = "Loaded fixes for this model."
 		}
@@ -268,14 +268,14 @@ rigger_save_fixes_row :: proc() {
 				f.message, f.problem = "Saved on this device.", ""
 				model_list_saved(.Rigger)
 			} else {
-				f.problem = "Cannot save fixes to the Toolgun settings folder."
+				f.problem = "The fixes cannot be written to Toolgun's settings folder."
 			}
 		}
 		if f.message != "" {
 			muted(f.message, SIZE_SMALL)
 		}
 	}
-	muted("Remembers moved joints, finger counts and attachments when you reopen this model. Save rig exports the model.", SIZE_SMALL)
+	tip("Keeps moved points, finger counts and attached parts for the next time you open this model. Save character writes the model itself.")
 }
 
 rigger_attachment_editor :: proc() {
@@ -283,10 +283,9 @@ rigger_attachment_editor :: proc() {
 	f := &s.fixes
 	rig := s.wizard.rig
 	idle := !rigger_busy() && !rigger_rig_stale()
-	section_label("Fix attachments")
 	if f.blocked != "" {
 		error_banner(f.blocked, .Warning)
-		if button("rigger-drop-bindings", "Clear incompatible bindings", enabled = idle) {
+		if button("rigger-drop-bindings", "Let those parts go", enabled = idle) {
 			rigger_apply_bindings(nil)
 		}
 	}
@@ -301,7 +300,7 @@ rigger_attachment_editor :: proc() {
 	if f.picking {
 		muted("Click the part to highlight it. Use the list for hidden parts.", SIZE_SMALL)
 	}
-	if choice_menu(&f.menu, "rigger-part", &f.open, f.labels[:], &f.selected, rigger_field_width(), face = "Choose mesh or material…") {
+	if choice_menu(&f.menu, "rigger-part", &f.open, f.labels[:], &f.selected, rigger_field_width(), face = "Choose a mesh or material…") {
 		rigger_choose_part(f.parts[f.selected])
 	}
 	if f.selected >= 0 {
@@ -310,14 +309,14 @@ rigger_attachment_editor :: proc() {
 		current := selected.role
 		info := fmt.tprintf("%s vertices", presenters.thousands(f.count))
 		if f.shared > 0 {
-			info = fmt.tprintf("%s · %d shared left unchanged", info, f.shared)
+			info = fmt.tprintf("%s · %d shared with others stay", info, f.shared)
 		}
 		if current != "" {
 			info = fmt.tprintf("%s · attached to %s", info, presenters.rig_role_label(current))
 		}
 		muted(info, SIZE_SMALL)
 		if f.count == s.view.mesh.vertex_count {
-			error_banner("This would lock the entire character. Choose a separate part.", .Warning)
+			error_banner("This is the whole character. Choose a part of it.", .Warning)
 		}
 		can_bind := idle && f.count > 0 && f.count < s.view.mesh.vertex_count
 		head_bone := domain.rig_bone_of_role(rig, "Head")
@@ -352,7 +351,7 @@ rigger_attachment_editor :: proc() {
 			f.selected, f.picking = -1, false
 			s.view.version += 1
 		}
-		muted("Choose a bone in the tree or on the model to attach rigidly. Bend it to check the result.", SIZE_SMALL)
+		tip("Choose a bone in the list or on the model: the part then moves with it and does not bend. Bend the bone to check.")
 	}
 	if s.wizard != nil && s.wizard.creature == .None {
 		rigger_save_fixes_row()

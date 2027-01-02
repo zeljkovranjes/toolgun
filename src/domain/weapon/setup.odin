@@ -1601,7 +1601,7 @@ validate :: proc(input: Validation_Input, allocator := context.allocator) -> []C
 			add(&out, "Muzzle", m.confidence < 0.5 && !m.manual ? .Info : .Ok, m.manual ? "placed" : "detected")
 		}
 		if s.type != .Revolver && s.type != .Launcher && s.eject == nil {
-			add(&out, "Shell eject", .Info, "No side to throw shells from was found. Set it under Sounds.")
+			add(&out, "Shell eject", .Info, "No side to throw shells from was found. Set it under Use, in Effects.")
 		}
 	}
 	for e in s.events {

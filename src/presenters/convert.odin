@@ -78,7 +78,7 @@ convert_json :: proc(session: ^usecases.Conversion, w: usecases.Conversion_Writt
 	return jsondoc.to_string(o)
 }
 
-convert_command :: proc(file, to, model: string, clips: []string, animation_only: bool, allocator := context.temp_allocator) -> string {
+convert_command :: proc(file, to, model: string, clips: []string, animation_only: bool, split_clips := false, allocator := context.temp_allocator) -> string {
 	context.allocator = allocator
 	b := strings.builder_make()
 	fmt.sbprintf(&b, "toolgun convert %s --to %s", shell_word(file != "" ? file : "FILE"), shell_word(to != "" ? to : "NEW.fbx"))
@@ -90,6 +90,9 @@ convert_command :: proc(file, to, model: string, clips: []string, animation_only
 	}
 	if animation_only {
 		strings.write_string(&b, " --animation-only")
+	}
+	if split_clips {
+		strings.write_string(&b, " --split-clips")
 	}
 	return strings.to_string(b)
 }

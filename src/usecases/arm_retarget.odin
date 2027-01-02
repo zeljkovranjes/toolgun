@@ -200,7 +200,7 @@ arm_rest_at_compiled_bind :: proc(rig: domain.Arm_Skeleton, compiled: resource.M
 arm_model_skeleton :: proc(rig: domain.Arm_Skeleton, allocator := context.allocator) -> model.Skeleton {
 	bones := make([]model.Bone, len(rig.bones), allocator)
 	for b, i in rig.bones {
-		bones[i] = {b.name, b.parent, {b.rest.pos, b.rest.rot, {1, 1, 1}}}
+		bones[i] = {name = b.name, parent = b.parent, rest = {b.rest.pos, b.rest.rot, {1, 1, 1}}}
 	}
 	return {bones = bones, up_axis = .Z, unit_meters = 0.01, unit_stated = true}
 }

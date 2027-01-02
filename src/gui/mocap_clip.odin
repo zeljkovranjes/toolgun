@@ -181,9 +181,9 @@ mocap_clip_panel :: proc() {
 		ui.again = true
 	}
 	if row() {
-		heading(stream.width > 0 ? "Clip editor" : "Clip editor · front / side")
+		heading(stream.width > 0 ? "What to take" : "What to take · front and side")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		label(fmt.tprintf("%d frames · %s", c.count, mocap_time(c.times[c.count])), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("%d frames · %s", c.count, mocap_time(c.times[c.count])), t.text_muted, SIZE_SMALL, .Regular, .None)
 	}
 	draw := new(Custom_Draw, context.temp_allocator)
 	draw^ = Mocap_Draw{}
@@ -192,7 +192,7 @@ mocap_clip_panel :: proc() {
 		custom = {customData = draw},
 	}) {
 		if c.shown < 0 {
-			muted("Opening preview…")
+			muted("Opening the video…")
 		} else if c.frame != c.shown && !c.playing {
 			tag(px(SPACE_2), px(SPACE_2), "Seeking…", t.text, 51, .Semibold, t.surface)
 		}
@@ -209,7 +209,7 @@ mocap_clip_panel :: proc() {
 			mocap_seek(c, c.frame + 1)
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		label(fmt.tprintf("Frame %d · %s", c.frame, mocap_time(c.times[c.frame])), t.text, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("Frame %d · %s", c.frame, mocap_time(c.times[c.frame])), t.text, SIZE_SMALL, .Regular, .None)
 	}
 	if row() {
 		if button("mocap-set-in", "Set in") {
@@ -228,16 +228,16 @@ mocap_clip_panel :: proc() {
 		}
 	}
 	if row() {
-		label(fmt.tprintf("Duration %s · %d frames", mocap_time(c.times[c.after] - c.times[c.first]), c.after - c.first), t.accent_text, SIZE_SMALL, .Semibold, .None)
+		label(fmt.tprintf("%s long · %d frames", mocap_time(c.times[c.after] - c.times[c.first]), c.after - c.first), t.accent_text, SIZE_SMALL, .Semibold, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if button("mocap-reset", c.limit < c.count ? "Reset range" : "Full clip") {
+		if button("mocap-reset", c.limit < c.count ? "From the start" : "All of it") {
 			mocap_clip_reset(c)
 		}
 	}
 	if c.limit < c.count {
-		label(fmt.tprintf("Clip limit %s · using frames %d–%d. Drag the strip to move the take, or raise the limit in Toolgun's Settings.", mocap_length(f64(mocap_limit_seconds())), c.first, c.after - 1), t.warning, SIZE_SMALL)
+		label(fmt.tprintf("At most %s are taken: frames %d to %d. Drag the strip to move them, or raise Longest clip in Settings.", mocap_length(f64(mocap_limit_seconds())), c.first, c.after - 1), t.warning, SIZE_SMALL)
 	}
-	muted("Drag the brackets to trim or the ruler to scrub. Space loops the take · ←/→ step · I/O set in/out.", SIZE_SMALL)
+	tip("Drag the brackets to choose what is taken, or the ruler to look. Space plays it, ←/→ go a frame, I and O set in and out.")
 }
 
 // After text fields and buttons have taken their keys, request only the final
@@ -329,8 +329,8 @@ mocap_timeline :: proc(c: ^Mocap_Clip) {
 			at := side + seconds * pps
 			bar(at, top - px(7), 1, px(7), t.text_muted, 51)
 			text := fmt.tprintf("%.*f s", step < 0.1 ? 3 : step < 1 ? 2 : 1, seconds)
-			if at + text_width(text, .Mono, pxu(SIZE_SMALL)) < box.width - px(4) {
-				tag(at, px(2), text, t.text_muted, 52, .Mono)
+			if at + text_width(text, .Regular, pxu(SIZE_SMALL)) < box.width - px(4) {
+				tag(at, px(2), text, t.text_muted, 52, .Regular)
 			}
 		}
 		bar(side, top, width, height, t.raised, 51)

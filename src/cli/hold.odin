@@ -11,27 +11,40 @@ import "../domain/weapon"
 import "../usecases"
 
 // toolgun hold item FILE --to NEW.hold_item.json [--name NAME] [--use KIND] [--type TYPE]
+// [--action ACTION] [--round]
 // toolgun hold start FILE --to FOLDER [--clip NAME] [--from S] [--until S]
 // toolgun hold send FILE --to PROJECT [--character NAME] [--clip NAME] [--from S]
 // [--until S]: a clip onto a character of the movie open in s&box.
 // toolgun hold clean FOLDER [--feet 0-1] [--calm 0-1]: sliding feet and shaking
 // out of the movement of a character in Movie Maker.
-// toolgun hold fit FOLDER [--item FILE.hold_item.json]: an item a character
-// holds in a motion. Movie Maker's Hold item runs the last one.
+// toolgun hold fit FOLDER [--item FILE.hold_item.json] [--action ACTION]
+// [--round]: an item a character holds in a motion, used as the action says. Movie Maker's Hold item runs the last one.
 // toolgun hold save FOLDER --to NEW.fbx|.glb: the result as an animation.
+// toolgun hold keep FOLDER [--item 2]: the hands as they are set, saved with the item.
 hold_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
-		return usage_error("hold needs item, start, send, clean, fit or save")
+		return usage_error("hold needs item, start, fit, save, keep, send or clean")
 	}
-	parsed, error, ok := parse_arguments(args[1:], {"to", "name", "use", "type", "clip", "from", "until", "item", "character", "feet", "calm", "engine"}, 1, {"overwrite"})
+	parsed, error, ok := parse_arguments(args[1:], {"to", "name", "use", "type", "clip", "from", "until", "item", "character", "feet", "calm", "engine", "action"}, 1, {"overwrite", "round"})
 	if !ok {
 		return usage_error(error)
 	}
 	if len(parsed.positional) == 0 {
-		return usage_error(fmt.tprintf("hold %s needs a %s", args[0], args[0] == "fit" || args[0] == "save" ? "FOLDER" : "FILE"))
+		return usage_error(fmt.tprintf("hold %s needs a %s", args[0], args[0] == "item" || args[0] == "start" || args[0] == "send" ? "FILE" : "FOLDER"))
 	}
 	path := parsed.positional[0]
 	to := parsed.flags["to"]
+	what: hold.What
+	_, round := parsed.flags["round"]
+	if word, has := parsed.flags["action"]; has {
+		if args[0] != "item" && args[0] != "fit" && args[0] != "save" {
+			return usage_error("--action goes with hold item, fit or save")
+		}
+		known: bool
+		if what, known = hold.what_from(word); !known {
+			return usage_error("--action needs drink, eat, call, look, smoke, read, aim, carry or carry-both")
+		}
+	}
 	switch args[0] {
 	case "item":
 		if !strings.has_suffix(to, usecases.HOLD_ITEM_EXTENSION) {
@@ -62,7 +75,7 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 				return usage_error(fmt.tprintf("unknown type '%s'", word))
 			}
 		}
-		item, problem := usecases.hold_item_prepare(s, path, to, use, type, engine = engine_for(s, parsed))
+		item, problem := usecases.hold_item_prepare(s, path, to, use, type, engine = engine_for(s, parsed), what = what, round = round)
 		if problem != "" {
 			return failure(problem)
 		}
@@ -121,6 +134,9 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		if problem == "" && parsed.flags["item"] != "" {
 			session.item_path = parsed.flags["item"]
 		}
+		if problem == "" && what != .None {
+			problem = hold_act(s, &session, what, round, engine_for(s, parsed))
+		}
 		result: usecases.Hold_Result
 		if problem == "" {
 			result, problem = usecases.hold_session_fit(s, &session)
@@ -176,6 +192,9 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		if problem == "" && parsed.flags["item"] != "" {
 			session.item_path = parsed.flags["item"]
 		}
+		if problem == "" && what != .None {
+			problem = hold_act(s, &session, what, round, engine_for(s, parsed))
+		}
 		result: usecases.Hold_Result
 		if problem == "" {
 			result, problem = usecases.hold_session_fit(s, &session)
@@ -190,7 +209,21 @@ hold_command :: proc(s: usecases.Services, args: []string) -> int {
 		fmt.printfln("item     put it on the bone %s", usecases.hold_carrier(&session, result.main))
 		return EXIT_OK
 	}
-	return usage_error("hold needs item, start, send, clean, fit or save")
+	return usage_error("hold needs item, start, fit, save, keep, send or clean")
+}
+
+// The item used as an action says, in this motion, as the window's tiles do it.
+@(private = "file")
+hold_act :: proc(s: usecases.Services, session: ^usecases.Hold_Session, what: hold.What, round: bool, engine: string) -> string {
+	if session.item_path == "" {
+		return "Choose an item first."
+	}
+	if _, problem := usecases.hold_item_take_up(s, session.item_path, what, round, engine = engine); problem != "" {
+		return problem
+	}
+	session.item = {}
+	usecases.hold_document_renew(&session.document)
+	return usecases.hold_document_save(s, session)
 }
 
 // The folder of a character of the movie that is open in s&box; without a name

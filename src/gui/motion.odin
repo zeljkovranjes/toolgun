@@ -253,7 +253,7 @@ motion_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Motion, "toolgun · MotionBricks", size, {760, 520}) || s.started {
+	if !window_open(.Motion, "toolgun · MotionBricks", size, {860, 560}) || s.started {
 		return
 	}
 	s.started = true
@@ -2280,7 +2280,7 @@ motion_frame :: proc() {
 		s.choosing, s.recording = false, false
 	case s.swapping && key_pressed(sdl.K_ESCAPE):
 		s.swapping = false
-	case !ui.text_field && (key_pressed(sdl.K_SPACE, CTRL) || key_pressed(sdl.K_SPACE)):
+	case act(.Play), !ui.text_field && key_pressed(sdl.K_SPACE, CTRL):
 		motion_play()
 	}
 	t := ui.theme
@@ -2294,7 +2294,7 @@ motion_frame :: proc() {
 			if banner(.Error) {
 				glyph(.Error)
 				banner_body("motion-error", s.error)
-				if button("motion-error-dismiss", "Dismiss") {
+				if close_button("motion-error-dismiss") {
 					motion_keep(&s.error, "")
 				}
 			}
@@ -2347,7 +2347,8 @@ motion_header :: proc() {
 	s := &app.motion
 	open := s.session != ""
 	title := s.path != "" ? motion.clip_name(s.path) : s.copied ? fmt.tprintf("Copy of %s", s.document.name) : s.document.name
-	if workbar(open ? title : "") {
+	if workbar() {
+		work_file("", open ? title : "")
 		motion_pages()
 		motion_actions()
 		if button("motion-undo", "Undo", enabled = open && s.undo != "") {
@@ -2388,7 +2389,7 @@ motion_header :: proc() {
 	} else if motion_playing() {
 		status = fmt.tprintf("Playing · %.1f s", s.view.outdated ? s.play_time : s.view.seconds)
 	}
-	work_status(status, s.connection == .Connected ? "Connected to the s&box editor" : "Not connected")
+	work_status(status)
 }
 
 @(private = "file")
@@ -3029,7 +3030,7 @@ motion_remove :: proc(node: int) {
 motion_side :: proc() {
 	s := &app.motion
 	t := ui.theme
-	if clay.UI(clay.ID("motion-side"))(mesh_dock()) {
+	if side_panel("motion-side") {
 		node := motion.node_find(s.document, s.node)
 		pose: ^motion.Pose
 		if node != nil {
@@ -3127,7 +3128,7 @@ motion_side :: proc() {
 			for pin in motion.Pin {
 				on := pin in pose.pins
 				if row(SPACE_2) {
-					if checkbox("motion-pin", &on, enabled = !s.read_only, index = u32(pin)) {
+					if check("motion-pin", motion.PIN_NAMES[pin], &on, enabled = !s.read_only, index = u32(pin)) {
 						if on {
 							pose.pins += {pin}
 						} else {
@@ -3135,7 +3136,6 @@ motion_side :: proc() {
 						}
 						motion_field(node.id, "ik_pin_mask", motion_number(int(transmute(u8)pose.pins)), "Hold still", false)
 					}
-					label(motion.PIN_NAMES[pin], t.text, SIZE_SMALL)
 				}
 			}
 		}

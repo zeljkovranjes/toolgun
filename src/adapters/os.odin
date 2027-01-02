@@ -4,6 +4,7 @@ package adapters
 import "base:runtime"
 import "core:hash/xxhash"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
@@ -42,7 +43,7 @@ os_services :: proc() -> usecases.Services {
 			search_roots = search_roots,
 			executable_path = executable_path,
 		},
-		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders, list = running_programs, close_windows = close_windows, converse = converse},
+		processes = {executables = running_executables, start = start_process, exec = exec_process, run = run_process, environment = program_environment, holders = holders, list = running_programs, close_windows = close_windows, converse = converse, feed = feed},
 		system = {read = read_system, threads = system_threads, available_memory = available_memory},
 		http = {get_all = http_get_all, request = http_request},
 		steam = {begin_login = steam_begin_login, end_login = steam_end_login},
@@ -238,7 +239,27 @@ set_executable :: proc(path: string) -> bool {
 absolute_path :: proc(path: string, allocator: runtime.Allocator) -> string {
 	absolute, err := os.get_absolute_path(path, allocator)
 	if err != nil {
-		return strings.clone(path, allocator)
+		// What is not there yet: its folder as the system has it, which may be
+		// missing as well, and its name.
+		when ODIN_OS == .Windows {
+			SLASHES :: `\/`
+		} else {
+			SLASHES :: "/"
+		}
+		bare := strings.trim_right(path, SLASHES)
+		if bare == "" || bare == "." {
+			return strings.clone(path, allocator)
+		}
+		at := strings.last_index_any(bare, SLASHES)
+		folder := absolute_path(at < 0 ? "." : bare[:at + 1], context.temp_allocator)
+		switch name := bare[at + 1:]; name {
+		case ".":
+			return strings.clone(folder, allocator)
+		case "..":
+			return strings.clone(filepath.dir(folder), allocator)
+		case:
+			return strings.concatenate({strings.trim_right(folder, SLASHES), "/", name}, allocator)
+		}
 	}
 	if ODIN_OS == .Windows && len(absolute) > len(`C:\`) {
 		// Windows keeps a slash at the end, the others drop it.

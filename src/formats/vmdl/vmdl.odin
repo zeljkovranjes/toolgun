@@ -41,9 +41,13 @@ Animation :: struct {
 	end:        int,
 	fps:        f32,
 	looping:    bool,
+	// The frames go from the last to the first.
+	reversed:   bool,
 	additive:   bool,
 	footsteps:  []Footstep,
 	extract_motion: Extract_Motion,
+	// ModelDoc's note on it.
+	note:       string,
 }
 
 Material_Remap :: struct {
@@ -162,6 +166,23 @@ read_document :: proc(r: ^Reading, text: string, depth: int) -> (error: string) 
 	return ""
 }
 
+// Which of a mesh file's nodes a node takes: all but the exceptions, or none but
+// them when they are excluded by default.
+@(private)
+import_filter :: proc(node: kv3.Value) -> (exceptions: []string, exclude_by_default: bool) {
+	filter := kv3.get(node, "import_filter")
+	if filter == nil {
+		return
+	}
+	list := make([dynamic]string)
+	for e in kv3.get_array(filter, "exception_list") {
+		if s, ok := e.(string); ok {
+			append(&list, s)
+		}
+	}
+	return list[:], kv3.get_bool(filter, "exclude_by_default")
+}
+
 @(private)
 visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
 	if is_disabled(node) {
@@ -213,16 +234,7 @@ visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
 			rotation = vec3_of(node, "import_rotation"),
 			translation = vec3_of(node, "import_translation"),
 		}
-		if filter := kv3.get(node, "import_filter"); filter != nil {
-			m.exclude_by_default = kv3.get_bool(filter, "exclude_by_default")
-			list := make([dynamic]string)
-			for e in kv3.get_array(filter, "exception_list") {
-				if s, ok := e.(string); ok {
-					append(&list, s)
-				}
-			}
-			m.exceptions = list[:]
-		}
+		m.exceptions, m.exclude_by_default = import_filter(node)
 		if m.filename != "" {
 			append(&r.meshes, m)
 		}
@@ -235,6 +247,8 @@ visit :: proc(r: ^Reading, node: kv3.Value, depth: int) {
 			end     = int(kv3.get_number(node, "end_frame", -1)),
 			fps     = f32(kv3.get_number(node, "framerate", -1)),
 			looping = kv3.get_bool(node, "looping"),
+			reversed = kv3.get_bool(node, "reverse"),
+			note    = kv3.get_string(node, "note"),
 		}
 		steps := make([dynamic]Footstep)
 		for c in kv3.get_array(node, "children") {

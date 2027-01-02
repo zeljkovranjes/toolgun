@@ -42,7 +42,7 @@ engine_program :: proc(s: Services, engine, name: string) -> (command: []string,
 		if s.files.kind(assembly) != .File {
 			return nil, false, fmt.tprintf("%s has no %s", engine, name)
 		}
-		dotnet := dotnet_muxer(s)
+		dotnet := dotnet_muxer(s, engine)
 		if dotnet == "" {
 			return nil, false, fmt.tprintf("%s.dll of %s runs with a dotnet, and there is none: install the .NET runtime or SDK", name, engine)
 		}
@@ -240,10 +240,13 @@ install_wine :: proc(s: Services, engine: string) -> (wine: domain.Wine, found: 
 	return wine, true, ""
 }
 
-// A dotnet to run .NET assemblies with: on the PATH, else in DOTNET_ROOT or
-// ~/.dotnet.
+// A dotnet to run an install's .NET assemblies with: the one it carries, which
+// is of the version they need, else on the PATH, in DOTNET_ROOT or ~/.dotnet.
 @(private = "file")
-dotnet_muxer :: proc(s: Services) -> string {
+dotnet_muxer :: proc(s: Services, engine: string) -> string {
+	if own := join({engine, "bin", "dotnet", "dotnet"}, context.temp_allocator); s.files.kind(own) == .File {
+		return own
+	}
 	if found := find_program(s, "dotnet", context.temp_allocator); found != "" {
 		return found
 	}
@@ -765,6 +768,43 @@ asset_fix_plan :: proc(report: ^Asset_Check_Report, findings: []int, allocator :
 	return out[:]
 }
 
+// How many files the fixes of these findings touch, each counted once: those
+// that change, those that are compiled, and those that are put away.
+Asset_Fix_Files :: struct {
+	all, changed, compiled, away: int,
+}
+
+asset_fix_files :: proc(report: ^Asset_Check_Report, findings: []int) -> (n: Asset_Fix_Files) {
+	What :: enum u8 {
+		Compiled,
+		Changed,
+		Away,
+	}
+	files := make(map[string]What, context.temp_allocator)
+	for i in findings {
+		fix := report.findings[i].fix
+		for e in fix.edits {
+			files[e.file] = max(files[e.file], What.Changed)
+		}
+		what := fix.kind == .Quarantine ? What.Away : fix.kind == .Compile ? .Compiled : .Changed
+		for file in fix.files {
+			files[file] = max(files[file], what)
+		}
+	}
+	for _, what in files {
+		switch what {
+		case .Changed:
+			n.changed += 1
+		case .Compiled:
+			n.compiled += 1
+		case .Away:
+			n.away += 1
+		}
+	}
+	n.all = len(files)
+	return
+}
+
 // Applies the fixes of the findings chosen, journaled for undo.
 asset_check_fix :: proc(s: Services, report: ^Asset_Check_Report, request: Asset_Fix_Request, progress: ^Progress = nil) -> (result: Asset_Fix_Result, error: string) {
 	start := time.tick_now()
@@ -1261,15 +1301,27 @@ Asset_Undo_Result :: struct {
 	errors:   [dynamic]string,
 }
 
-// Undoes the last fix run of a project: its edits restored, its moved files
-// put back, the files it made removed. The run's folder is kept, marked
-// undone.
-asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Result, error: string) {
-	sbproj, find_error, found := find_project(s, path)
+// The last fix run of a project that is not undone: its folder, "" for none,
+// and how many changes it made to files.
+asset_check_last_fix :: proc(s: Services, path: string, allocator := context.allocator) -> (run: string, changes: int) {
+	sbproj, _, found := find_project(s, path, context.temp_allocator)
 	if !found {
-		return result, find_error
+		return
 	}
-	folder := join({forward(filepath.dir(sbproj)), ".toolgun", "asset-check"})
+	if run = last_fix(s, fixes_folder(sbproj, context.temp_allocator), allocator); run != "" {
+		journal, _ := s.files.read_file(join({run, JOURNAL_FILE}, context.temp_allocator), context.temp_allocator)
+		changes = len(strings.split_lines(strings.trim_right(string(journal), "\r\n"), context.temp_allocator))
+	}
+	return
+}
+
+@(private = "file")
+fixes_folder :: proc(sbproj: string, allocator := context.allocator) -> string {
+	return join({forward(filepath.dir(sbproj)), ".toolgun", "asset-check"}, allocator)
+}
+
+@(private = "file")
+last_fix :: proc(s: Services, folder: string, allocator := context.allocator) -> string {
 	entries, _ := s.files.list_directory(folder, context.temp_allocator)
 	names := make([dynamic]string, context.temp_allocator)
 	for e in entries {
@@ -1278,10 +1330,29 @@ asset_check_undo :: proc(s: Services, path: string) -> (result: Asset_Undo_Resul
 		}
 	}
 	if len(names) == 0 {
-		return result, fmt.aprintf("no asset check fix to undo in %s", folder)
+		return ""
 	}
 	slice.sort(names[:])
-	run := join({folder, names[len(names) - 1]})
+	return join({folder, names[len(names) - 1]}, allocator)
+}
+
+// Undoes the last fix run of a project: its edits restored, its moved files
+// put back, the files it made removed. The run's folder is kept, marked
+// undone. only names the run that is meant: another one since is not undone in
+// its place.
+asset_check_undo :: proc(s: Services, path: string, only := "") -> (result: Asset_Undo_Result, error: string) {
+	sbproj, find_error, found := find_project(s, path)
+	if !found {
+		return result, find_error
+	}
+	folder := fixes_folder(sbproj)
+	run := last_fix(s, folder)
+	switch {
+	case run == "":
+		return result, fmt.aprintf("no asset check fix to undo in %s", folder)
+	case only != "" && run != only:
+		return result, strings.clone("Another fix was made since. Nothing was undone.")
+	}
 	result.journal = run
 	result.errors = make([dynamic]string)
 	journal := join({run, JOURNAL_FILE}, context.temp_allocator)

@@ -2,6 +2,7 @@ package main
 
 import "base:runtime"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 
@@ -31,6 +32,8 @@ App :: struct {
 	screen:     Screen,
 	// Where the back link of Project and New project goes.
 	back:       Screen,
+	// The window that asks whether to quit, as tools hold what is not saved.
+	quitting:   Maybe(Window),
 	// The install in use: the lookup's first, or the one chosen. Kept in the
 	// window's own memory, as jobs come and go.
 	engine:     Maybe(domain.Engine),
@@ -44,6 +47,7 @@ App :: struct {
 	retarget:   Retarget_State,
 	rigger:     Rigger_State,
 	arm:        Arm_State,
+	anim_check: Anim_Check_State,
 	weapon:     Weapon_State,
 	hold:       Hold_State,
 	send:       Send_State,
@@ -113,6 +117,7 @@ app_busy :: proc() -> bool {
 	windows[.Retarget].busy = retarget_busy()
 	windows[.Rigger].busy = rigger_busy()
 	windows[.Arm].busy = arm_busy()
+	windows[.Anim_Check].busy = anim_check_busy()
 	windows[.Weapon].busy = weapon_busy()
 	windows[.Hold].busy = hold_busy()
 	windows[.Send].busy = send_busy()
@@ -136,7 +141,7 @@ app_busy :: proc() -> bool {
 		windows[shot.window].busy ||= model_thumbs_busy(shot.window)
 	}
 	for &w in windows {
-		if w.busy && (w.kind == .Main || w.window != nil) {
+		if w.busy && (w.kind == .Main || window_shown(&w)) {
 			return true
 		}
 	}
@@ -148,6 +153,7 @@ app_poll :: proc() {
 	install_poll()
 	doctor_poll()
 	projects_poll()
+	suggest_poll()
 	project_poll()
 	new_project_poll()
 	update_poll()
@@ -161,45 +167,40 @@ app_poll :: proc() {
 
 app_frame :: proc() {
 	// With the update or setup window open, the screen under it takes no input.
-	ui.inert = app.update.open || app.setup.open || app.self_update.open
+	if _, go := under(app.update.open || app.setup.open || app.self_update.open); go {
+		app_screen()
+	}
+	update_modal()
+	setup_modal()
+	toolgun_update_modal()
+}
+
+@(private = "file")
+app_screen :: proc() {
 	shortcuts()
 	if ui.dropped != "" {
 		// A restart is coming: nothing opens under the download.
 		if app.self_update.download == nil {
-			project_open(ui.dropped)
+			if slice.contains(domain.MODEL_FILES[:], strings.to_lower(filepath.ext(ui.dropped), context.temp_allocator)) {
+				go(.Home)
+				home_model_set(ui.dropped)
+			} else {
+				project_open(ui.dropped)
+			}
 		}
 		ui.dropped = ""
 	}
 
 	t := ui.theme
-	path := ""
-	if app.screen == .Project {
-		path = app.project.path
-	} else if app.screen == .Projects {
-		path = app.projects.folder
-	} else if engine, ok := app.engine.?; ok && app.screen == .Install {
-		path = engine.path
-	}
-	if workbar(path) {
-		if app.screen != .Home {
-			if button("open-project-top", "Open project…") {
-				dialog_open_file(.Open_Project)
-			}
-			if app.screen != .New_Project && button("new-project-top", "New project", app.screen == .Projects ? .Primary : .Normal, app.engine != nil) {
-				go(.New_Project)
-			}
-		}
+	if workbar() {
+		finder_button()
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 	}
 	if clay.UI(clay.ID("root"))({layout = {sizing = {grow(), grow()}}, backgroundColor = t.background}) {
+		sidebar()
 		if app.screen == .Home {
 			home_screen()
 		} else {
-			if workspace_width() >= 840 {
-				work_tree_toggle()
-				if !ui.hide_tree {
-					sidebar()
-				}
-			}
 			if clay.UI(clay.ID("content"))({
 				layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_3), layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -223,10 +224,6 @@ app_frame :: proc() {
 				}
 			}
 		}
-		ui.inert = false
-		update_modal()
-		setup_modal()
-		toolgun_update_modal()
 	}
 }
 
@@ -249,9 +246,9 @@ go :: proc(screen: Screen) {
 	}
 }
 
-// The back link of Project and New project.
+// The way back of Project and New project.
 back_link :: proc(id: string) -> bool {
-	return link(id, app.back == .Home ? "< Home" : fmt_tprint("< ", screen_name(app.back)))
+	return link(id, fmt_tprint("‹ ", screen_name(app.back)))
 }
 
 screen_name :: proc(screen: Screen) -> string {
@@ -263,11 +260,11 @@ screen_name :: proc(screen: Screen) -> string {
 	case .Doctor:
 		return "Doctor"
 	case .Install:
-		return "Install"
+		return "s&box install"
 	case .New_Project:
 		return "New project"
 	case .Tools:
-		return "Tools"
+		return "All tools"
 	case .Settings:
 		return "Settings"
 	}
@@ -278,13 +275,16 @@ screen_name :: proc(screen: Screen) -> string {
 // F5 looks again on the current screen.
 @(private = "file")
 shortcuts :: proc() {
-	if key_pressed(sdl.K_O, CTRL) {
+	if act(.Open) {
 		dialog_open_file(.Open_Project)
+	}
+	if key_pressed(sdl.K_COMMA, CTRL) {
+		go(.Settings)
 	}
 	if key_pressed(sdl.K_N, CTRL) {
 		go(.New_Project)
 	}
-	if key_pressed(sdl.K_F5) {
+	if act(.Again) {
 		switch app.screen {
 		case .Projects:
 			projects_refresh()
@@ -299,38 +299,30 @@ shortcuts :: proc() {
 	}
 }
 
-// The sidebar: the install in use on every screen, and the screens (rules LN1,
-// LN2).
+// The way round the main window, always in sight: its pages, the tools by what
+// they are for, then what looks after the program.
 @(private = "file")
 sidebar :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("sidebar"))({
-		layout = {sizing = {fixed(SIDEBAR_WIDTH), grow()}, padding = pad(SPACE_2, SPACE_3), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		layout = {sizing = {fixed(SIDEBAR_WIDTH), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 		backgroundColor = t.surface,
-		border = {color = t.border, width = {right = 1}},
 	}) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_2), 0, 0, pxu(SPACE_3)}, layoutDirection = .TopToBottom}}) {
-			section_label("Workspace")
-			if engine, ok := app.engine.?; ok {
-				label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono)
-				label(domain.engine_source_name(engine.source), t.text_muted, SIZE_SMALL)
-			} else if job_done(app.install.lookup) || app.install.lookup == nil {
-				label("No s&box install", t.text_muted, SIZE_SMALL)
-			} else {
-				label("Looking for s&box…", t.text_muted, SIZE_SMALL)
-			}
+		if column(0) {
+			nav("Home", .Home, app.screen == .Home)
+			nav("Projects", .Projects, app.screen == .Projects || app.screen == .Project || app.screen == .New_Project)
 		}
-		nav("Projects", .Projects, app.screen == .Projects || app.screen == .Project || app.screen == .New_Project)
-		nav("Doctor", .Doctor, app.screen == .Doctor)
-		nav("Install", .Install, app.screen == .Install)
-		nav("Settings", .Settings, app.screen == .Settings)
-		nav("Tools", .Tools, app.screen == .Tools)
 		if clay.UI(clay.ID("pinned-tools"))({
 			layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-			border = {color = t.border, width = {top = 1}},
 		}) {
 			tools_sidebar()
+		}
+		if column(0) {
+			nav("All tools", .Tools, app.screen == .Tools)
+			nav("Doctor", .Doctor, app.screen == .Doctor)
+			nav("s&box install", .Install, app.screen == .Install)
+			nav("Settings", .Settings, app.screen == .Settings)
 		}
 	}
 }
@@ -371,6 +363,8 @@ Dialog :: enum {
 	None,
 	Projects_Folder,
 	Open_Project,
+	// A model for which a tool is chosen after.
+	Home_Model,
 	Install_Folder,
 	New_Project_Folder,
 	Retarget_Source,
@@ -416,6 +410,10 @@ Dialog :: enum {
 	Arm_Output,
 	Arm_Project,
 	Arm_Weapon,
+	// Animation check: the model whose clips are checked, and more clips for it.
+	Anim_Check_Model,
+	Anim_Check_Clips,
+	Anim_Check_Film,
 	// The Weapon Importer's weapon file and project.
 	Weapon_File,
 	Hold_Project,
@@ -528,6 +526,10 @@ DIALOG_WAIT_MS :: 5000
 // the desktop is slow to show the first one, opens no second.
 @(private = "file")
 dialog_free :: proc() -> bool {
+	// Nobody sees the window of a picture or a test, nor what it would ask.
+	if shot.path != "" {
+		return false
+	}
 	now := sdl.GetTicks()
 	if ui.picking != 0 && now - ui.picking < DIALOG_WAIT_MS {
 		return false
@@ -612,6 +614,8 @@ dialog_current :: proc(purpose: Dialog) -> (path: string, in_assets: bool) {
 		path = app.arm.custom[.Custom_Hands]
 	case .Arm_Output:
 		path = app.arm.existing
+	case .Anim_Check_Model, .Anim_Check_Clips, .Anim_Check_Film:
+		path = app.anim_check.path
 	case .Weapon_File:
 		path = app.weapon.path
 	case .Ragdoll_Model:
@@ -704,10 +708,9 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) weapon_file := [2]sdl.DialogFileFilter{{name = "Weapon (FBX, GLB or glTF)", pattern = "fbx;glb;gltf"}, {name = "All files", pattern = "*"}}
 	@(static) rigged := [2]sdl.DialogFileFilter{{name = "Rigged models (VMDL, FBX, glTF, GLB, DMX)", pattern = "vmdl;fbx;gltf;glb;vrm;dmx"}, {name = "All files", pattern = "*"}}
 	@(static) materials := [2]sdl.DialogFileFilter{{name = "Models, materials and textures (glTF, GLB, FBX, OBJ, Unity .mat, Unreal JSON, images)", pattern = "gltf;glb;fbx;obj;mtl;mat;json;png;jpg;jpeg;tga;psd;tif;tiff;dds;bmp;webp"}, {name = "All files", pattern = "*"}}
-	@(static) unity := [2]sdl.DialogFileFilter{{name = "Unity package (.unitypackage, split parts .001)", pattern = "unitypackage;001"}, {name = "All files", pattern = "*"}}
-	@(static) unreal := [2]sdl.DialogFileFilter{{name = "Unreal project or cooked game (.uproject, .pak, .utoc)", pattern = "uproject;pak;utoc"}, {name = "All files", pattern = "*"}}
+	// One for all three: the engine is found by what is picked.
+	@(static) import_sources := [2]sdl.DialogFileFilter{{name = "Unity package, Unreal or Godot project or game (.unitypackage, .001, .uproject, .pak, .utoc, project.godot, .pck, executable)", pattern = "unitypackage;001;uproject;pak;utoc;godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
 	@(static) usmap := [2]sdl.DialogFileFilter{{name = "Unreal mappings (.usmap)", pattern = "usmap"}, {name = "All files", pattern = "*"}}
-	@(static) godot := [2]sdl.DialogFileFilter{{name = "Godot project or exported game (project.godot, .pck, executable)", pattern = "godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
 	@(static) shaders := [2]sdl.DialogFileFilter{{name = "Slang, VFX and Shader Graph", pattern = "shader;slang;slangh;hlsl;fxc;shdrgrph;shdrfunc"}, {name = "All files", pattern = "*"}}
 	@(static) weapon_part := [1]sdl.DialogFileFilter{{name = "Model (FBX, GLB, glTF or VMDL)", pattern = "fbx;glb;gltf;vmdl"}}
 	@(static) sound := [1]sdl.DialogFileFilter{{name = "Sound (WAV, MP3, OGG or FLAC)", pattern = "wav;mp3;ogg;flac"}}
@@ -731,6 +734,10 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon_part[:]
 	case .Ragdoll_Model, .Sway_Model:
 		filters = rigged[:]
+	case .Anim_Check_Model:
+		filters = anim_models[:]
+	case .Anim_Check_Clips:
+		filters = anim_clips[:]
 	case .Hold_Animation:
 		filters = animation[:]
 	case .Send_Animation:
@@ -742,6 +749,8 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	case .Gibs_Inside:
 		@(static) insides := [1]sdl.DialogFileFilter{{name = "Picture or s&box material", pattern = "png;jpg;jpeg;tga;webp;psd;tif;tiff;bmp;vmat"}}
 		filters = insides[:]
+	case .Home_Model:
+		filters = lod_models[:]
 	case .Converter_File:
 		filters = converter_files[:]
 	case .Converter_Model:
@@ -752,14 +761,10 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = any_model[:]
 	case .Material_Sources:
 		filters = materials[:]
-	case .Unity_Package:
-		filters = unity[:]
-	case .Unreal_File:
-		filters = unreal[:]
+	case .Unity_Package, .Unreal_File, .Godot_File:
+		filters = import_sources[:]
 	case .Unreal_Mappings:
 		filters = usmap[:]
-	case .Godot_File:
-		filters = godot[:]
 	case .Shader_File:
 		filters = shaders[:]
 	case .Face_Source, .Face_Target:
@@ -889,7 +894,18 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 	case .Projects_Folder:
 		projects_list(path)
 	case .Open_Project:
+		if asker, asked := app.project.asking.?; asked && asker == answer.owner {
+			app.project.asking, app.project.then = nil, asker
+			project_take(path)
+			break
+		}
+		// It is the main window's, whoever asked for it.
+		ui = &windows[.Main]
+		context = ui.ctx
+		ui.again = true
 		project_open(path)
+	case .Home_Model:
+		home_model_set(path)
 	case .Install_Folder:
 		install_use_folder(path)
 	case .New_Project_Folder:
@@ -911,6 +927,12 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		actionmesh_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
+	case .Anim_Check_Model:
+		anim_check_open_file(path)
+	case .Anim_Check_Clips:
+		anim_check_add_clips(answer.paths)
+	case .Anim_Check_Film:
+		anim_film_start(path)
 	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips, .Weapon_Attachment, .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp, .Weapon_Sound, .Weapon_Effect, .Weapon_Skin_Image, .Weapon_Skin_Folder:
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Hold_Project, .Hold_Animation, .Hold_Model, .Hold_Save:
@@ -937,11 +959,14 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		motion_prop_use(path)
 	case .Material_Sources, .Material_Folder, .Material_Output:
 		material_dialog_answer(answer.purpose, answer.paths)
-	case .Unity_Package, .Unity_Folder, .Unity_Output:
+	case .Unity_Package, .Unity_Folder, .Unreal_File, .Unreal_Folder, .Godot_File, .Godot_Folder:
+		// As if it was dropped: the part for its engine opens it.
+		tool_drops_give(w, answer.paths[:1])
+	case .Unity_Output:
 		unity_dialog_answer(answer.purpose, answer.paths)
-	case .Unreal_File, .Unreal_Folder, .Unreal_Output, .Unreal_Mappings, .Unreal_Engine:
+	case .Unreal_Output, .Unreal_Mappings, .Unreal_Engine:
 		unreal_dialog_answer(answer.purpose, answer.paths)
-	case .Godot_File, .Godot_Folder, .Godot_Output:
+	case .Godot_Output:
 		godot_dialog_answer(answer.purpose, answer.paths)
 	case .Asset_Check_Project, .Asset_Check_Model, .Asset_Check_Contract:
 		asset_check_dialog_answer(answer.purpose, path)
@@ -980,6 +1005,9 @@ gui_settings_load :: proc() {
 	}
 	value, _, _ := jsondoc.parse(string(data), ui.ctx.allocator)
 	app.gui, _ = value.(jsondoc.Object)
+	if presenters.tools_carry_over(&app.gui, ui.ctx.allocator) {
+		gui_settings_save()
+	}
 }
 
 gui_setting :: proc(key: string) -> string {

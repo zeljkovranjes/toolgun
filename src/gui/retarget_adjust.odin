@@ -185,7 +185,7 @@ adjustment_panel :: proc() {
 			}
 		}
 		if len(a.changes) > 0 {
-			muted(fmt.tprintf("%d edited", len(a.changes)), SIZE_SMALL)
+			muted(fmt.tprintf("%d changed", len(a.changes)), SIZE_SMALL)
 			if link("adjust-reset-all", "Reset all", size = SIZE_SMALL) {
 				clear(&a.changes)
 				adjust_refresh()
@@ -206,7 +206,7 @@ adjustment_panel :: proc() {
 	}
 	i := rig.tree.selected
 	if i < 0 {
-		muted("Select a joint on the target or in its hierarchy.", SIZE_SMALL)
+		muted("Choose a bone on the character or in the list.", SIZE_SMALL)
 		return
 	}
 	path_line("adjust-name", rig.shown.source.skeleton.bones[i].name, ui.theme.text)
@@ -221,7 +221,7 @@ adjustment_panel :: proc() {
 	if row() {
 		twin := adjust_twin(i)
 		if twin != i {
-			if checkbox("adjust-mirror", &a.mirror) && a.mirror {
+			if check("adjust-mirror", "", &a.mirror) && a.mirror {
 				adjust_set(twin, domain.mirror_adjustment(degrees))
 			}
 			label("Mirror", ui.theme.text, SIZE_SMALL, wrap = .None)
@@ -243,7 +243,7 @@ adjustment_panel :: proc() {
 			adjust_pair(i, {})
 		}
 	}
-	muted("Drag a ring or enter degrees. Convert applies these rotations to every selected clip.", SIZE_SMALL)
+	tip("Drag a ring or type degrees. All clips you save are turned like this.")
 	divider()
 }
 

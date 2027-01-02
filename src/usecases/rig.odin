@@ -4,6 +4,7 @@
 // CLI; the GUI calls the steps.
 package usecases
 
+import "core:fmt"
 import "core:math"
 import "core:path/filepath"
 import "core:strings"
@@ -129,6 +130,9 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	if e := domain.rig_character_validate(character); e != "" {
 		return nil, e
 	}
+	if !exact || s.unit.meters > 0 {
+		domain.rig_settle_unit(character, filepath.base(path), s.unit, person = creature == .None)
+	}
 	if creature != .None {
 		domain.rig_creature_orient(character, creature, facing)
 		return character, ""
@@ -143,6 +147,40 @@ rig_open_character :: proc(s: Services, path: string, exact := false, allocator 
 	}
 	domain.rig_sections_register(character)
 	return character, ""
+}
+
+// What can be told of a mesh before it is rigged.
+Rig_Looks :: struct {
+	person: bool,
+	// Bones it has already.
+	bones:  int,
+}
+
+// Whether a file holds a person: by its skeleton when it has a whole one, else
+// by standing taller than it is long and wide.
+rig_looks :: proc(s: Services, path, engine_path: string, allocator := context.allocator) -> (looks: Rig_Looks, error: string) {
+	context.allocator = allocator
+	if !domain.rig_can_import(path) {
+		return {}, "Choose an FBX, OBJ, glTF, GLB or Source MDL character."
+	}
+	source: Retarget_Source
+	if source, error = retarget_open(s, path, engine_path = engine_path, images = false, static_meshes = true); error != "" {
+		return
+	}
+	if len(source.meshes) == 0 {
+		return {}, fmt.aprintf("%s has no mesh to rig", filepath.base(path))
+	}
+	looks.bones = len(source.skeleton.bones)
+	if looks.bones >= domain.PRESET_MIN_CORE {
+		mapping, _ := retarget_detect(s, source.skeleton, retarget_presets(s, context.temp_allocator))
+		looks.person = retarget_profile(source, mapping).kind == .Humanoid
+		return
+	}
+	extent := domain.model_extent(source.skeleton, source.meshes)
+	up := source.skeleton.up_axis == .X ? 0 : source.skeleton.up_axis == .Z ? 2 : 1
+	tall, a, b := extent[up], extent[(up + 1) % 3], extent[(up + 2) % 3]
+	looks.person = max(a, b) < 1.1 * tall && min(a, b) < .6 * tall
+	return
 }
 
 @(private)

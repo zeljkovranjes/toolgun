@@ -48,11 +48,6 @@ weapon_picture_release :: proc() {
 	wp = {}
 }
 
-// The page a shot opens on: the spawn menu's picture or the icon.
-weapon_picture_kind :: proc(kind: int) {
-	wp.kind = clamp(kind, 0, 1)
-}
-
 weapon_picture_choose :: proc(path: string) {
 	session := weapon_session()
 	if session == nil {
@@ -102,7 +97,7 @@ weapon_page_icon :: proc() {
 	setup := &session.setup
 	if !weapon.stats_apply(setup.type) {
 		section_label("Thumbnail")
-		muted("An item is baked without a weapon to list. Choose another type under File.", SIZE_SMALL)
+		muted("An item is baked without a weapon to list. Choose another Kind under Weapon.", SIZE_SMALL)
 		return
 	}
 	section_label("Category")
@@ -116,7 +111,7 @@ weapon_page_icon :: proc() {
 			chosen = i + 1
 		}
 	}
-	if segmented("weapon-category", names[:], &chosen) {
+	if choices("weapon-category", names[:], &chosen) {
 		setup.category = chosen == 0 ? "" : weapon.CATEGORIES[chosen - 1]
 		wp.category_for = 0
 		listing_edited(setup)
@@ -125,8 +120,7 @@ weapon_page_icon :: proc() {
 		wp.category_for = app.weapon.read_count
 		field_set(&wp.category, setup.category)
 	}
-	if row(SPACE_2) {
-		label("Path", t.text_muted, SIZE_SMALL, wrap = .None)
+	if property_row("Path") {
 		if field("weapon-category-path", &wp.category, weapon.category_stock(setup.type)) {
 			setup.category = weapon.category_clean(field_text(&wp.category), ui.ctx.allocator)
 			listing_edited(setup)
@@ -177,7 +171,7 @@ weapon_page_icon :: proc() {
 				label(info.label, t.text_muted, SIZE_SMALL, wrap = .None)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				on := view[value] > 0
-				if toggle("weapon-picture-white", &on) {
+				if check("weapon-picture-white", "", &on) {
 					view[value] = on ? 1 : 0
 					changed = true
 				}

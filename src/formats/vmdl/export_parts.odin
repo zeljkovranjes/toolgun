@@ -28,10 +28,13 @@ Attachment :: struct {
 }
 
 @(private)
-model_mesh :: proc(w: ^Writer, file, name: string, filtered: bool) {
+model_mesh :: proc(w: ^Writer, file, name: string, filtered: bool, note := "") {
 	open_object(w, "")
 	str_member(w, "_class", "RenderMeshFile")
 	str_member(w, "name", name)
+	if note != "" {
+		str_member(w, "note", note)
+	}
 	str_member(w, "filename", file)
 	raw_member(w, "import_translation", "[ 0.0, 0.0, 0.0 ]")
 	raw_member(w, "import_rotation", "[ 0.0, 0.0, 0.0 ]")
@@ -100,6 +103,13 @@ model_attachments :: proc(w: ^Writer, attachments: []Attachment) {
 	open_object(w, "")
 	str_member(w, "_class", "AttachmentList")
 	open_array(w, "children")
+	attachment_nodes(w, attachments)
+	close_array(w)
+	close_object(w, true)
+}
+
+@(private)
+attachment_nodes :: proc(w: ^Writer, attachments: []Attachment) {
 	for at in attachments {
 		open_object(w, "")
 		str_member(w, "_class", "Attachment")
@@ -111,6 +121,4 @@ model_attachments :: proc(w: ^Writer, attachments: []Attachment) {
 		boolean(w, "ignore_rotation", false)
 		close_object(w, true)
 	}
-	close_array(w)
-	close_object(w, true)
 }

@@ -134,6 +134,8 @@ Rig_Bone :: struct {
 	position: [3]f32,
 	rotation: quaternion128,
 	deform:   bool,
+	// model.Bone.holder.
+	holder:   bool,
 }
 
 Rig_Influence :: struct {

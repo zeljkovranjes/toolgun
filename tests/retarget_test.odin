@@ -16,14 +16,12 @@ import "../src/usecases"
 
 // A standing humanoid, Y up, facing +Z (left is +X): each bone's role, parent
 // and model-space position in centimetres.
-@(private = "file")
 Template_Bone :: struct {
 	role:     domain.Role,
 	parent:   int,
 	position: [3]f32,
 }
 
-@(private = "file")
 humanoid_template :: proc() -> []Template_Bone {
 	bones := make([dynamic]Template_Bone)
 	append(&bones, Template_Bone{.Hips, -1, {0, 100, 0}})
@@ -49,7 +47,6 @@ humanoid_template :: proc() -> []Template_Bone {
 }
 
 // The template as a skeleton, each bone named by name_of.
-@(private = "file")
 template_skeleton :: proc(template: []Template_Bone, name_of: proc(role: domain.Role, data: rawptr) -> string, data: rawptr) -> domain.Skeleton {
 	bones := make([]domain.Bone, len(template))
 	for t, i in template {

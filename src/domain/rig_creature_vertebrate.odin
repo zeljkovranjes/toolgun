@@ -11,7 +11,7 @@ import "core:slice"
 @(private = "file")
 VERT_GRID_MAX :: 56
 
-@(private = "file")
+@(private)
 Vert_Grid :: struct {
 	s:             Creature_Shape,
 	ext:           [3]f32,
@@ -38,7 +38,7 @@ Vert_Slice :: struct {
 	area:   f32,
 }
 
-@(private = "file")
+@(private)
 Vert_Cluster :: struct {
 	pts:      [dynamic]int,
 	centroid: [3]f32,
@@ -101,7 +101,7 @@ creature_vertebrate :: proc(s: Creature_Shape, kind: Creature_Kind) -> []Rig_Bon
 	return nil
 }
 
-@(private = "file")
+@(private)
 vert_grid_build :: proc(s: Creature_Shape, ext: [3]f32, span: f32) -> Vert_Grid {
 	cs := max(span / f32(VERT_GRID_MAX - 2), 1e-4)
 	origin := s.lo - [3]f32{cs, cs, cs}
@@ -245,7 +245,7 @@ vert_grid_build :: proc(s: Creature_Shape, ext: [3]f32, span: f32) -> Vert_Grid 
 	}
 }
 
-@(private = "file")
+@(private)
 vert_cell_coords :: #force_inline proc(g: ^Vert_Grid, p: [3]f32) -> (ix, iy, iz: int) {
 	ix = clamp(int((p.x - g.origin.x) / g.cs), 1, g.nx - 2)
 	iy = clamp(int((p.y - g.origin.y) / g.cs), 1, g.ny - 2)
@@ -273,14 +273,14 @@ vert_clearance_at :: proc(g: ^Vert_Grid, p: [3]f32) -> f32 {
 	return best
 }
 
-@(private = "file")
+@(private)
 vert_cell_center :: #force_inline proc(g: ^Vert_Grid, ix, iy, iz: int) -> [3]f32 {
 	return g.origin + [3]f32{(f32(ix) + 0.5) * g.cs, (f32(iy) + 0.5) * g.cs, (f32(iz) + 0.5) * g.cs}
 }
 
 // Snaps a point into the nearest high-clearance interior voxel (or nearest
 // surface centroid for open shells) so joints do not float outside curved meshes.
-@(private = "file")
+@(private)
 vert_snap_inside :: proc(g: ^Vert_Grid, p: [3]f32, radius: f32, force_mid := false) -> [3]f32 {
 	out := p
 	if force_mid {
@@ -375,7 +375,7 @@ vert_snap_inside :: proc(g: ^Vert_Grid, p: [3]f32, radius: f32, force_mid := fal
 }
 
 // Adds a bone only if it is finite and separated from its parent (unless root).
-@(private = "file")
+@(private)
 vert_add_bone :: proc(g: ^Vert_Grid, bones: ^[dynamic]Rig_Bone, name: string, parent: int, pos: [3]f32, min_dist: f32) -> int {
 	p := pos
 	if !rig_finite(p) {
@@ -409,7 +409,7 @@ vert_add_bone :: proc(g: ^Vert_Grid, bones: ^[dynamic]Rig_Bone, name: string, pa
 
 // Connected components over a masked subset of points using grid radius-2 jump
 // (handles small sub-mesh seams between parts).
-@(private = "file")
+@(private)
 vert_components :: proc(g: ^Vert_Grid, mask: []bool, jump_cells := 2) -> []Vert_Cluster {
 	n := len(g.s.points)
 	visited := make([]bool, n, context.temp_allocator)
@@ -473,7 +473,7 @@ vert_components :: proc(g: ^Vert_Grid, mask: []bool, jump_cells := 2) -> []Vert_
 }
 
 // Geodesic BFS distances over a masked subset of points from a set of seeds.
-@(private = "file")
+@(private)
 vert_geodesic :: proc(g: ^Vert_Grid, mask: []bool, seeds: []int, jump_cells := 2) -> (dist: []f32, max_dist: f32) {
 	n := len(g.s.points)
 	dist = make([]f32, n, context.temp_allocator)
@@ -539,7 +539,7 @@ vert_geodesic :: proc(g: ^Vert_Grid, mask: []bool, seeds: []int, jump_cells := 2
 }
 
 // Samples a curve of centroids along geodesic rings from 0..max_dist.
-@(private = "file")
+@(private)
 vert_geodesic_profile :: proc(g: ^Vert_Grid, mask: []bool, dist: []f32, max_dist: f32, bins: int, spar_bias: bool) -> (centers: [][3]f32, radii: []f32, counts: []int) {
 	centers = make([][3]f32, bins, context.temp_allocator)
 	radii = make([]f32, bins, context.temp_allocator)
@@ -614,7 +614,7 @@ vert_geodesic_profile :: proc(g: ^Vert_Grid, mask: []bool, dist: []f32, max_dist
 }
 
 // Interpolates a point along a geodesic profile at normalized t in [0, 1].
-@(private = "file")
+@(private)
 vert_sample_profile :: proc(centers: [][3]f32, counts: []int, t: f32) -> ([3]f32, bool) {
 	first, last := -1, -1
 	for c, i in counts {
@@ -639,7 +639,7 @@ vert_sample_profile :: proc(centers: [][3]f32, counts: []int, t: f32) -> ([3]f32
 }
 
 // Marks points belonging to a wing/leg/tail cluster inside a global mask.
-@(private = "file")
+@(private)
 vert_mark_cluster :: proc(mask: []bool, c: Vert_Cluster) {
 	for idx in c.pts {
 		mask[idx] = true
@@ -647,7 +647,7 @@ vert_mark_cluster :: proc(mask: []bool, c: Vert_Cluster) {
 }
 
 // Finds nearest point indices in `mask` to a target point.
-@(private = "file")
+@(private)
 vert_nearest_seeds :: proc(g: ^Vert_Grid, mask: []bool, target: [3]f32, max_count: int) -> []int {
 	Cand :: struct {
 		idx: int,
@@ -897,7 +897,7 @@ vert_emit_ears :: proc(g: ^Vert_Grid, bones: ^[dynamic]Rig_Bone, head_idx: int, 
 
 // ---- Wing Extraction (shared across Bird, Winged_Humanoid, Dragon) ----------
 
-@(private = "file")
+@(private)
 vert_emit_wings :: proc(g: ^Vert_Grid, bones: ^[dynamic]Rig_Bone, chest_idx: int, chest_pos: [3]f32, torso_rx, torso_len, min_dist: f32, wing_mask: [2][]bool, folded_fallback: bool) {
 	suffixes := [2]string{"L", "R"}
 	n := len(g.s.points)
@@ -1894,6 +1894,9 @@ vert_rig_quadruped_or_dragon :: proc(g: ^Vert_Grid, is_dragon: bool) -> []Rig_Bo
 
 @(private = "file")
 vert_rig_bird :: proc(g: ^Vert_Grid) -> []Rig_Bone {
+	if b, standing := vert_strider(g); standing {
+		return vert_rig_strider(g, b)
+	}
 	t := vert_extract_horizontal_trunk(g, true)
 	n := len(g.s.points)
 	torso_len := max(rig_distance(t.pelvis, t.chest), 2.5 * g.cs)

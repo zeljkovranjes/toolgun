@@ -281,10 +281,10 @@ retarget_export_command :: proc(s: usecases.Services, args: []string) -> int {
 }
 
 // toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
-// [--trim A-B | --cut A-B] [--engine DIR] [--dry-run]: adds one clip to a model,
+// [--trim A-B | --cut A-B] [--loop on|off] [--engine DIR] [--dry-run]: adds one clip to a model,
 // backing it up first, then reads it back.
 retarget_append_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"clip", "as", "replace", "trim", "cut", "engine", "additive"}, 1, {"dry-run", "no-footsteps", "no-motion-extraction", "mirror"})
+	parsed, error, ok := parse_arguments(args, {"clip", "as", "replace", "trim", "cut", "loop", "engine", "additive"}, 1, {"dry-run", "no-footsteps", "no-motion-extraction", "mirror"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -308,6 +308,13 @@ retarget_append_command :: proc(s: usecases.Services, args: []string) -> int {
 		file    = file,
 		clips   = {{clip = clip_name, as_name = parsed.flags["as"], trims = ranges}},
 		replace = parsed.flags["replace"],
+	}
+	switch value, has := parsed.flags["loop"]; {
+	case !has || value == "auto":
+	case value == "on" || value == "off":
+		request.loop = value == "on"
+	case:
+		return usage_error("--loop takes on or off, or auto for what the contract says or the clip shows")
 	}
 	_, request.dry_run = parsed.flags["dry-run"]
 	_, request.no_motion_extraction = parsed.flags["no-motion-extraction"]
@@ -408,7 +415,7 @@ parse_trims :: proc(parsed: Arguments) -> (trims: []usecases.Clip_Trim, error: s
 // the --patch-* numbers.
 retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 	own, reach := take_reach_flags(args)
-	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "penetration", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"})
+	parsed, error, ok := parse_arguments(own, {"target", "to", "append", "preset", "target-preset", "passes", "penetration", "reference", "proportion-trick", "natural", "twist", "root-scale", "engine", "mode", "examples", "pair", "unpair", "patch-frames", "patch-stride", "patch-iterations", "patch-weights", "patch-noise", "patch-seed", "patch-velocity", "patch-turn", "patch-reference", "patch-loop", "patch-threads", "additive", "trim", "cut", "split", "speed", "fps", "root-motion", "loop", "loop-blend", "ground", "reduce", "names", "report"}, 1 << 20, {"in-place", "no-names", "dry-run", "no-footsteps", "no-motion-extraction", "mirror", "proportion-trick-source", "reverse", "graph"}, others = reach_flags())
 	if !ok {
 		return usage_error(error)
 	}
@@ -461,7 +468,7 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		if bad != "" {
 			return usage_error(fmt.tprintf("--passes: no pass named %s (%s)", bad, presenters.set_text(~bit_set[domain.Retarget_Pass]{}, presenters.RETARGET_PASS_NAMES)))
 		}
-		options.passes = passes
+		options.passes, options.mend_own = passes, true
 		options.patch = .Patch_Match in passes
 	}
 	if value, has := parsed.flags["penetration"]; has {
@@ -473,6 +480,7 @@ retarget_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		case:
 			return usage_error("--penetration takes guard or legacy")
 		}
+		options.mend_own = true
 	}
 	if reach_error := apply_reach_flags(reach, options); reach_error != "" {
 		return usage_error(reach_error)
@@ -563,6 +571,9 @@ print_converted :: proc(request: usecases.Convert_Request, source: string, resul
 	frames := 0
 	for c in result.converted {
 		fmt.printfln("retarget %s", presenters.converted_text(c))
+		if c.report.copied {
+			fmt.println("         the same body: copied as it is (--passes to mend it all the same)")
+		}
 		fmt.printfln("         %s; passes %s", presenters.baseline_text(c.report.baseline), presenters.set_text(c.report.passes_run, presenters.RETARGET_PASS_NAMES))
 		if text := presenters.penetration_text(c.report); text != "" {
 			fmt.printfln("         %s", text)

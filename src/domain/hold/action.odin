@@ -20,7 +20,7 @@ Hand_Goal :: struct {
 hand_goals :: proc(item: ^Item, body: ^Body, r: ^Result, hands: []Hands_At, weights: [][]f32, d: Document) -> (goals: [Side][]Hand_Goal) {
 	fps := r.motion.fps
 	for side in Side {
-		held := hold_weights(r, side, weights)
+		held := hold_weights(item, r, side, weights)
 		goals[side] = make([]Hand_Goal, r.motion.frames, context.temp_allocator)
 		for &g, i in goals[side] {
 			pose := &hands[i].pose[side]

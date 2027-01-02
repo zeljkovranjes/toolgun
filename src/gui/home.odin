@@ -1,9 +1,13 @@
 package main
 
+import "core:path/filepath"
+import "core:strings"
+
 import "../domain"
 import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
+import sdl "vendor:sdl3"
 
 // The drop target includes everything on Home, including the recent projects.
 // Keep the install anchored independently so it never shifts the drop prompt.
@@ -35,7 +39,7 @@ home_screen :: proc() {
 				floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightTop}, offset = {-px(SPACE_4), px(SPACE_3)}},
 			}) {
 				if engine, ok := app.engine.?; ok {
-					label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono, .None)
+					label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Regular, .None)
 					home_update_status()
 					// Open while the pointer is on the line or on the popup itself.
 					if hovered(version_id) || hovered(popup_id) {
@@ -50,13 +54,19 @@ home_screen :: proc() {
 
 			if column(SPACE_1) {
 				if clay.UI()({layout = {sizing = {grow(), fit()}, childAlignment = {x = .Center}}}) {
-					label("toolgun", t.text, SIZE_DISPLAY, .Semibold, .None)
+					label(home_model != "" ? elide_middle(filepath.base(home_model), .Semibold, pxu(SIZE_DISPLAY), px(480)) : "toolgun", t.text, SIZE_DISPLAY, .Semibold, .None)
 				}
 				if clay.UI()({layout = {sizing = {grow(), fit()}, childAlignment = {x = .Center}}}) {
-					label(ui.dragging ? "Release to open" : "Drop a project folder or .sbproj anywhere", ui.dragging ? t.accent_text : t.text_muted, SIZE_BODY)
+					label(ui.dragging ? "Release to open" : home_model != "" ? "What should happen to it?" : "Drop a project or a model anywhere", ui.dragging ? t.accent_text : t.text_muted, SIZE_BODY)
 				}
 			}
 
+			width := min(f32(480), workspace_width() - 2 * SPACE_4)
+			needs_setup := app.engine == nil && app.install.lookup == nil && app.install.shown != nil
+			if home_model != "" {
+				home_model_tiles(width)
+				return
+			}
 			// Rows fit their content, so the column centres them.
 			if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
 				if button("home-new", "New project", .Primary, app.engine != nil) {
@@ -65,28 +75,11 @@ home_screen :: proc() {
 				if button("home-open", "Open project…") {
 					dialog_open_file(.Open_Project)
 				}
-			}
-
-			if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_4), childAlignment = {y = .Center}}}) {
-				if link("home-projects", "Projects", size = SIZE_SMALL) {
-					go(.Projects)
-				}
-				if link("home-retarget", "Retargeter", size = SIZE_SMALL) {
-					tool_open(.Retargeter)
-				}
-				if link("home-rig", "Rigger", size = SIZE_SMALL) {
-					tool_open(.Rigger)
-				}
-				if link("home-doctor", "Doctor", size = SIZE_SMALL) {
-					go(.Doctor)
-				}
-				if link("home-install", "Install", size = SIZE_SMALL) {
-					go(.Install)
+				if button("home-model", "I have a model…") {
+					dialog_open_file(.Home_Model)
 				}
 			}
 
-			width := min(f32(480), workspace_width() - 2 * SPACE_4)
-			needs_setup := app.engine == nil && app.install.lookup == nil && app.install.shown != nil
 			if recent := app.projects.recent; recent != nil && len(recent.rows) > 0 {
 				// Leave room for setup on a short window. All rows are in Projects.
 				limit := 3
@@ -106,6 +99,68 @@ home_screen :: proc() {
 				}
 			}
 		}
+	}
+}
+
+// The model dropped on Home, until a tool was chosen for it.
+@(private = "file")
+home_model: string
+
+home_model_set :: proc(path: string) {
+	delete(home_model, windows[.Main].ctx.allocator)
+	home_model = strings.clone(path, windows[.Main].ctx.allocator)
+	windows[.Main].again = true
+}
+
+@(private = "file")
+Home_Tile :: struct {
+	name: string,
+	part: presenters.Tool_Part,
+}
+
+@(private = "file")
+HOME_TILES := [?]Home_Tile {
+	{"Give it bones", .Rigger},
+	{"Put animations on it", .Retargeter},
+	{"Make it fall and take hits", .Ragdoll},
+	{"Break it into pieces", .Gibs},
+	{"Make it lighter", .Lod},
+	{"Change its format", .Converter},
+	{"Publish it", .Publish},
+}
+
+@(private = "file")
+home_model_tiles :: proc(width: f32) {
+	t := ui.theme
+	if clay.UI()({layout = {sizing = {fixed(width), fit()}, layoutDirection = .TopToBottom}}) {
+		for tile, i in HOME_TILES {
+			id := clay.ID("home-tile", u32(i))
+			focused := focusable(id)
+			if clicked(id) || focused && key_pressed(sdl.K_RETURN) {
+				path := strings.clone(home_model, context.temp_allocator)
+				home_model_set("")
+				if tile.part == .Retargeter {
+					retarget_give_character(path)
+				} else {
+					tool_open(tile.part)
+					tool_drops_give(&windows[TOOL_WINDOW[tile.part]], {path})
+				}
+				return
+			}
+			row := list_row(id, false)
+			row.layout.sizing.height = fixed(44)
+			row.border = focused ? action_focus(true) : {color = t.divider, width = {bottom = 1}}
+			if clay.UI(id)(row) {
+				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
+					label(tile.name, t.text, font = .Semibold, wrap = .None)
+					label(elide(presenters.tool_part_purpose(tile.part), .Regular, pxu(SIZE_SMALL), px(width - 48)), t.text_muted, SIZE_SMALL, wrap = .None)
+				}
+				rail_icon(.Right, t.text_muted, 12)
+			}
+		}
+	}
+	if button("home-model-back", "Another file") || act(.Close) {
+		home_model_set("")
 	}
 }
 

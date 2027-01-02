@@ -12,6 +12,7 @@ import "core:testing"
 
 import "../src/adapters"
 import "../src/domain"
+import "../src/formats/vmdl"
 import "../src/usecases"
 
 // A closed mesh of unit cubes: rows of text, '#' where one is, X to the right
@@ -368,6 +369,17 @@ a_character_is_written_in_its_parts :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, len(result.bodies), 2) {
 		return
 	}
+	// Its pieces alone are models of their own, and the project gets no more.
+	alone := join(folder, "Assets", "loose", "person.vmdl")
+	pieces, pieces_error := usecases.gibs_write(s, session, settings, result, {to = alone, pieces_only = true}, "")
+	testing.expect_value(t, pieces_error, "")
+	testing.expect_value(t, len(pieces.pieces), 2)
+	for piece in pieces.pieces {
+		own, _ := vmdl.break_read(read_text(piece))
+		testing.expectf(t, own.has_shapes && own.mass > 0, "%s has no body", piece)
+	}
+	testing.expect(t, !os.exists(join(folder, "Code")), "a component is written")
+	testing.expect(t, !os.exists(alone) && !os.exists(join(folder, "Assets", "loose", "person.gibs")) && !os.exists(join(folder, "Assets", "loose", "person_gibs.prefab")))
 	out := join(folder, "Assets", "models", "person.vmdl")
 	_, problem = usecases.gibs_write(s, session, settings, result, {to = out}, "")
 	if !testing.expect_value(t, problem, "") {

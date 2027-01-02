@@ -22,7 +22,7 @@ material_command :: proc(s: usecases.Services, args: []string) -> int {
 	case "normals":
 		return material_normals_command(s, args[1:])
 	}
-	return usage_error(fmt.tprintf("unknown material command '%s': choose scan, convert or normals", args[0]))
+	return unknown_command(args[0])
 }
 
 // Reads --target, --size, --normal, --format, --no-alpha and --reencode.
@@ -128,7 +128,7 @@ material_convert_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&overrides, o)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"to", "target", "size", "normal", "format", "threads"}, 1 << 16, {"models", "no-alpha", "reencode", "dry-run", "timing", "json"})
+	parsed, error, ok := parse_arguments(rest[:], {"to", "target", "size", "normal", "format", "threads"}, 1 << 16, {"models", "no-alpha", "reencode", "dry-run", "timing", "json"}, others = {"set"})
 	if !ok {
 		return usage_error(error)
 	}

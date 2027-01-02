@@ -4,11 +4,11 @@ import "core:fmt"
 import "core:math"
 import "core:mem/virtual"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
 
-import sdl "vendor:sdl3"
 
 import "../domain"
 import "../presenters"
@@ -29,6 +29,10 @@ Ragdoll_Job :: struct {
 	ragdoll:   domain.Ragdoll,
 	request:   usecases.Ragdoll_Write_Request,
 	result:    usecases.Ragdoll_Write_Result,
+	// The full body with it: pieces at every limb and the list of limbs.
+	full:      bool,
+	body:      usecases.Body_Request,
+	limbs:     int,
 }
 
 Ragdoll_Output_Mode :: enum {
@@ -79,8 +83,6 @@ Ragdoll_State :: struct {
 	hitbox:      string,
 	tags:        Field,
 	tags_of:     string,
-	choice_list: Choice_Menu,
-	choice_open: u32,
 	grab:        struct {
 		handle: Ragdoll_Handle,
 		press:  [2]f32,
@@ -104,13 +106,22 @@ Ragdoll_State :: struct {
 	// The model shown was written into since it was opened.
 	wrote:       bool,
 	selected:    int,
-	filter:      Field,
+	// What was set and changed by hand before and after, and as it was last seen.
+	undo, redo:  [dynamic]Ragdoll_Step,
+	step:        Ragdoll_Step,
+	bodies, boxes: List,
 	reveal:      bool,
 	mass_bone:   Field,
 	body_mass:   Field,
 	closed:      struct {
-		model, fit, bodies, body, output: bool,
+		model, fit, fine, body: bool,
 	},
+	// Also write the joints and pieces of limbs that come off.
+	limbs:       bool,
+	// The surface being typed, and the field it is in.
+	surface_field: Field,
+	surface_in:  u32,
+	adding:      Field,
 	output_mode: Ragdoll_Output_Mode,
 	output:      Field,
 	// The output as Toolgun filled it in, and the file it was for.
@@ -139,7 +150,7 @@ ragdoll_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Ragdoll, "toolgun · Ragdoll and hitboxes", size, {720, 480}) {
+	if !window_open(.Ragdoll, "toolgun · Physics", size, {860, 560}) {
 		return
 	}
 	if windows[.Ragdoll].focus == 0 {
@@ -154,6 +165,7 @@ ragdoll_open_window :: proc() {
 	context.allocator = windows[.Ragdoll].ctx.allocator
 	s.camera = CAMERA_DEFAULT
 	s.show = {.Mesh, .Shapes, .Joints}
+	s.closed.model, s.closed.fine = true, true
 	field_set(&s.density, RAGDOLL_DENSITY_TEXT)
 	field_set(&s.percentile, "70")
 }
@@ -249,7 +261,14 @@ ragdoll_job_run :: proc(job: ^Job, s: usecases.Services) {
 		job.ok = job.error == ""
 	case .Ragdoll_Write:
 		session := &job.reads[0].ragdoll.session
-		r.result, job.error = usecases.ragdoll_write(s, session^, r.ragdoll, r.request, engine.path)
+		if r.full {
+			made: usecases.Body_Result
+			made, job.error = usecases.body_make(s, session.source.path, r.body, engine.path)
+			r.result = {model_file = made.model_file, files = made.files, notes = made.notes, written = made.written}
+			r.limbs = len(made.limbs)
+		} else {
+			r.result, job.error = usecases.ragdoll_write(s, session^, r.ragdoll, r.request, engine.path)
+		}
 		job.ok = job.error == ""
 	}
 }
@@ -299,14 +318,17 @@ ragdoll_poll :: proc() {
 			if !again {
 				ragdoll_forget()
 				s.wrote = false
-				field_set(&s.filter, "")
+				field_set(&s.bodies.filter, "")
+				field_set(&s.boxes.filter, "")
 				s.surface = ""
 				s.own = len(s.opened.ragdoll.session.own_hitboxes) > 0
 				if !s.hitboxes {
 					s.hitboxes = s.own
 				}
 				s.output_mode = s.opened.ragdoll.session.source.kind == .VMDL ? .Into_Model : .New_Model
+				s.step = ragdoll_step_now()
 			}
+			s.step.own = s.own
 			project_model_opened(s.path, bones = true)
 		} else {
 			project_model_failed(s.path)
@@ -459,9 +481,109 @@ ragdoll_change :: proc() {
 	windows[.Ragdoll].again = true
 }
 
-// Everything changed by hand is let go.
+// What the ragdoll is fitted with; the numbers as they are typed.
+Ragdoll_Fit :: struct {
+	mode:                     domain.Ragdoll_Mode,
+	capsules, hitboxes, own:  bool,
+	surface:                  string,
+	density, mass, percentile: string,
+}
+
+// That, and the bodies and hitboxes changed by hand, at one time.
+Ragdoll_Step :: struct {
+	using fit: Ragdoll_Fit,
+	edits:   []usecases.Ragdoll_Body_Edit,
+	changes: []usecases.Ragdoll_Hitbox_Change,
+}
+
+@(private = "file")
+ragdoll_step_drop :: proc(step: ^Ragdoll_Step) {
+	delete(step.edits, ui.ctx.allocator)
+	delete(step.changes, ui.ctx.allocator)
+	for text in ([3]string{step.density, step.mass, step.percentile}) {
+		delete(text, ui.ctx.allocator)
+	}
+	step^ = {}
+}
+
+// In the fields' memory.
+@(private = "file")
+ragdoll_fit_now :: proc() -> Ragdoll_Fit {
+	s := &app.ragdoll
+	return {s.mode, s.capsules, s.hitboxes, s.own, s.surface, field_text(&s.density), field_text(&s.mass), field_text(&s.percentile)}
+}
+
+@(private = "file")
+ragdoll_step_now :: proc() -> (step: Ragdoll_Step) {
+	s := &app.ragdoll
+	step = {fit = ragdoll_fit_now(), edits = slice.clone(s.edits[:], ui.ctx.allocator), changes = slice.clone(s.changes[:], ui.ctx.allocator)}
+	for text in ([3]^string{&step.density, &step.mass, &step.percentile}) {
+		text^ = strings.clone(text^, ui.ctx.allocator)
+	}
+	return
+}
+
+// Once a drag or a change is over, what was before it can be had back.
+@(private = "file")
+ragdoll_step_keep :: proc() {
+	s := &app.ragdoll
+	if ui.down || ui.scrubbing != 0 || ragdoll_session() == nil || ragdoll_fit_now() == s.step.fit && slice.equal(s.edits[:], s.step.edits) && slice.equal(s.changes[:], s.step.changes) {
+		return
+	}
+	append(&s.undo, s.step)
+	for &step in s.redo {
+		ragdoll_step_drop(&step)
+	}
+	clear(&s.redo)
+	s.step = ragdoll_step_now()
+}
+
+@(private = "file")
+ragdoll_back :: proc(from, to: ^[dynamic]Ragdoll_Step) {
+	s := &app.ragdoll
+	if len(from) == 0 {
+		return
+	}
+	append(to, s.step)
+	s.step = pop(from)
+	clear(&s.edits)
+	clear(&s.changes)
+	append(&s.edits, ..s.step.edits)
+	append(&s.changes, ..s.step.changes)
+	s.tags_of = ""
+	field_set(&s.mass_bone, "")
+	if fit := s.step.fit; fit != ragdoll_fit_now() {
+		if fit.mode != s.mode {
+			// The chosen one is by its number, and the other fit has others.
+			s.selected = -1
+		}
+		s.mode, s.capsules, s.hitboxes, s.own, s.surface = fit.mode, fit.capsules, fit.hitboxes, fit.own, fit.surface
+		field_set(&s.density, fit.density)
+		field_set(&s.mass, fit.mass)
+		field_set(&s.percentile, fit.percentile)
+		s.stale = true
+	}
+	s.changed = true
+	windows[.Ragdoll].again = true
+}
+
+// Another model: everything changed by hand is let go, and the steps to it.
 @(private = "file")
 ragdoll_forget :: proc() {
+	s := &app.ragdoll
+	for list in ([2]^[dynamic]Ragdoll_Step{&s.undo, &s.redo}) {
+		for &step in list {
+			ragdoll_step_drop(&step)
+		}
+		clear(list)
+	}
+	ragdoll_step_drop(&s.step)
+	ragdoll_edits_clear()
+}
+
+// As fitted, without changes by hand. Undo brings them back.
+@(private = "file")
+ragdoll_edits_clear :: proc() {
 	s := &app.ragdoll
 	clear(&s.edits)
 	clear(&s.changes)
@@ -527,16 +649,30 @@ ragdoll_hitbox_set :: proc(h: domain.Ragdoll_Hitbox, e: domain.Ragdoll_Hitbox_Ed
 	windows[.Ragdoll].again = true
 }
 
-// The edit of a body, made when it has none.
-ragdoll_edit_for :: proc(bone: string) -> ^domain.Ragdoll_Edit {
-	s := &app.ragdoll
-	for &e in s.edits {
+// What is changed of a body.
+ragdoll_body_edit :: proc(bone: string) -> domain.Ragdoll_Edit {
+	for e in app.ragdoll.edits {
 		if e.bone == bone {
-			return &e.edit
+			return e.edit
 		}
 	}
-	append(&s.edits, usecases.Ragdoll_Body_Edit{bone = strings.clone(bone, ui.ctx.allocator)})
-	return &s.edits[len(s.edits) - 1].edit
+	return {}
+}
+
+ragdoll_body_set :: proc(bone: string, edit: domain.Ragdoll_Edit) {
+	s := &app.ragdoll
+	for &e, i in s.edits {
+		if e.bone == bone {
+			e.edit = edit
+			if edit == {} {
+				ordered_remove(&s.edits, i)
+			}
+			return
+		}
+	}
+	if edit != {} {
+		append(&s.edits, usecases.Ragdoll_Body_Edit{bone = strings.clone(bone, ui.ctx.allocator), edit = edit})
+	}
 }
 
 // What another model would lose, for the project's list: the bodies and
@@ -558,7 +694,7 @@ ragdoll_blocked :: proc() -> string {
 	case s.opening != nil:
 		return "Reading the model…"
 	case session == nil:
-		return "Open a rigged model first."
+		return "Open a model with bones first."
 	}
 	if _, problem := ragdoll_options(); problem != "" {
 		return problem
@@ -581,7 +717,8 @@ ragdoll_blocked :: proc() -> string {
 	return ""
 }
 
-ragdoll_write_start :: proc() {
+// full writes the whole body with the same settings.
+ragdoll_write_start :: proc(full := false) {
 	s := &app.ragdoll
 	if s.writing != nil || ragdoll_blocked() != "" {
 		return
@@ -607,6 +744,24 @@ ragdoll_write_start :: proc() {
 	job.ragdoll.ragdoll = r
 	if s.output_mode == .New_Model || ragdoll_session().source.kind != .VMDL {
 		job.ragdoll.request.to = job_text(job, strings.trim_space(field_text(&s.output)))
+	}
+	if full {
+		options, _ := ragdoll_options()
+		options.surface = job_text(job, options.surface)
+		edits := clone_slice(s.edits[:], allocator)
+		for &e in edits {
+			e.bone, e.edit.surface = job_text(job, e.bone), job_text(job, e.edit.surface)
+		}
+		changes := clone_slice(s.changes[:], allocator)
+		for &c in changes {
+			c.hitbox, c.add_on = job_text(job, c.hitbox), job_text(job, c.add_on)
+			c.edit.surface = job_text(job, c.edit.surface)
+			if tags, has := c.edit.tags.?; has {
+				c.edit.tags = job_text(job, tags)
+			}
+		}
+		job.ragdoll.full = true
+		job.ragdoll.body = {to = job.ragdoll.request.to, ragdoll = options, reference = s.reference, edits = edits, hitboxes = changes}
 	}
 	s.writing = job_go_reading(job, s.opened)
 	windows[.Ragdoll].again = true
@@ -667,116 +822,6 @@ ragdoll_command :: proc() -> string {
 
 // ---- the window -------------------------------------------------------------------------------
 
-// Mesh outliners scroll their lists independently of the filter. The
-// inspector scrolls all its sections together.
-mesh_dock :: proc(left := false, scroll := true) -> clay.ElementDeclaration {
-	t := ui.theme
-	d := clay.ElementDeclaration {
-		layout = {sizing = {fixed(left ? 240 : 280), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border},
-	}
-	if left {
-		d.border.width.right = 1
-	} else {
-		d.border.width.left = 1
-	}
-	if scroll {
-		d.clip = {vertical = true, childOffset = clay.GetScrollOffset()}
-	}
-	return d
-}
-
-mesh_strip :: proc(bottom := false) -> clay.ElementDeclaration {
-	t := ui.theme
-	d := clay.ElementDeclaration {
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_1), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = t.surface,
-		border = {color = t.border},
-	}
-	if !bottom {
-		d.border.width.bottom = 1
-	}
-	return d
-}
-
-mesh_row :: proc(id: clay.ElementId, selected: bool) -> clay.ElementDeclaration {
-	d := list_row(id, selected)
-	d.layout.padding = pad(SPACE_1, 0)
-	d.layout.childGap = pxu(SPACE_1)
-	d.layout.sizing.height = fixed(ROW_HEIGHT)
-	if selected {
-		d.border = {color = ui.theme.accent, width = {left = 1}}
-	}
-	return d
-}
-
-// Keyboard navigation follows the matches; the preview and edits always
-// address the original item. Most frames need no index translation.
-mesh_list_keys :: proc(list: clay.ElementId, items: []$T, filter: ^Field, selected: ^int) -> (indices: []int, count: int, changed: bool) {
-	needle := strings.trim_space(field_text(filter))
-	if needle == "" {
-		_, changed = list_keys(list, selected, len(items))
-		return nil, len(items), changed
-	}
-	needle = strings.to_lower(needle, context.temp_allocator)
-	indices = make([]int, len(items), context.temp_allocator)
-	at := -1
-	for &item, i in items {
-		if strings.contains(strings.to_lower(item.name, context.temp_allocator), needle) {
-			if selected^ == i {
-				at = count
-			}
-			indices[count] = i
-			count += 1
-		}
-	}
-	_, changed = list_keys(list, &at, count)
-	if changed {
-		selected^ = indices[at]
-	}
-	return
-}
-
-mesh_reveal :: proc(list, id: clay.ElementId) -> bool {
-	box := clay.GetElementData(list)
-	item := clay.GetElementData(id)
-	data := clay.GetScrollContainerData(list)
-	if !data.found || !box.found || !item.found {
-		return false
-	}
-	top := item.boundingBox.y - box.boundingBox.y
-	if top < 0 || top + item.boundingBox.height > box.boundingBox.height {
-		data.scrollPosition.y -= top - box.boundingBox.height * 0.3
-		ui.again = true
-	}
-	return true
-}
-
-// Keep the command fields as the source of truth. Invalid imported values
-// need a plain text editor until they are back in range.
-mesh_number :: proc(id, name: string, f: ^Field, fallback, step, low, high: f32) -> bool {
-	text := strings.trim_space(field_text(f))
-	v, ok := strconv.parse_f32(text)
-	invalid := text != "" && (!ok || v < low || v > high)
-	if invalid {
-		if row() {
-			label(name, ui.theme.text_muted, SIZE_SMALL)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			return field(id, f, fmt.tprintf("%g", fallback), invalid = invalid, width = 104)
-		}
-		return false
-	}
-	if text == "" {
-		v = fallback
-	}
-	if scrub(id, name, &v, step, low, high) {
-		field_set(f, step >= 1 ? fmt.tprintf("%.0f", v) : fmt.tprintf("%g", v))
-		return true
-	}
-	return false
-}
-
 ragdoll_frame :: proc() {
 	ragdoll_poll()
 	ragdoll_shot_drive()
@@ -785,20 +830,25 @@ ragdoll_frame :: proc() {
 		clear(&ui.drops)
 		ui.dropped = ""
 	}
+	s := &app.ragdoll
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Ragdoll_Model)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(ragdoll_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		ragdoll_write_start()
+	case act(.Undo):
+		ragdoll_back(&s.undo, &s.redo)
+	case act(.Redo):
+		ragdoll_back(&s.redo, &s.undo)
 	}
+	ragdoll_step_keep()
 	t := ui.theme
 	if clay.UI(clay.ID("ragdoll-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		ragdoll_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			s := &app.ragdoll
-			docked := s.fitted && workspace_width() >= 944
+			docked := s.fitted && work_docks()
 			if row, shown := model_list_dock(.Ragdoll, s.path, s.opened == nil && s.opening == nil); shown {
 				docked = false
 				if row != nil {
@@ -808,8 +858,8 @@ ragdoll_frame :: proc() {
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
-					if clay.UI(clay.ID("ragdoll-tree"))(mesh_dock(true, false)) {
-						ragdoll_bodies_panel(true)
+					if clay.UI(clay.ID("ragdoll-tree"))(list_panel(false)) {
+						ragdoll_bodies_panel()
 					}
 				}
 			}
@@ -820,33 +870,31 @@ ragdoll_frame :: proc() {
 }
 
 @(private = "file")
-ragdoll_summary :: proc() -> string {
-	s := &app.ragdoll
-	if !s.fitted {
-		return ""
-	}
-	r := &s.ragdoll
-	return fmt.tprintf("%d bodies · %d joints · %d hitboxes · %.1f kg", len(r.bodies), len(r.joints), len(r.hitboxes), r.total_mass)
-}
-
-@(private = "file")
 ragdoll_header :: proc() {
 	s := &app.ragdoll
-	blocked := ragdoll_blocked()
-	busy := s.writing != nil
-	if workbar(s.path) {
-		if button("ragdoll-open", "Open…") {
-			dialog_open_file(.Ragdoll_Model)
-		}
-		model_list_button(.Ragdoll)
-		if button("ragdoll-write", busy ? "Writing…" : "Write ragdoll", .Primary, enabled = blocked == "" && !busy) {
-			ragdoll_write_start()
-		}
-		if hovered(clay.ID("ragdoll-write")) {
-			tooltip(blocked != "" ? blocked : "Write ragdoll · Ctrl+Enter", .Regular)
+	if workbar() {
+		open_button("ragdoll-open", .Ragdoll_Model, .Ragdoll)
+		work_file(s.path)
+		undo, redo := undo_buttons(len(s.undo) > 0, len(s.redo) > 0)
+		if undo {
+			ragdoll_back(&s.undo, &s.redo)
+		} else if redo {
+			ragdoll_back(&s.redo, &s.undo)
 		}
 	}
-	work_status(busy ? "Writing ragdoll…" : blocked, ragdoll_summary())
+	_, problem := ragdoll_options()
+	switch {
+	case problem != "":
+		work_status(problem, .Error)
+	case s.writing != nil:
+		work_status("Saving…")
+	case s.fitted && s.fit_error != "":
+		// Of a file that did not open: the ragdoll shown is another's.
+		work_status(s.fit_error, .Error)
+		line_passes(&s.fit_error)
+	case:
+		work_status(ragdoll_blocked(), s.fit_error != "" ? .Error : .None)
+	}
 	work_command(ragdoll_command())
 }
 
@@ -855,16 +903,9 @@ ragdoll_main :: proc() {
 	s := &app.ragdoll
 	t := ui.theme
 	if clay.UI(clay.ID("ragdoll-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
-		ragdoll_result()
-		if s.fit_error != "" {
-			if banner(.Error) {
-				glyph(.Error)
-				banner_body("ragdoll-fit-error", s.fit_error)
-			}
-		}
 		if s.opened == nil && s.opening == nil {
 			if row, shown := model_list_main(.Ragdoll, s.path, true); !shown {
-				ragdoll_empty()
+				empty_view("ragdoll-drop", "Drop a model with bones", "VMDL, FBX, glTF, GLB, VRM or DMX", .Ragdoll_Model)
 			} else if row != nil {
 				ragdoll_open_file(row.path)
 			}
@@ -876,25 +917,40 @@ ragdoll_main :: proc() {
 			}
 			return
 		}
-		wide := element_width(clay.ID("ragdoll-main")) >= px(592)
-		if clay.UI()(mesh_strip()) {
+		if clay.UI()(view_strip()) {
 			angle := int(s.camera.angle)
 			if segmented("ragdoll-angle", PREVIEW_ANGLES[:], &angle) {
 				s.camera.angle = View_Angle(angle)
 			}
-			if wide {
-				ragdoll_layers()
+			RAGDOLL_LAYERS := [Ragdoll_Show]Maybe(Act){.Mesh = .See_Mesh, .Shapes = .See_Shapes, .Joints = .See_Bones, .Hitboxes = nil}
+			menu := view_menu()
+			for name, show in RAGDOLL_SHOW_NAMES {
+				key, has_key := RAGDOLL_LAYERS[show].?
+				asked := has_key && act(key)
+				if menu || asked {
+					on := show in s.show
+					if asked {
+						on = !on
+					} else if has_key ? !layer_check("ragdoll-show", name, key, &on, index = u32(show)) : !check("ragdoll-show", name, &on, index = u32(show)) {
+						continue
+					}
+					if on {
+						s.show += {show}
+						// Shapes and hitboxes take turns, and the list goes along.
+						if show == .Shapes {
+							ragdoll_show_list(.Bodies)
+						} else if show == .Hitboxes {
+							ragdoll_show_list(.Hitboxes)
+						}
+					} else {
+						s.show -= {show}
+					}
+				}
 			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("ragdoll-reset-view", "Reset view", size = SIZE_SMALL) {
+			if view_reset_asked() {
 				keep := s.camera
 				s.camera = CAMERA_DEFAULT
 				s.camera.show_mesh, s.camera.show_bones = keep.show_mesh, keep.show_bones
-			}
-		}
-		if !wide {
-			if clay.UI()(mesh_strip()) {
-				ragdoll_layers()
 			}
 		}
 		canvas := clay.ID("ragdoll-canvas")
@@ -910,42 +966,20 @@ ragdoll_main :: proc() {
 				ragdoll_overlay()
 			}
 		}
-		// The test pose: every joint bent to a share of its limits.
-		if clay.UI()(mesh_strip(true)) {
-			label("Test pose", t.text, SIZE_SMALL, .Semibold, .None)
-			value := (s.pose + 1) / 2
-			if v, changed := slider("ragdoll-pose", value); changed {
+		// The test pose: every joint bent to a share of its limits. It rests in
+		// the middle.
+		if clay.UI()(view_strip(true)) {
+			label("Test pose", t.text, SIZE_SMALL, wrap = .None)
+			if v, changed := slider("ragdoll-pose", (s.pose + 1) / 2); changed {
 				s.pose = math.round((v * 2 - 1) * 20) / 20
 			}
-			if clay.UI()({layout = {sizing = {fixed(wide ? 144 : 52), fit()}}}) {
-				label(wide ? ragdoll_pose_text(s.pose) : fmt.tprintf("%.0f%%", s.pose * 100), t.text_muted, SIZE_SMALL, .Mono, .None)
+			if clay.UI()({layout = {sizing = {fixed(40), fit()}, childAlignment = {x = .Right}}}) {
+				label(fmt.tprintf("%.0f%%", s.pose * 100), t.text_muted, SIZE_SMALL, wrap = .None)
 			}
-			if link("ragdoll-pose-rest", "Rest", size = SIZE_SMALL) {
+			if button("ragdoll-pose-rest", "Rest", enabled = s.pose != 0) {
 				s.pose = 0
 			}
 		}
-	}
-}
-
-@(private = "file")
-ragdoll_layers :: proc() {
-	s := &app.ragdoll
-	for name, show in RAGDOLL_SHOW_NAMES {
-		on := show in s.show
-		if checkbox("ragdoll-show", &on, index = u32(show)) {
-			if on {
-				s.show += {show}
-				// Shapes and hitboxes take turns, and the list goes along.
-				if show == .Shapes {
-					ragdoll_show_list(.Bodies)
-				} else if show == .Hitboxes {
-					ragdoll_show_list(.Hitboxes)
-				}
-			} else {
-				s.show -= {show}
-			}
-		}
-		label(name, ui.theme.text, SIZE_SMALL, wrap = .None)
 	}
 }
 
@@ -958,17 +992,6 @@ ragdoll_show_list :: proc(list: Ragdoll_List) {
 	s.reveal = true
 }
 
-@(private = "file")
-ragdoll_pose_text :: proc(pose: f32) -> string {
-	switch {
-	case pose == 0:
-		return "Rest"
-	case pose > 0:
-		return fmt.tprintf("%.0f%% of each limit", pose * 100)
-	}
-	return fmt.tprintf("%.0f%% the other way", -pose * 100)
-}
-
 // What shows over the preview: reading, a failure, or the body under the pointer.
 @(private = "file")
 ragdoll_overlay :: proc() {
@@ -979,7 +1002,7 @@ ragdoll_overlay :: proc() {
 	case s.opening != nil:
 		text = fmt.tprintf("Reading %s…", filepath.base(s.path))
 	case ragdoll_session() == nil:
-		text = "Open a rigged model to preview its ragdoll."
+		text = "Open a model with bones to see its ragdoll."
 	}
 	if text != "" {
 		if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
@@ -993,7 +1016,7 @@ ragdoll_overlay :: proc() {
 		info = fmt.tprintf("%s · %s · %s", h.key, h.surface, h.tags != "" ? h.tags : "no tags")
 	} else if s.list == .Bodies && s.selected >= 0 && s.selected < len(s.ragdoll.bodies) {
 		b := s.ragdoll.bodies[s.selected]
-		info = fmt.tprintf("%s · %s · %s · %s", b.name, presenters.ragdoll_shape_name(b.shape), presenters.ragdoll_size_text(b), b.surface)
+		info = fmt.tprintf("%s · %s · %s · %s", b.name, presenters.ragdoll_shape_name(b.shape), presenters.ragdoll_size_text(b, s.ragdoll.unit_meters), b.surface)
 	}
 	if info != "" {
 		if clay.UI()({
@@ -1001,7 +1024,7 @@ ragdoll_overlay :: proc() {
 			floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}},
 			backgroundColor = t.viewport,
 		}) {
-			label(elide(info, .Mono, pxu(SIZE_SMALL), max(px(96), element_width(clay.ID("ragdoll-canvas")) - px(88))), t.text, SIZE_SMALL, .Mono, .None)
+			label(elide(info, .Regular, pxu(SIZE_SMALL), max(px(96), element_width(clay.ID("ragdoll-canvas")) - px(88))), t.text, SIZE_SMALL, .Regular, .None)
 		}
 	}
 }
@@ -1028,7 +1051,8 @@ ragdoll_preview_input :: proc(canvas: clay.ElementId) {
 				if picked >= 0 {
 					s.reveal = true
 					s.closed.body = false
-					field_set(&s.filter, "")
+					field_set(&s.bodies.filter, "")
+				field_set(&s.boxes.filter, "")
 				}
 			}
 		}
@@ -1036,108 +1060,80 @@ ragdoll_preview_input :: proc(canvas: clay.ElementId) {
 	}
 }
 
-@(private = "file")
-ragdoll_empty :: proc() {
-	t := ui.theme
-	if clay.UI(clay.ID("ragdoll-drop"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = ui.dragging ? t.selection : t.viewport,
-	}) {
-		heading("Drop a rigged model")
-		muted("Skinned VMDL, FBX, glTF, GLB, VRM or DMX", SIZE_SMALL)
-		if button("ragdoll-drop-open", "Open model…") {
-			dialog_open_file(.Ragdoll_Model)
-		}
-		muted("Ctrl+O", SIZE_SMALL)
-	}
-}
-
-// What the last write did, or why it failed.
+// What the last save did, or why it failed.
 @(private = "file")
 ragdoll_result :: proc() {
 	s := &app.ragdoll
-	t := ui.theme
 	job := s.written
 	if job == nil {
 		return
 	}
-	if !job.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-				body(job.error)
-				if row() {
-					if button("ragdoll-result-copy", "Copy details") {
-						copy_text(job.error)
-					}
-					if button("ragdoll-result-dismiss", "Dismiss") {
-						job_drop(&s.written)
-					}
-				}
-			}
+	text, file := job.error, ""
+	notes: []string
+	if job.ok {
+		result := job.ragdoll.result
+		file, notes = result.model_file, result.notes
+		if job.ragdoll.full {
+			text = fmt.tprintf("Saved %s with %s", filepath.base(file), presenters.plural(job.ragdoll.limbs, "limb", "limbs"))
+		} else {
+			text = fmt.tprintf("Saved the ragdoll in %s", filepath.base(file))
 		}
-		return
 	}
-	result := job.ragdoll.result
-	if banner(.Success) {
-		glyph(.Success)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Wrote the ragdoll into %s", filepath.base(result.model_file)))
-			// A new model's meshes, clips and textures lie in a folder of its own.
-			inside := 0
-			for f in result.files {
-				if filepath.dir(f.path) != filepath.dir(result.model_file) {
-					inside += 1
-					continue
-				}
-				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("ragdoll-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
-			}
-			if inside > 0 {
-				muted(fmt.tprintf("and %s beside it: its mesh, clips, materials and textures", presenters.plural(inside, "file", "files")), SIZE_SMALL)
-			}
-			for n in result.notes {
-				label(n, t.text_muted, SIZE_SMALL)
-			}
-			if row() {
-				if button("ragdoll-result-show", show_in_file_manager_label()) {
-					open_path(filepath.dir(result.model_file))
-				}
-				if button("ragdoll-result-copy-path", "Copy path") {
-					copy_text(result.model_file)
-				}
-				if button("ragdoll-result-dismiss", "Dismiss") {
-					job_drop(&s.written)
-				}
-			}
-		}
+	if result_notice("ragdoll-result", job.ok, text, file, notes, {.Sway, .Gibs, .Anim_Check}, &job.saved) {
+		job_drop(&s.written)
 	}
 }
 
 @(private = "file")
 ragdoll_side :: proc(docked: bool) {
 	s := &app.ragdoll
-	if clay.UI(clay.ID("ragdoll-side"))(mesh_dock()) {
-		if at := ragdoll_hitbox(); s.fitted && s.list == .Hitboxes && at >= 0 {
-			if disclosure("ragdoll-hitbox-section", "Selected hitbox", &s.closed.body) {
-				ragdoll_hitbox_editor(s.ragdoll.hitboxes[at])
+	session := ragdoll_session()
+	if session == nil {
+		return
+	}
+	if side_panel("ragdoll-side") {
+		if side_page("ragdoll-page", "Bodies and hitboxes", s.fitted && !docked) {
+			ragdoll_bodies_panel()
+		} else if side_scroll("ragdoll-settings") {
+			if s.fitted && !docked {
+				bodies := s.ragdoll.bodies
+				chosen := s.list == .Bodies && s.selected >= 0 && s.selected < len(bodies)
+				if step := side_page_row("ragdoll-page", "Bodies", chosen ? fmt.tprintf("%s (%d of %d)", bodies[s.selected].name, s.selected + 1, len(bodies)) : fmt.tprint(len(bodies))); step != 0 && len(bodies) > 0 {
+					s.list = .Bodies
+					s.selected = clamp(s.selected + step, 0, len(bodies) - 1)
+				}
+			}
+			if at := ragdoll_hitbox(); s.fitted && s.list == .Hitboxes && at >= 0 {
+				if disclosure("ragdoll-hitbox-section", s.ragdoll.hitboxes[at].key, &s.closed.body, remember = false) {
+					ragdoll_hitbox_editor(s.ragdoll.hitboxes[at])
+				}
+			}
+			if s.fitted && s.list == .Bodies && s.selected >= 0 && s.selected < len(s.ragdoll.bodies) {
+				if disclosure("ragdoll-body-section", s.ragdoll.bodies[s.selected].name, &s.closed.body, remember = false) {
+					ragdoll_body_editor(s.selected)
+				}
+			}
+			if disclosure("ragdoll-fit-section", "Ragdoll", &s.closed.fit) {
+				ragdoll_fit_panel()
+			}
+			if disclosure("ragdoll-fine-section", "Fine-tune", &s.closed.fine) {
+				ragdoll_fine_panel()
+			}
+			if disclosure("ragdoll-model-section", "Model", &s.closed.model) {
+				ragdoll_model_panel()
 			}
 		}
-		if s.fitted && s.list == .Bodies && s.selected >= 0 && s.selected < len(s.ragdoll.bodies) {
-			if disclosure("ragdoll-body-section", "Selected body", &s.closed.body) {
-				ragdoll_body_editor(s.selected)
+		if side_foot() {
+			ragdoll_result()
+			vmdl := session.source.kind == .VMDL
+			mode := int(s.output_mode)
+			if save_place("ragdoll-output", &s.output, .Ragdoll_Output, vmdl ? &mode : nil) {
+				s.output_mode = Ragdoll_Output_Mode(mode)
 			}
-		}
-		if s.fitted && !docked && disclosure("ragdoll-bodies-section", "Bodies and hitboxes", &s.closed.bodies) {
-			ragdoll_bodies_panel(false)
-		}
-		if disclosure("ragdoll-fit-section", "Fit", &s.closed.fit) {
-			ragdoll_fit_panel()
-		}
-		if disclosure("ragdoll-output-section", "Output", &s.closed.output) {
-			ragdoll_output_panel()
-		}
-		if s.path != "" && disclosure("ragdoll-model-section", "Model", &s.closed.model) {
-			ragdoll_model_panel()
+			foot_state(busy = s.writing != nil || s.stale || s.changed)
+			if main_button("ragdoll-write", "Save ragdoll", enabled = ragdoll_blocked() == "" && s.writing == nil) {
+				ragdoll_write_start(full = s.limbs)
+			}
 		}
 	}
 }
@@ -1145,192 +1141,147 @@ ragdoll_side :: proc(docked: bool) {
 @(private = "file")
 ragdoll_model_panel :: proc() {
 	s := &app.ragdoll
-	t := ui.theme
-	if column(SPACE_2) {
-		path_line("ragdoll-path", s.path, t.text)
-		if s.opening != nil {
-			progress_bar(-1)
-			return
-		}
-		session := ragdoll_session()
-		if session == nil {
-			return
-		}
-		limits := session.reference.source != "" ? filepath.base(session.reference.source) : "Human (built-in)"
-		key_values({{"Bones", fmt.tprintf("%d", len(session.source.skeleton.bones))}, {"Limits from", limits}}, mono_values = false, label_width = 76)
-		if s.fitted {
-			key_values({
-				{"Fit", presenters.ragdoll_mode_text(s.ragdoll, session.preset)},
-				{"Coverage", fmt.tprintf("%.0f%% of skin", s.ragdoll.coverage * 100)},
-				{"Fitted in", fmt.tprintf("%.0f ms", s.fit_ms)},
-			}, mono_values = false, label_width = 76)
-		}
-		for n in session.notes {
-			label(n, t.text_muted, SIZE_SMALL)
-		}
-		if s.fitted {
-			for n in s.ragdoll.notes {
-				label(n, t.text_muted, SIZE_SMALL)
-			}
+	session := ragdoll_session()
+	rows := make([dynamic][]string, context.temp_allocator)
+	line :: proc(rows: ^[dynamic][]string, name, value: string) {
+		pair := make([]string, 2, context.temp_allocator)
+		pair[0], pair[1] = name, value
+		append(rows, pair)
+	}
+	line(&rows, "Bones", fmt.tprintf("%d", len(session.source.skeleton.bones)))
+	line(&rows, "Limits from", session.reference.source != "" ? filepath.base(session.reference.source) : "Human (built in)")
+	if s.fitted {
+		line(&rows, "Fit", presenters.ragdoll_mode_text(s.ragdoll, session.preset))
+		line(&rows, "Weight", fmt.tprintf("%.1f kg", s.ragdoll.total_mass))
+		line(&rows, "Covers", fmt.tprintf("%.0f%% of the skin", s.ragdoll.coverage * 100))
+	}
+	key_values(rows[:])
+	for n in session.notes {
+		muted(n, SIZE_SMALL)
+	}
+	if s.fitted {
+		for n in s.ragdoll.notes {
+			muted(n, SIZE_SMALL)
 		}
 	}
 }
 
 @(private = "file")
-RAGDOLL_MODES := [?]string{"Auto", "Humanoid", "Chains"}
+RAGDOLL_MODES := [?]string{"Auto", "Person", "Other"}
 @(private = "file")
 RAGDOLL_REFERENCES := [?]string{"Human", "Citizen"}
 
 @(private = "file")
 ragdoll_fit_panel :: proc() {
 	s := &app.ragdoll
-	t := ui.theme
-	if column(SPACE_2) {
-		if row() {
-			label("Bodies", t.text, SIZE_SMALL, .Semibold, .None)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("ragdoll-defaults", "Defaults", size = SIZE_SMALL) {
-				s.mode, s.capsules, s.hitboxes = .Auto, false, true
-				ragdoll_forget()
-				s.surface = ""
-				s.own = ragdoll_session() != nil && len(ragdoll_session().own_hitboxes) > 0
-				field_set(&s.density, RAGDOLL_DENSITY_TEXT)
-				field_set(&s.mass, "")
-				field_set(&s.percentile, "70")
-				s.stale = true
-			}
+	session := ragdoll_session()
+	label("Made for", ui.theme.text, SIZE_SMALL, wrap = .None)
+	{
+		mode := int(s.mode)
+		modes := RAGDOLL_MODES
+		if s.fitted && s.mode == .Auto {
+			modes[0] = s.ragdoll.humanoid ? "Auto: person" : "Auto: other"
 		}
-		if column(SPACE_1) {
-			mode := int(s.mode)
-			if segmented("ragdoll-mode", RAGDOLL_MODES[:], &mode) {
-				s.mode = domain.Ragdoll_Mode(mode)
-				// Chain and role fits do not have the same bodies.
-				ragdoll_forget()
-				s.stale = true
-			}
-			muted("Humanoid fits by role. Chains fits each skinned bone separately.", SIZE_SMALL)
-		}
-		if column(SPACE_1) {
-			label("Joint limits from", t.text, SIZE_SMALL, .Semibold, .None)
-			reference := int(s.reference)
-			if segmented("ragdoll-reference", RAGDOLL_REFERENCES[:], &reference) {
-				s.reference = usecases.Ragdoll_Reference_Choice(reference)
-				if s.path != "" {
-					ragdoll_read(s.path, again = true)
-				}
-			}
-		}
-		session := ragdoll_session()
-		if session != nil {
-			first := len(session.own_surfaces) + len(session.own_hitboxes) > 0 ? "As in the model" : "Default: flesh"
-			if surface, picked := ragdoll_surface("ragdoll-surface", s.surface, first); picked {
-				s.surface = surface
-				s.changed = true
-			}
-			muted("What every body and hitbox is made of. It sets the sounds and effects of hits, not the weight.", SIZE_SMALL)
-		}
-		if mesh_number("ragdoll-density", "Density (kg/m³)", &s.density, domain.RAGDOLL_DENSITY, 5, 1, 20000) {
+		if choices("ragdoll-mode", modes[:], &mode, 3) {
+			s.mode = domain.Ragdoll_Mode(mode)
+			// Chain and role fits do not have the same bodies.
+			ragdoll_edits_clear()
 			s.stale = true
 		}
-		if row() {
-			label("Total mass (kg)", t.text_muted, SIZE_SMALL)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if field("ragdoll-mass", &s.mass, "By density", width = 104) {
-				s.stale = true
-			}
-		}
-		if mesh_number("ragdoll-percentile", "Skin inside each shape (%)", &s.percentile, 70, 1, 50, 100) {
-			s.stale = true
-		}
-		muted("Leave mass blank to use density. The Human uses 900 kg/m³.", SIZE_SMALL)
-		if _, problem := ragdoll_options(); problem != "" {
-			if row(SPACE_2) {
-				glyph(.Error, SIZE_SMALL)
-				label(problem, t.text, SIZE_SMALL)
-			}
-		}
-		if row() {
-			label("Capsules only", t.text, SIZE_SMALL)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if toggle("ragdoll-capsules", &s.capsules) {
-				s.stale = true
-			}
-		}
-		if row() {
-			label("Hitboxes", t.text, SIZE_SMALL)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if toggle("ragdoll-hitboxes", &s.hitboxes) {
-				s.stale = true
-			}
-		}
-		if s.hitboxes && session != nil && len(session.own_hitboxes) > 0 {
+		tip("A person gets a body for each part. Any other animal or thing gets one for each bone with skin.")
+	}
+	first := len(session.own_surfaces) + len(session.own_hitboxes) > 0 ? "As in the model" : "flesh"
+	if surface, picked := ragdoll_surface("ragdoll-surface", s.surface, first); picked {
+		s.surface = surface
+		s.changed = true
+	}
+	tip("The sounds and effects of hits. Not the weight.")
+	if check("ragdoll-hitboxes", "Hitboxes", &s.hitboxes, hint = "So shots and blows find the head, chest, arms and legs.") {
+		s.stale = true
+	}
+	if s.hitboxes && len(session.own_hitboxes) > 0 {
+		if property_row("From") {
 			from := s.own ? 0 : 1
-			if segmented("ragdoll-hitboxes-from", {"The model's", "Fit new"}, &from) {
+			if choices("ragdoll-hitboxes-from", {"The model", "New ones"}, &from) {
 				s.own = from == 0
 				clear(&s.changes)
 				s.hitbox, s.tags_of = "", ""
 				s.stale = true
 			}
-			muted(s.own ? "Keeps the hitboxes the model has, with your changes." : "Replaces the model's hitboxes with new ones, tagged as the Human's.", SIZE_SMALL)
+			tip("The model's own keep your changes. New ones are tagged as the s&box Human's.")
 		}
+	}
+	_ = check("ragdoll-full-body", "Limbs that come off", &s.limbs, hint = "Adds joints for each limb, the pieces that come off and a list of the limbs.")
+}
+
+// What a good default makes few people change.
+@(private = "file")
+ragdoll_fine_panel :: proc() {
+	s := &app.ragdoll
+	if property_row("Joint limits") {
+		reference := int(s.reference)
+		if choices("ragdoll-reference", RAGDOLL_REFERENCES[:], &reference) {
+			s.reference = usecases.Ragdoll_Reference_Choice(reference)
+			if s.path != "" {
+				ragdoll_read(s.path, again = true)
+			}
+		}
+		tip("How far each joint bends is taken from this s&box character.")
+	}
+	if property_row("Weight (kg)") {
+		if field("ragdoll-mass", &s.mass, "By density") {
+			s.stale = true
+		}
+	}
+	if strings.trim_space(field_text(&s.mass)) == "" {
+		if mesh_number("ragdoll-density", "Density (kg/m³)", &s.density, domain.RAGDOLL_DENSITY, 5, 1, 20000) {
+			s.stale = true
+		}
+		tip("The s&box Human has 900.")
+	}
+	if mesh_number("ragdoll-percentile", "Skin inside (%)", &s.percentile, 70, 1, 50, 100) {
+		s.stale = true
+	}
+	tip("How much of a part's skin its shape holds. Less is thinner.")
+	if check("ragdoll-capsules", "Capsules only", &s.capsules) {
+		s.stale = true
+	}
+	if link("ragdoll-defaults", "Back to the defaults", size = SIZE_SMALL) {
+		s.mode, s.capsules, s.hitboxes = .Auto, false, true
+		ragdoll_edits_clear()
+		s.surface = ""
+		s.own = len(ragdoll_session().own_hitboxes) > 0
+		field_set(&s.density, RAGDOLL_DENSITY_TEXT)
+		field_set(&s.mass, "")
+		field_set(&s.percentile, "70")
+		s.stale = true
 	}
 }
 
 @(private = "file")
-ragdoll_bodies_panel :: proc(docked: bool) {
+ragdoll_bodies_panel :: proc() {
 	s := &app.ragdoll
-	t := ui.theme
 	r := &s.ragdoll
 	about := int(s.list)
 	if segmented("ragdoll-list", {"Bodies", "Hitboxes"}, &about) {
 		ragdoll_show_list(Ragdoll_List(about))
 	}
-	list := clay.ID(s.list == .Hitboxes ? "ragdoll-hitbox-list" : "ragdoll-bodies")
-	if field("ragdoll-filter", &s.filter, "Filter by bone", path = true) {
-		if data := clay.GetScrollContainerData(list); data.found {
-			data.scrollPosition.y = 0
-		}
-	}
 	if s.list == .Hitboxes {
-		ragdoll_hitboxes_panel(list, docked)
+		ragdoll_hitboxes_panel()
 		return
 	}
-	indices, count, changed := mesh_list_keys(list, r.bodies[:], &s.filter, &s.selected)
-	if changed {
-		s.reveal = true
-		s.closed.body = false
-	}
-	if s.reveal && s.selected >= 0 {
-		s.reveal = !mesh_reveal(list, clay.ID("ragdoll-body", u32(s.selected)))
-	}
-	if clay.UI(list)({
-		layout = {sizing = {grow(), docked ? grow() : fixed(144)}, layoutDirection = .TopToBottom},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		if count == 0 {
-			muted("No matching bones", SIZE_SMALL)
+	of := list_of(r.bodies[:], "body", "bodies")
+	if v, open := list_open("ragdoll-body", &s.bodies, of, &s.selected); open {
+		cut := list_shared_start(&of)
+		for i in v.rows {
+			if list_entry(&v, i) {
+				b := &r.bodies[i]
+				list_name(&v, i, b.name[cut:], fmt.tprintf("%.1f kg", b.mass))
+			}
 		}
-		for n in 0 ..< count {
-			i := indices == nil ? n : indices[n]
-			b := &r.bodies[i]
-			id := clay.ID("ragdoll-body", u32(i))
-			if clicked(id) {
-				focus_on(list)
-				s.selected = s.selected == i ? -1 : i
-				s.closed.body = false
-			}
-			if clay.UI(id)(mesh_row(id, s.selected == i)) {
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(elide(b.name, .Mono, pxu(SIZE_SMALL), px(104)), t.text, SIZE_SMALL, .Mono, .None)
-				}
-				label(presenters.ragdoll_shape_name(b.shape), t.text_muted, SIZE_SMALL, wrap = .None)
-				if clay.UI()({layout = {sizing = {fixed(60), fit()}, childAlignment = {x = .Right}}}) {
-					label(fmt.tprintf("%.1f kg", b.mass), t.text_muted, SIZE_SMALL, .Mono, .None)
-				}
-			}
-			if hovered(id) {
-				tooltip(fmt.tprintf("%s · %s", b.name, presenters.ragdoll_size_text(b^)))
-			}
+		list_shut(&v)
+		if list_chosen(&v, &s.selected) {
+			s.closed.body = false
 		}
 	}
 }
@@ -1338,49 +1289,28 @@ ragdoll_bodies_panel :: proc(docked: bool) {
 // The hitboxes by name with their surfaces, those taken out, and a new one's
 // bone.
 @(private = "file")
-ragdoll_hitboxes_panel :: proc(list: clay.ElementId, docked: bool) {
+ragdoll_hitboxes_panel :: proc() {
 	s := &app.ragdoll
 	t := ui.theme
 	r := &s.ragdoll
 	if !s.hitboxes {
-		muted("Hitboxes are off. Turn them on under Fit.", SIZE_SMALL)
+		muted("Hitboxes are off. Turn them on at the right.", SIZE_SMALL)
 		return
 	}
 	at := ragdoll_hitbox()
-	indices, count, changed := mesh_list_keys(list, r.hitboxes, &s.filter, &at)
-	if changed {
-		ragdoll_select_hitbox(at)
-		s.reveal = true
-		s.closed.body = false
-	}
-	if s.reveal && at >= 0 {
-		s.reveal = !mesh_reveal(list, clay.ID("ragdoll-hitbox", u32(at)))
-	}
-	if clay.UI(list)({
-		layout = {sizing = {grow(), docked ? grow() : fixed(144)}, layoutDirection = .TopToBottom},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		if count == 0 {
-			muted(len(r.hitboxes) == 0 ? "No hitboxes" : "No matching bones", SIZE_SMALL)
+	of := List_Of{count = len(r.hitboxes), version = u64(uintptr(raw_data(r.hitboxes))), name = proc(_: rawptr, i: int) -> string {return app.ragdoll.ragdoll.hitboxes[i].key}, one = "hitbox", many = "hitboxes"}
+	if v, open := list_open("ragdoll-hitbox", &s.boxes, of, &at); open {
+		cut := list_shared_start(&of)
+		for i in v.rows {
+			if list_entry(&v, i) {
+				h := &r.hitboxes[i]
+				list_name(&v, i, h.key[cut:], h.surface)
+			}
 		}
-		for n in 0 ..< count {
-			i := indices == nil ? n : indices[n]
-			h := &r.hitboxes[i]
-			id := clay.ID("ragdoll-hitbox", u32(i))
-			if clicked(id) {
-				focus_on(list)
-				ragdoll_select_hitbox(at == i ? -1 : i)
-				s.closed.body = false
-			}
-			if clay.UI(id)(mesh_row(id, at == i)) {
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(elide(h.key, .Mono, pxu(SIZE_SMALL), px(136)), t.text, SIZE_SMALL, .Mono, .None)
-				}
-				label(elide(h.surface, .Regular, pxu(SIZE_SMALL), px(76)), t.text_muted, SIZE_SMALL, wrap = .None)
-			}
-			if hovered(id) {
-				tooltip(fmt.tprintf("%s · %s", h.key, h.tags != "" ? h.tags : "no tags"))
-			}
+		list_shut(&v)
+		if list_chosen(&v, &at) {
+			ragdoll_select_hitbox(at)
+			s.closed.body = false
 		}
 	}
 	for c, i in s.changes {
@@ -1388,7 +1318,7 @@ ragdoll_hitboxes_panel :: proc(list: clay.ElementId, docked: bool) {
 			continue
 		}
 		if row() {
-			label(elide(c.hitbox, .Mono, pxu(SIZE_SMALL), px(136)), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(elide(c.hitbox, .Regular, pxu(SIZE_SMALL), px(136)), t.text_muted, SIZE_SMALL, .Regular, .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if link("ragdoll-hitbox-restore", "Restore", index = u32(i), size = SIZE_SMALL) {
 				s.changes[i].edit.removed = false
@@ -1410,7 +1340,15 @@ ragdoll_hitboxes_panel :: proc(list: clay.ElementId, docked: bool) {
 		bones[i] = b.name
 	}
 	bone := -1
-	if ragdoll_choice("ragdoll-hitbox-add", bones, &bone, docked ? 224 : 264, "Add a hitbox on…") && bone >= 0 {
+	if suggest_field("ragdoll-hitbox-add", &s.adding, .Own, "Add a hitbox on a bone", bones) {
+		for name, i in bones {
+			if name == strings.trim_space(field_text(&s.adding)) {
+				bone = i
+			}
+		}
+	}
+	if bone >= 0 {
+		field_set(&s.adding, "")
 		key := domain.ragdoll_hitbox_key(r.hitboxes, fmt.tprintf("HB_%s", bones[bone]), ui.ctx.allocator)
 		for removed := true; removed; {
 			// Nor the name of one taken out, which can come back.
@@ -1425,52 +1363,47 @@ ragdoll_hitboxes_panel :: proc(list: clay.ElementId, docked: bool) {
 		append(&s.changes, usecases.Ragdoll_Hitbox_Change{hitbox = key, add_on = strings.clone(bones[bone], ui.ctx.allocator)})
 		s.hitbox = key
 		s.changed, s.reveal, s.closed.body = true, true, false
-		field_set(&s.filter, "")
+		field_set(&s.bodies.filter, "")
+				field_set(&s.boxes.filter, "")
 		windows[.Ragdoll].again = true
 	}
 }
 
-// A drop-down of this window; one is open at a time.
-@(private = "file")
-ragdoll_choice :: proc(id: string, choices: []string, selected: ^int, width: f32, face := "") -> (changed: bool) {
-	s := &app.ragdoll
-	opener := clay.ID(id).id
-	open := s.choice_open == opener
-	was := open
-	changed = choice_menu(&s.choice_list, id, &open, choices, selected, width, face = face)
-	if open != was {
-		s.choice_open = open ? opener : 0
-	}
-	return
-}
-
-// The surface of something: a row that lists the install's and the project's,
-// first the one it has when none is picked ("").
+// The surface of something: the install's and the project's, and first the one
+// it has while none is picked ("").
 @(private = "file")
 ragdoll_surface :: proc(id: string, surface, first: string) -> (picked: string, changed: bool) {
-	session := ragdoll_session()
-	choices := make([]string, len(session.surfaces) + 1, context.temp_allocator)
-	choices[0] = first
-	copy(choices[1:], session.surfaces)
-	at := -1
-	if surface == "" {
-		at = 0
-	}
-	for name, i in session.surfaces {
-		if name == surface {
-			at = i + 1
+	s := &app.ragdoll
+	f := &s.surface_field
+	eid := clay.ID(id)
+	// One field for them all: it holds what was typed only while it has the keys.
+	if s.surface_in != eid.id {
+		if ui.focus == eid.id {
+			s.surface_in = eid.id
+			field_set(f, surface)
+			f.anchor = 0
 		}
+	} else if ui.focus != eid.id && strings.trim_space(field_text(f)) == surface {
+		s.surface_in = 0
 	}
-	if row(SPACE_2) {
-		if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
-			label("Surface", ui.theme.text_muted, SIZE_SMALL, wrap = .None)
-		}
-		changed = ragdoll_choice(id, choices, &at, 192, surface)
+	resting: Field
+	if s.surface_in != eid.id {
+		resting.text = make([dynamic]u8, context.temp_allocator)
+		append(&resting.text, surface)
+		f = &resting
+	}
+	if property_row("Surface") {
+		changed = suggest_field(id, f, .Own, first, ragdoll_session().surfaces)
 	}
 	if !changed {
 		return surface, false
 	}
-	return at <= 0 ? "" : strings.clone(session.surfaces[at - 1], ui.ctx.allocator), true
+	// Half a name is none yet.
+	typed := strings.trim_space(field_text(f))
+	if typed != "" && !slice.contains(ragdoll_session().surfaces, typed) {
+		return surface, false
+	}
+	return strings.clone(typed, ui.ctx.allocator), true
 }
 
 @(private = "file")
@@ -1488,28 +1421,18 @@ ragdoll_mirror_row :: proc(other: string) {
 	if other == "" {
 		return
 	}
-	if row() {
-		label("Same on the other side", ui.theme.text, SIZE_SMALL)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		toggle("ragdoll-mirror", &app.ragdoll.mirror)
-	}
-	if app.ragdoll.mirror {
-		muted(fmt.tprintf("Also changes %s.", other), SIZE_SMALL)
-	}
+	_ = check("ragdoll-mirror", "Same on the other side", &app.ragdoll.mirror, hint = fmt.tprintf("Also changes %s", other))
 }
 
 // The selected hitbox's surface, tags, size and place.
 @(private = "file")
 ragdoll_hitbox_editor :: proc(h: domain.Ragdoll_Hitbox) {
 	s := &app.ragdoll
-	t := ui.theme
 	edit := ragdoll_hitbox_edit(h.key)
 	if column(SPACE_2) {
-		label(break_long_words(h.key, .Mono, pxu(SIZE_SMALL), px(252)), t.text, SIZE_SMALL, .Mono)
-		muted(fmt.tprintf("%s · %s", presenters.ragdoll_shape_name(h.shape), presenters.ragdoll_hitbox_size(h)), SIZE_SMALL)
+		muted(fmt.tprintf("%s · %s", presenters.ragdoll_shape_name(h.shape), presenters.ragdoll_hitbox_size(h, s.ragdoll.unit_meters)), SIZE_SMALL)
 		changed := false
-		first := edit.surface == "" ? fmt.tprintf("Default: %s", h.surface) : "Default"
-		if surface, picked := ragdoll_surface("ragdoll-hitbox-surface", edit.surface, first); picked {
+		if surface, picked := ragdoll_surface("ragdoll-hitbox-surface", edit.surface, h.surface); picked {
 			edit.surface = surface
 			changed = true
 		}
@@ -1517,18 +1440,15 @@ ragdoll_hitbox_editor :: proc(h: domain.Ragdoll_Hitbox) {
 			s.tags_of = strings.clone(h.key, ui.ctx.allocator)
 			field_set(&s.tags, h.tags)
 		}
-		if row(SPACE_2) {
-			if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
-				label("Tags", t.text_muted, SIZE_SMALL, wrap = .None)
-			}
-			if field("ragdoll-hitbox-tags", &s.tags, "None", width = 192) {
+		if property_row("Tags") {
+			if field("ragdoll-hitbox-tags", &s.tags, "None") {
 				// A comma would end them on the command line; s&box takes spaces.
 				tags, _ := strings.replace_all(field_text(&s.tags), ",", " ", context.temp_allocator)
 				edit.tags = strings.clone(strings.trim_space(tags), ui.ctx.allocator)
 				changed = true
 			}
+			tip("Your game tells a head shot from a leg shot by these.")
 		}
-		muted("Your game reads the tags to tell a head shot from a leg shot.", SIZE_SMALL)
 		if h.shape != .Sphere {
 			changed |= adjust("ragdoll-hitbox-length", "Length ×", &edit.length_scale, 1, 0.01, 0.1, 4)
 		}
@@ -1542,7 +1462,7 @@ ragdoll_hitbox_editor :: proc(h: domain.Ragdoll_Hitbox) {
 				changed = true
 			}
 		}
-		muted("Or drag the dots on it in the view: the middle moves it, the ends stretch it, the one beside it sets its radius.", SIZE_SMALL)
+		tip("Or drag the dots on it in the view: the middle moves it, the ends stretch it, the one beside it sets its radius.")
 		ragdoll_mirror_row(h.twin)
 		if row() {
 			if link("ragdoll-hitbox-reset", "Reset this hitbox", size = SIZE_SMALL) {
@@ -1567,9 +1487,8 @@ ragdoll_hitbox_editor :: proc(h: domain.Ragdoll_Hitbox) {
 @(private = "file")
 ragdoll_body_editor :: proc(i: int) {
 	s := &app.ragdoll
-	t := ui.theme
 	b := s.ragdoll.bodies[i]
-	edit := ragdoll_edit_for(b.name)
+	edit := ragdoll_body_edit(b.name)
 	joint := -1
 	for j, k in s.ragdoll.joints {
 		if j.child == i {
@@ -1577,11 +1496,9 @@ ragdoll_body_editor :: proc(i: int) {
 		}
 	}
 	if column(SPACE_2) {
-		label(break_long_words(b.name, .Mono, pxu(SIZE_SMALL), px(252)), t.text, SIZE_SMALL, .Mono)
-		muted(fmt.tprintf("%s · %s", presenters.ragdoll_shape_name(b.shape), presenters.ragdoll_size_text(b)), SIZE_SMALL)
+		muted(fmt.tprintf("%s · %s", presenters.ragdoll_shape_name(b.shape), presenters.ragdoll_size_text(b, s.ragdoll.unit_meters)), SIZE_SMALL)
 		changed := false
-		first := edit.surface == "" ? fmt.tprintf("Default: %s", b.surface) : "Default"
-		if surface, picked := ragdoll_surface("ragdoll-body-surface", edit.surface, first); picked {
+		if surface, picked := ragdoll_surface("ragdoll-body-surface", edit.surface, b.surface); picked {
 			edit.surface = surface
 			changed = true
 		}
@@ -1594,123 +1511,36 @@ ragdoll_body_editor :: proc(i: int) {
 				changed |= adjust("ragdoll-swing", "Swing (°)", &edit.swing, j.swing, 1, 1, 120)
 				changed |= adjust("ragdoll-twist", "Twist (°)", &edit.twist, j.twist_max, 1, 1, 120)
 			case .Hinge:
-				changed |= adjust("ragdoll-flex", "Flexion (°)", &edit.flex_max, j.max_angle + j.rest_bend, 1, 1, 175)
+				changed |= adjust("ragdoll-flex", "Bends (°)", &edit.flex_max, j.max_angle + j.rest_bend, 1, 1, 175)
 			}
 		} else {
-			muted("The root body: it has no joint above it.", SIZE_SMALL)
+			muted("The first body. It hangs on no other, so it has no joint.", SIZE_SMALL)
 		}
 		if field_text(&s.mass_bone) != b.name {
 			field_set(&s.mass_bone, b.name)
 			field_set(&s.body_mass, edit.mass > 0 ? fmt.tprintf("%g", edit.mass) : "")
 		}
-		if row(SPACE_2) {
-			if clay.UI()({layout = {sizing = {fixed(80), fit()}}}) {
-				label("Mass", t.text, SIZE_SMALL, wrap = .None)
+		if property_row("Weight (kg)") {
+			if field("ragdoll-body-mass", &s.body_mass, fmt.tprintf("%.1f", b.mass)) {
+				v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.body_mass)))
+				edit.mass = ok && v > 0 ? v : 0
+				changed = true
 			}
-			if clay.UI()({layout = {sizing = {fixed(96), fit()}}}) {
-				if field("ragdoll-body-mass", &s.body_mass, fmt.tprintf("%.1f", b.mass), width = 96) {
-					v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.body_mass)))
-					edit.mass = ok && v > 0 ? v : 0
-					changed = true
-				}
-			}
-			label("kg", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 		twin := b.twin >= 0 ? s.ragdoll.bodies[b.twin].name : ""
 		ragdoll_mirror_row(twin)
 		if link("ragdoll-body-reset", "Reset this body", size = SIZE_SMALL) {
-			edit^ = {}
+			edit = {}
 			field_set(&s.mass_bone, "")
 			changed = true
 		}
 		if changed {
+			ragdoll_body_set(b.name, edit)
 			if s.mirror && twin != "" {
-				// edit may move as the other's is made.
-				made := edit^
-				ragdoll_edit_for(twin)^ = made
+				ragdoll_body_set(twin, edit)
 			}
 			s.changed = true
 		}
 	}
 }
 
-@(private = "file")
-ragdoll_output_panel :: proc() {
-	s := &app.ragdoll
-	t := ui.theme
-	session := ragdoll_session()
-	if column(SPACE_2) {
-		vmdl_source := session != nil && session.source.kind == .VMDL
-		if vmdl_source {
-			mode := int(s.output_mode)
-			if segmented("ragdoll-output-mode", {"Into the model", "New model"}, &mode) {
-				s.output_mode = Ragdoll_Output_Mode(mode)
-			}
-		}
-		if vmdl_source && s.output_mode == .Into_Model {
-			muted("Backs up the model, then replaces its physics bodies, joints and hitboxes.", SIZE_SMALL)
-			return
-		}
-		label("New model", t.text_muted, SIZE_SMALL, wrap = .None)
-		if row() {
-			_ = field("ragdoll-output", &s.output, "model_ragdoll.vmdl", path = true)
-			if button("ragdoll-output-choose", "Choose…") {
-				dialog_save_file(.Ragdoll_Output)
-			}
-		}
-		if vmdl_source {
-			muted("Save in the same project. The new model uses the original as a prefab.", SIZE_SMALL)
-		} else {
-			muted("Includes the mesh, materials, textures and clips.", SIZE_SMALL)
-		}
-	}
-}
-
-// A horizontal slider from 0 to 1: drag or click on it, or the arrow keys
-// while it has the focus. Reports a changed value.
-slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
-	t := ui.theme
-	eid, knob := clay.ID(id), clay.ID(id, 1)
-	focused := focusable(eid)
-	// At an end half of the knob is outside the slider.
-	if ui.pressed && (hovered(eid) || hovered(knob)) {
-		ui.slider_drag = eid.id
-		focus_on(eid)
-	}
-	if !ui.down {
-		ui.slider_drag = 0
-	}
-	value = clamp(fraction, 0, 1)
-	if ui.slider_drag == eid.id {
-		if data := clay.GetElementData(eid); data.found && data.boundingBox.width > 0 {
-			value = clamp((ui.pointer.x - data.boundingBox.x) / data.boundingBox.width, 0, 1)
-			changed = true
-		}
-	}
-	if focused {
-		if key_pressed(sdl.K_RIGHT) {
-			value, changed = min(value + 0.05, 1), true
-		}
-		if key_pressed(sdl.K_LEFT) {
-			value, changed = max(value - 0.05, 0), true
-		}
-	}
-	if clay.UI(eid)({
-		layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childAlignment = {y = .Center}},
-		border = focused ? {color = t.focus, width = clay.BorderOutside(pxu(FOCUS_RING))} : {},
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-	}) {
-		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.border, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-			if clay.UI()({layout = {sizing = {clay.SizingPercent(value), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {
-				if clay.UI(knob)({
-					layout = {sizing = {fixed(12), fixed(12)}},
-					floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .RightCenter}, clipTo = .AttachedParent},
-					backgroundColor = t.accent,
-					cornerRadius = clay.CornerRadiusAll(px(6)),
-					border = {color = t.surface, width = clay.BorderOutside(2)},
-				}) {}
-			}
-		}
-	}
-	return
-}

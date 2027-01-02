@@ -40,6 +40,9 @@ Hold_Item :: struct {
 	placed:  weapon.XForm,
 	held:    [weapon.Character_Kind]hold.Item,
 	has:     bit_set[weapon.Character_Kind],
+	// What is done with it, and whether it is taken the other way round.
+	what:    hold.What,
+	round:   bool,
 	notes:   []string,
 	// What s&box says of it can move by itself.
 	parts:   []Hold_Part,
@@ -58,8 +61,9 @@ Hold_Part :: struct {
 BOX_THICKNESS :: f32(6.5)
 
 // to is the item's file; what has to be made of the model is written beside it.
-hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kind) = nil, type: Maybe(weapon.Weapon_Type) = nil, allocator := context.allocator, engine := "") -> (item: Hold_Item, error: string) {
+hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kind) = nil, type: Maybe(weapon.Weapon_Type) = nil, allocator := context.allocator, engine := "", what := hold.What.None, round := false) -> (item: Hold_Item, error: string) {
 	context.allocator = allocator
+	item.what, item.round = what, round
 	item.name = strings.clone(filepath.stem(path))
 	item.grip = HOLD_GRIP
 	item.source = s.files.absolute_path(path, allocator)
@@ -68,11 +72,21 @@ hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kin
 	case ".fbx", ".glb", ".gltf":
 	case:
 		conversion: Conversion
-		conversion.source, error = retarget_open(s, path, context.temp_allocator, engine, static_meshes = true)
+		lower := strings.to_lower(path, context.temp_allocator)
+		if compiled := strings.has_suffix(lower, ".vmdl_c"); compiled {
+			// s&box's own things come without their sources.
+			found: bool
+			conversion.source, found, error = compiled_model_reading(s, path[:len(path) - 2], context.temp_allocator)
+			if error == "" && !found {
+				error = fmt.tprintf("Cannot read %s.", filepath.base(path))
+			}
+		} else {
+			conversion.source, error = retarget_open(s, path, context.temp_allocator, engine, static_meshes = true)
+		}
 		if error != "" {
 			return item, strings.clone(error)
 		}
-		if strings.equal_fold(filepath.ext(path), ".vmdl") {
+		if strings.has_suffix(lower, ".vmdl") || strings.has_suffix(lower, ".vmdl_c") {
 			// Whatever its mesh files say, a model is in inches.
 			conversion.source.skeleton.unit_meters = .0254
 		}
@@ -149,6 +163,17 @@ hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kin
 				out.use_at = {out.low.x * .5, 0, out.high.z}
 			}
 		}
+		if what == .Carry_Both {
+			between_palms(out, right, left)
+			out.heavy, out.has_trigger = true, false
+		}
+		if what != .None {
+			bvh := weapon.weapon_bvh(a)
+			hold.take_up(out, what, &bvh, &session.rig, weapon.rotate(item.placed.rot, {0, 0, 1}), weapon.rotate(item.placed.rot, {0, -1, 0}), round)
+			if what == .Carry_Both {
+				out.heavy = true
+			}
+		}
 		if !out.has[.Main] {
 			append(&notes, fmt.aprintf("No place for a hand was found for the %s.", weapon.CHARACTER_NAMES[kind]))
 			continue
@@ -160,6 +185,34 @@ hold_item_prepare :: proc(s: Services, path, to: string, use: Maybe(hold.Use_Kin
 		return item, "No place for a hand was found on this item."
 	}
 	return item, ""
+}
+
+// Sets the item that lies at path up for what is done with it, as a tile of the
+// window or --action does. The motion then says when: what was set by hand for
+// one that is done otherwise goes.
+hold_item_take_up :: proc(s: Services, path: string, what: hold.What, round := false, allocator := context.allocator, engine := "") -> (item: Hold_Item, error: string) {
+	old: Hold_Item
+	if old, error = hold_item_read(s, path, allocator); error != "" {
+		return
+	}
+	// Of what it was made of, it is made again; a model made of it is enough.
+	from := s.files.kind(old.source) == .File ? old.source : old.mesh
+	if item, error = hold_item_prepare(s, from, path, allocator = allocator, engine = engine, what = what, round = round); error != "" {
+		return
+	}
+	item.name, item.source, item.parts = old.name, old.source, old.parts
+	if !s.files.write_file(path, transmute([]byte)hold_item_text(&item, context.temp_allocator)) {
+		error = fmt.aprintf("Cannot write %s.", path, allocator = allocator)
+	}
+	return
+}
+
+// What a document keeps when its item is used for something else: the pieces
+// are found again and the hands are where the new grip has them.
+hold_document_renew :: proc(d: ^hold.Document) {
+	d.blocks, d.moments = nil, nil
+	d.adjust = {}
+	d.front, d.upright = 0, nil
 }
 
 // The same hold by the other hand: everything mirrored across the item's
@@ -252,7 +305,11 @@ put_xform :: proc(b: ^strings.Builder, x: weapon.XForm) {
 
 hold_item_text :: proc(item: ^Hold_Item, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
-	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Grip\": %d,\n  \"Kept\": %d,\n  \"Name\": ", HOLD_VERSION, item.grip, item.kept ? 1 : 0)
+	fmt.sbprintf(&b, "{{\n  \"Version\": %d,\n  \"Grip\": %d,\n  \"Kept\": %d,\n", HOLD_VERSION, item.grip, item.kept ? 1 : 0)
+	if item.what != .None {
+		fmt.sbprintf(&b, "  \"Action\": \"%s\",\n  \"Round\": %d,\n", hold.WHATS[item.what].id, item.round ? 1 : 0)
+	}
+	strings.write_string(&b, "  \"Name\": ")
 	put_json_text(&b, item.name)
 	strings.write_string(&b, ",\n  \"Source\": ")
 	put_json_text(&b, item.source)
@@ -271,6 +328,15 @@ hold_item_text :: proc(item: ^Hold_Item, allocator := context.allocator) -> stri
 		put(&b, h.slide[0], h.slide[1])
 		fmt.sbprintf(&b, ",\n      \"Hands\": %d,\n      \"Use\": \"%s\",\n      \"UseAt\": ", h.heavy ? 2 : 1, hold.USE_IDS[h.use])
 		put(&b, h.use_at.x, h.use_at.y, h.use_at.z)
+		if h.what != .None {
+			for side in weapon.Side {
+				q := h.use_turn[side]
+				strings.write_string(&b, side == .Left ? ",\n      \"UseTurnLeft\": " : ",\n      \"UseTurnRight\": ")
+				put(&b, q.x, q.y, q.z, q.w)
+			}
+			strings.write_string(&b, ",\n      \"UseOff\": ")
+			put(&b, h.use_off.x, h.use_off.y, h.use_off.z)
+		}
 		strings.write_string(&b, ",\n      \"Sight\": ")
 		put(&b, h.sight.x, h.sight.y, h.sight.z)
 		strings.write_string(&b, ",\n      \"Low\": ")
@@ -438,6 +504,8 @@ hold_item_read :: proc(s: Services, path: string, allocator := context.allocator
 	item.mesh = strings.clone(text_of(o, "Mesh"))
 	item.grip = int(number(o, "Grip", 1))
 	item.kept = number(o, "Kept", 0) > 0
+	item.what, _ = hold.what_from(text_of(o, "Action"))
+	item.round = number(o, "Round", 0) > 0
 	// Moved with its project.
 	if s.files.kind(item.mesh) != .File {
 		if beside := join({filepath.dir(path), filepath.base(item.mesh)}, context.temp_allocator); s.files.kind(beside) == .File {
@@ -474,6 +542,15 @@ hold_item_read :: proc(s: Services, path: string, allocator := context.allocator
 		for id, use in hold.USE_IDS {
 			if id == text_of(h, "Use") {
 				out.use = use
+			}
+		}
+		if item.what != .None {
+			turns: [weapon.Side][4]f32
+			if floats(h, "UseTurnLeft", turns[.Left][:]) && floats(h, "UseTurnRight", turns[.Right][:]) && floats(h, "UseOff", v[:]) {
+				out.what, out.use_off = item.what, v
+				for q, side in turns {
+					out.use_turn[side] = weapon.q_normalize(weapon.quat(q[0], q[1], q[2], q[3]))
+				}
 			}
 		}
 		for side in weapon.Side {
@@ -1042,7 +1119,7 @@ hold_session_fit :: proc(s: Services, session: ^Hold_Session, allocator := conte
 // character that holds it, and takes the setting back out of this one's document.
 hold_item_keep :: proc(s: Services, session: ^Hold_Session, which: int, allocator := context.allocator) -> (error: string) {
 	if session.with != "" {
-		return strings.clone("Two carry it by its ends, not by its grips. Choose Nobody beside it first.", allocator)
+		return strings.clone("Two carry it by its ends, not by its grips. In s&box, press Carried with and choose Nobody first.", allocator)
 	}
 	path := which == 0 ? session.item_path : session.other.item_path
 	document := which == 0 ? &session.document : &session.other.document
@@ -1164,7 +1241,7 @@ item_held :: proc(s: Services, session: ^Hold_Session, path: string, item: ^Hold
 		if item.grip < HOLD_GRIP && !item.kept && s.files.kind(item.mesh) == .File {
 			// Prepared by an older Toolgun: the same item again, used as it was.
 			// Without its model what is there goes on.
-			fresh, again := hold_item_prepare(s, item.mesh, path, item.held[session.character].use, allocator = allocator)
+			fresh, again := hold_item_prepare(s, item.mesh, path, item.what == .None ? item.held[session.character].use : nil, allocator = allocator, what = item.what, round = item.round)
 			if again == "" && item.has <= fresh.has {
 				fresh.name, fresh.source, fresh.parts = item.name, item.source, item.parts
 				item^ = fresh

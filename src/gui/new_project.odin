@@ -123,7 +123,7 @@ new_project_screen :: proc() {
 		title("New project")
 		if !has_engine {
 			body("Choose an s&box install to load project templates.")
-			if button("new-install", "Open Install", .Primary) {
+			if button("new-install", "Open s&box install", .Primary) {
 				go(.Install)
 			}
 			return
@@ -198,7 +198,7 @@ new_template_list :: proc(templates: []domain.Template, width: f32, split: bool)
 		}
 	}
 	current := templates[s.template]
-	label(break_long_words(current.name, .Mono, pxu(SIZE_SMALL), px(width)), t.text_muted, SIZE_SMALL, .Mono)
+	label(break_long_words(current.name, .Regular, pxu(SIZE_SMALL), px(width)), t.text_muted, SIZE_SMALL, .Regular)
 	if current.description != "" {
 		body(break_long_words(current.description, .Regular, pxu(SIZE_BODY), px(width)))
 	}
@@ -237,7 +237,7 @@ new_project_form :: proc(template: domain.Template, width: f32) {
 	if s.plan.sbproj != "" {
 		if column(SPACE_1) {
 			section_label("Project file")
-			label(break_long_words(s.plan.sbproj, .Mono, pxu(SIZE_SMALL), px(width)), ui.theme.text, SIZE_SMALL, .Mono)
+			label(break_long_words(s.plan.sbproj, .Regular, pxu(SIZE_SMALL), px(width)), ui.theme.text, SIZE_SMALL, .Regular)
 		}
 	}
 	ready := usecases.plan_ok(s.plan) && s.creating == nil

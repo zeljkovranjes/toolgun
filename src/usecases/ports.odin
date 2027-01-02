@@ -108,6 +108,19 @@ Processes :: struct {
 	// Starts a program that is written to and read from line by line until it
 	// is closed. error is the system's reason.
 	converse:    proc(command: []string, working_directory: string) -> (conversation: Conversation, error: string),
+	// Starts a program that is fed bytes until it is closed (pictures, to a
+	// video encoder). error is the system's reason.
+	feed:        proc(command: []string) -> (feed: Feed, error: string),
+}
+
+// A running program that takes bytes and says little: what it says is read
+// when it is closed.
+Feed :: struct {
+	data:  rawptr,
+	// False once the program has stopped reading.
+	write: proc(data: rawptr, bytes: []byte) -> bool,
+	// Ends its input and waits for it: how it ended and what it said.
+	close: proc(data: rawptr, allocator: runtime.Allocator) -> (exit_code: int, said: string),
 }
 
 // A running program that answers lines with lines.
@@ -246,4 +259,6 @@ Services :: struct {
 	steam:     Steam,
 	inference: Inference,
 	ripper:    Unity_Ripper,
+	// What the user says of files that do not state their units.
+	unit:      domain.Unit_Said,
 }

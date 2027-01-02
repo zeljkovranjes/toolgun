@@ -61,7 +61,7 @@ sway_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&edits, edit)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"to", "engine"}, 1, {"no-backup", "dry-run", "json", "timing", "clear"})
+	parsed, error, ok := parse_arguments(rest[:], {"to", "engine"}, 1, {"no-backup", "dry-run", "json", "timing", "clear"}, others = {"set", "soft", "remove-soft"})
 	if !ok {
 		return usage_error(error)
 	}

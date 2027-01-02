@@ -57,7 +57,7 @@ publish_done_screen :: proc(job: ^Job) {
 		publish_picture_square(clay.ID("publish-done-picture"))
 		if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom, childAlignment = {x = .Center}}}) {
 			label(request.title, t.text, SIZE_TITLE, .Semibold, .None)
-			label(presenters.publish_address(request.org, request.ident), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(presenters.publish_address(request.org, request.ident), t.text_muted, SIZE_SMALL, .Regular, .None)
 			label(presenters.publish_sent_text(result), t.text_muted, SIZE_SMALL, wrap = .None)
 			if job.publish.collision != "" {
 				label(job.publish.collision, t.text_muted, SIZE_SMALL, wrap = .None)
@@ -90,7 +90,7 @@ publish_done_screen :: proc(job: ^Job) {
 				open_url(result.edit_url)
 			}
 		}
-		muted("The description, screenshots and tags are set there too.", SIZE_SMALL)
+		tip("The description, screenshots and tags are set there too.")
 		if button("publish-another", "Publish another") {
 			publish_another()
 		}

@@ -10,7 +10,6 @@ import sdl "vendor:sdl3"
 
 import "../domain"
 import "../formats/model"
-import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
 
@@ -78,10 +77,6 @@ SHAKE_SECONDS :: 3
 SHAKE_SPEED :: 4
 @(private = "file")
 SWAY_STEP :: f32(1) / 240
-
-// The most clips listed at once.
-@(private = "file")
-CLIPS_SHOWN :: 80
 
 @(private = "file")
 STOCK_HUMAN :: "addons/citizen/Assets/models/citizen_human/human.vmdl"
@@ -704,86 +699,51 @@ sway_view_pose :: proc() {
 	view.pose_version += 1
 }
 
-// The preview's controls: the shake, and the clips to play.
-sway_play_panel :: proc() {
+// Under the view: a push to see it sway, and the clips to see it in.
+sway_play_strip :: proc() {
 	s := &app.sway
 	p := &s.play
-	t := ui.theme
-	if column(SPACE_2) {
-		if row() {
+	if clay.UI()(view_strip(true)) {
+		if p.motion == .None {
 			if button("sway-shake", "Shake") {
 				sway_shake()
 			}
 			if hovered(clay.ID("sway-shake")) {
-				tooltip("Pushes every swayed chain sideways and lets it settle.", .Regular)
+				tooltip("Pushes every swaying part sideways and lets it settle. s&box's own physics moves it a little differently.", .Regular)
 			}
-			if button("sway-stop", "Stop", enabled = p.motion != .None) {
-				sway_stop()
-			}
+		} else if button("sway-stop", "Stop") {
+			sway_stop()
 		}
 		rows := sway_clip_rows()
-		switch {
-		case p.loading != nil:
-			muted(fmt.tprintf("Reading %s…", p.name), SIZE_SMALL)
-		case p.motion == .Clip:
-			label(fmt.tprintf("Playing %s", p.name), t.text, SIZE_SMALL)
-		}
 		if len(rows) == 0 {
-			switch {
-			case p.stock != nil && !job_done(p.stock):
+			if p.stock != nil && !job_done(p.stock) {
 				muted("Reading the s&box Human's animations…", SIZE_SMALL)
-			case app.engine == nil:
-				muted("With s&box found, a model on the Human skeleton plays the Human's animations here.", SIZE_SMALL)
-			case:
-				muted("The model has no animations of its own and is not on the s&box Human skeleton, whose animations would play here.", SIZE_SMALL)
 			}
 			return
 		}
 		// The usual ones, a click away.
-		if row(SPACE_1) {
-			for word, i in ([?]string{"Idle", "Walk", "Run"}) {
-				if button("sway-quick", word, index = u32(i)) {
-					sway_play_named(word)
+		for word, i in ([?]string{"Idle", "Walk", "Run"}) {
+			if button("sway-quick", word, index = u32(i)) {
+				sway_play_named(word)
+			}
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		names := make([]string, len(rows), context.temp_allocator)
+		for r, i in rows {
+			names[i] = r.name
+		}
+		if clay.UI()({layout = {sizing = {clay.SizingGrow({max = px(240)}), fit()}}}) {
+			_ = suggest_field("sway-clip-filter", &p.filter, .Own, p.motion == .Clip && p.name != "" ? p.name : "Any clip", names)
+			// A name can be the beginning of another: it plays once it is chosen.
+			if suggest_taken() || ui.focus == clay.ID("sway-clip-filter").id && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)) {
+				for r in rows {
+					if r.name == field_text(&p.filter) {
+						sway_play_row(r)
+						field_set(&p.filter, "")
+						break
+					}
 				}
 			}
 		}
-		list := clay.ID("sway-clips")
-		if field("sway-clip-filter", &p.filter, "Filter animations", path = true) {
-			if data := clay.GetScrollContainerData(list); data.found {
-				data.scrollPosition.y = 0
-			}
-		}
-		needle := strings.to_lower(strings.trim_space(field_text(&p.filter)), context.temp_allocator)
-		shown, more := 0, 0
-		if clay.UI(list)({
-			layout = {sizing = {grow(), fixed(132)}, layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
-			for r, n in rows {
-				if needle != "" && !strings.contains(strings.to_lower(r.name, context.temp_allocator), needle) {
-					continue
-				}
-				if shown >= CLIPS_SHOWN {
-					more += 1
-					continue
-				}
-				shown += 1
-				id := clay.ID("sway-clip", u32(n))
-				if clicked(id) {
-					sway_play_row(r)
-				}
-				playing := p.motion == .Clip && p.clip != nil && p.name == r.name && p.own == r.own
-				if clay.UI(id)(mesh_row(id, playing)) {
-					label(elide(r.name, .Mono, pxu(SIZE_SMALL), px(220)), t.text, SIZE_SMALL, .Mono, .None)
-				}
-			}
-			if shown == 0 {
-				muted("No matching animations", SIZE_SMALL)
-			}
-		}
-		if more > 0 {
-			muted(fmt.tprintf("%s more: filter to find them", presenters.plural(more, "animation", "animations")), SIZE_SMALL)
-		}
-		muted("The preview works the sway out itself from the same settings, and stops chains only at the back, chest and legs. s&box runs its own physics on them, so expect small differences.", SIZE_SMALL)
 	}
 }

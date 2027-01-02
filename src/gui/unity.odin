@@ -42,17 +42,18 @@ unity_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Unity, "toolgun · Unity importer", size, {720, 480}) {
+	if !window_open(.Unity, "toolgun · Import", size, {860, 560}) {
 		return
 	}
 	if windows[.Unity].focus == 0 {
-		windows[.Unity].focus = clay.ID("unity-open-package").id
+		windows[.Unity].focus = clay.ID("unity-open-file").id
 	}
 	if s.started {
 		return
 	}
 	s.started = true
 	s.browser.name = "unity"
+	s.hide_options, s.details_closed = true, true
 	s.presets = true
 	s.cursor = -1
 }
@@ -91,8 +92,6 @@ unity_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 		return
 	}
 	#partial switch purpose {
-	case .Unity_Package, .Unity_Folder:
-		unity_open_source(paths[0])
 	case .Unity_Output:
 		field_set(&s.output, paths[0])
 	}

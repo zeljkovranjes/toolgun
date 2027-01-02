@@ -36,6 +36,7 @@ Retarget_Extras :: struct {
 	folded:  [6]bool,
 	// Files converted after the shown source, into the same model.
 	batch:   [dynamic]string,
+	batch_list:   List,
 	batch_error: string,
 	// Split markers of each clip of the shown source, for the file they were
 	// placed on.
@@ -43,12 +44,14 @@ Retarget_Extras :: struct {
 	splits_for: ^Job,
 	layout:  Preview_Layout,
 	speed:   int,
+	speed_menu:   Choice_Menu,
+	speed_open:   bool,
 	// What the previewed target clip is, read once per preview.
 	motion:  domain.Motion_Summary,
 	motion_for: ^Job,
 	// The convert whose quality table the Clips tab shows, and whether it
 	// turned the tab to it.
-	shown_convert: ^Job,
+	shown_convert: u64,
 	// Markers a shot places once its clip is loaded, and the model it writes.
 	shot_markers: [dynamic]int,
 	shot_out:     string,
@@ -70,6 +73,10 @@ Clip_Split :: struct {
 	markers: [dynamic]int,
 	names:   [dynamic]Field,
 }
+
+// Converted clips whose quality is told; the log has all.
+@(private = "file")
+QUALITY_SHOWN :: 20
 
 @(private = "file")
 extras_ready :: proc() -> ^Retarget_Extras {
@@ -122,7 +129,7 @@ extras_take_drops :: proc() {
 	single := [1]string{ui.dropped}
 	paths := len(ui.drops) > 0 ? ui.drops[:] : single[:]
 	switch {
-	case clay.PointerOver(clay.ID("retarget-target")):
+	case stock_picker_shown(), clay.PointerOver(clay.ID("retarget-target")):
 		retarget_open_target(paths[0])
 	case len(paths) == 1 && !clay.PointerOver(clay.ID("retarget-batch")) && app.services.files.kind(paths[0]) != .Directory:
 		retarget_open_source(paths[0])
@@ -166,17 +173,16 @@ batch_panel :: proc() {
 	e := extras_ready()
 	t := ui.theme
 	if clay.UI(clay.ID("retarget-batch"))({
-		layout = {sizing = {grow(), fit()}, padding = pad(0, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
 		backgroundColor = ui.dragging ? t.selection : clay.Color{},
-		border = {color = ui.dragging ? t.focus : t.divider, width = {top = 1}},
 	}) {
 		if row() {
-			label(len(e.batch) > 0 ? fmt.tprintf("Batch (%d)", len(e.batch)) : "Batch", t.text, SIZE_SMALL, .Semibold, .None)
+			label(len(e.batch) > 0 ? fmt.tprintf("And %s, all their clips", presenters.plural(len(e.batch), "file", "files")) : "More files at once", t.text, SIZE_SMALL, wrap = .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("retarget-batch-file", "Add file…", size = SIZE_SMALL) {
+			if link("retarget-batch-file", "File…", size = SIZE_SMALL) {
 				dialog_open_file(.Retarget_Batch)
 			}
-			if link("retarget-batch-folder", "Add folder…", size = SIZE_SMALL) {
+			if link("retarget-batch-folder", "Folder…", size = SIZE_SMALL) {
 				dialog_open_folder(.Retarget_Batch)
 			}
 			if len(e.batch) > 0 && link("retarget-batch-clear", "Clear", size = SIZE_SMALL) {
@@ -187,16 +193,17 @@ batch_panel :: proc() {
 			}
 		}
 		remove := -1
-		first, last := clip_page(.Batch, len(e.batch))
-		for i in first ..< last {
-			path := e.batch[i]
-			if row(SPACE_2) {
-				label(elide(filepath.base(path), .Mono, pxu(SIZE_SMALL), px(184)), t.text, SIZE_SMALL, .Mono, .None)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if link("retarget-batch-remove", "Remove", u32(i), size = SIZE_SMALL) {
-					remove = i
+		of := List_Of{count = len(e.batch), version = u64(len(e.batch)), name = proc(_: rawptr, i: int) -> string {return filepath.base(extras_ready().batch[i])}, one = "file", many = "files"}
+		if v, open := list_open("retarget-batch-list", &e.batch_list, of, most = 6); open {
+			for i in v.rows {
+				if list_entry(&v, i) {
+					list_name(&v, i, filepath.base(e.batch[i]))
+					if remove_button("retarget-batch-remove", u32(i)) {
+						remove = int(i)
+					}
 				}
 			}
+			list_shut(&v)
 		}
 		if remove >= 0 {
 			delete(e.batch[remove], ui.ctx.allocator)
@@ -225,9 +232,11 @@ extras_finish_request :: proc(request: ^usecases.Convert_Request) {
 // each with all its clips.
 extras_batch_request :: proc(job: ^Job, first: usecases.Batch_Source, request: usecases.Convert_Request) -> usecases.Batch_Request {
 	e := extras_ready()
-	sources := make([]usecases.Batch_Source, 1 + len(e.batch), job_allocator(job))
+	// The files under Files are not part of what the stock clips add.
+	files := stock_picker_shown() ? nil : e.batch[:]
+	sources := make([]usecases.Batch_Source, 1 + len(files), job_allocator(job))
 	sources[0] = first
-	for path, i in e.batch {
+	for path, i in files {
 		sources[1 + i] = {path = job_text(job, path)}
 	}
 	return {sources = sources, convert = request, graph = e.graph}
@@ -371,10 +380,6 @@ extras_play_controls :: proc(clip: ^domain.Clip) {
 	if s.side == .Target && e.layout == .Single {
 		rig = &s.rigs[.Target]
 	}
-	speed := e.speed
-	if segmented("retarget-speed", PLAY_SPEED_NAMES[:], &speed) {
-		e.speed = speed
-	}
 	frames := clip != nil ? clip.frames : 0
 	step_frame :: proc(rig: ^Retarget_Rig, clip: ^domain.Clip, by: int) {
 		if clip == nil || clip.fps <= 0 {
@@ -384,11 +389,22 @@ extras_play_controls :: proc(clip: ^domain.Clip) {
 		rig.time, rig.playing = f32(frame) / clip.fps, false
 		windows[.Retarget].again = true
 	}
-	if button("retarget-frame-back", "◀ Frame", enabled = frames > 0) || !ui.text_field && key_pressed(sdl.K_COMMA) {
+	if button("retarget-frame-back", "‹", enabled = frames > 0) || !ui.text_field && key_pressed(sdl.K_COMMA) {
 		step_frame(rig, clip, -1)
 	}
-	if button("retarget-frame-next", "Frame ▶", enabled = frames > 0) || !ui.text_field && key_pressed(sdl.K_PERIOD) {
+	if button("retarget-frame-next", "›", enabled = frames > 0) || !ui.text_field && key_pressed(sdl.K_PERIOD) {
 		step_frame(rig, clip, 1)
+	}
+	if hovered(clay.ID("retarget-frame-back")) || hovered(clay.ID("retarget-frame-next")) {
+		tooltip("One frame (, and .)", .Regular)
+	}
+	speed := e.speed
+	if workspace_width() - work_dock_width() - (work_docks() ? LIST_WIDTH : 0) >= 660 {
+		if segmented("retarget-speed", PLAY_SPEED_NAMES[:], &speed) {
+			e.speed = speed
+		}
+	} else if choice_menu(&e.speed_menu, "retarget-speed", &e.speed_open, PLAY_SPEED_NAMES[:], &speed, 72) {
+		e.speed = speed
 	}
 }
 
@@ -406,7 +422,7 @@ extras_layout_switch :: proc() {
 }
 
 extras_side_by_side :: proc() -> bool {
-	return extras_ready().layout == .Side_By_Side
+	return extras_ready().layout == .Side_By_Side && !stock_picker_shown()
 }
 
 // The Clips tab: what Convert does to each clip after retargeting it, the
@@ -429,10 +445,7 @@ clips_tab :: proc() {
 		if f.fps == 0 {
 			muted("0 keeps the original frame rate.", SIZE_SMALL)
 		}
-		if row() {
-			option_label("Reverse", true)
-			changed |= toggle("retarget-finish-reverse", &f.reverse)
-		}
+		changed |= check("retarget-finish-reverse", "Reverse", &f.reverse)
 	}
 	if disclosure("retarget-motion-group", "Root motion", &e.folded[1]) {
 		motion := int(f.root_motion)
@@ -441,7 +454,7 @@ clips_tab :: proc() {
 			changed = true
 		}
 		if f.root_motion == .Auto {
-			muted("Extract motion when the hips travel.", SIZE_SMALL)
+			muted("Extract when it travels, Keep when it stays in place.", SIZE_SMALL)
 		}
 	}
 	if disclosure("retarget-loop-group", "Loop", &e.folded[2]) {
@@ -451,25 +464,19 @@ clips_tab :: proc() {
 			changed = true
 		}
 		if row() {
-			option_label("Blend", true)
+			option_label("Smooth over", true)
 			changed |= scrub("retarget-finish", "s", &f.loop_blend, 0.01, 0, 5, u32(Finish_Field.Loop_Blend))
 		}
 		if f.loop == .Auto {
-			muted(fmt.tprintf("Loop if end poses differ by at most %g°.", f.loop_degrees), SIZE_SMALL)
+			muted(fmt.tprintf("Loops when its end and its beginning differ by at most %g°.", f.loop_degrees), SIZE_SMALL)
 		}
 		if p := s.preview_shown; p != nil && p.ok {
 			muted(presenters.finish_text(p.finish_report, 25.4), SIZE_SMALL)
 		}
 	}
 	if disclosure("retarget-ground-group", "Ground and keys", &e.folded[3]) {
-		if row() {
-			option_label("Ground", true)
-			changed |= toggle("retarget-finish-ground", &f.ground)
-		}
-		if row() {
-			option_label("Reduce keys", true)
-			changed |= toggle("retarget-finish-reduce", &f.reduce)
-		}
+		changed |= check("retarget-finish-ground", "Put it on the ground", &f.ground)
+		changed |= check("retarget-finish-reduce", "Leave out keys that change nothing", &f.reduce)
 		if f.reduce {
 			if row() {
 				option_label("Angle", true)
@@ -497,7 +504,7 @@ clips_tab :: proc() {
 clip_naming :: proc(e: ^Retarget_Extras, s: ^Retarget_State) {
 	t := ui.theme
 	naming := int(e.naming)
-	if segmented("retarget-naming", {"Source names", "Motion names"}, &naming) {
+	if segmented("retarget-naming", {"As in the file", "By the motion"}, &naming) {
 		e.naming = usecases.Clip_Naming(naming)
 	}
 	if p := s.preview_shown; p != nil && p.ok {
@@ -509,14 +516,11 @@ clip_naming :: proc(e: ^Retarget_Extras, s: ^Retarget_State) {
 			e.motion_for = p
 		}
 		name := domain.motion_name(e.motion, context.temp_allocator)
-		label(fmt.tprintf("Previewed: %s%s", presenters.motion_text(e.motion), name != "" ? fmt_tprint(" → ", name) : ""), t.text_muted, SIZE_SMALL)
+		label(fmt.tprintf("This one: %s%s", presenters.motion_text(e.motion), name != "" ? fmt_tprint(" → ", name) : ""), t.text_muted, SIZE_SMALL)
 	}
-	if row() {
-		option_label("Starter graph", true)
-		_ = toggle("retarget-finish-graph", &e.graph)
-	}
+	_ = check("retarget-finish-graph", "Starter graph", &e.graph)
 	if e.graph {
-		muted("Write an idle, walk and run blend to <model>_starter.ag.", SIZE_SMALL)
+		muted("A graph that goes from idle to walk to run, in <model>_starter.ag.", SIZE_SMALL)
 	}
 }
 
@@ -529,7 +533,7 @@ split_section :: proc() {
 	source := rig_source(rig)
 	clip, _ := shown_clip(rig)
 	if source == nil || clip == nil || rig.clip < 0 {
-		muted("Open a source clip to split it at markers.", SIZE_SMALL)
+		muted("Open an animation to split its clips at markers.", SIZE_SMALL)
 		return
 	}
 	if row() {
@@ -552,7 +556,7 @@ split_section :: proc() {
 	pieces := split_pieces(rig.clip, source)
 	for p, k in pieces {
 		if row(SPACE_2) {
-			label(fmt.tprintf("%d–%d", p.first, p.last), t.text_muted, SIZE_SMALL, .Mono, .None)
+			label(fmt.tprintf("%d–%d", p.first, p.last), t.text_muted, SIZE_SMALL, .Regular, .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 				_ = field(fmt.tprintf("retarget-split-name-%d", k), &split.names[k], p.name)
 			}
@@ -574,7 +578,7 @@ quality_section :: proc() {
 	if job == nil || job.kind != .Retarget_Convert || !job_done(job) {
 		return
 	}
-	section_label("Last convert")
+	section_label("What was saved")
 	r := job.batch
 	label(presenters.batch_summary(r), t.text_muted, SIZE_SMALL)
 	count := 0
@@ -587,8 +591,7 @@ quality_section :: proc() {
 			}
 		}
 	}
-	first, last := clip_page(.Quality, count)
-	at := 0
+	shown := 0
 	for item in r.items {
 		if item.error != "" {
 			label(fmt.tprintf("%s: %s", filepath.base(item.source), item.error), t.error, SIZE_SMALL)
@@ -596,24 +599,23 @@ quality_section :: proc() {
 		}
 		written := item.result.written.clips
 		for c, k in item.result.converted {
-			if !c.finished || k >= len(written) {
+			if !c.finished || k >= len(written) || shown >= QUALITY_SHOWN {
 				continue
 			}
-			at += 1
-			if at <= first || at > last {
-				continue
-			}
-			divider()
-			label(elide(written[k].name, .Mono, pxu(SIZE_SMALL), px(256)), t.text, SIZE_SMALL, .Mono, .None)
+			shown += 1
+			label(elide_middle(written[k].name, .Semibold, pxu(SIZE_SMALL), px(work_dock_width() - 2 * SPACE_3)), t.text, SIZE_SMALL, .Semibold, .None)
 			for q, measure in presenters.quality_cells(c.quality) {
 				if row(SPACE_1) {
 					option_label(presenters.QUALITY_HEADINGS[measure], true)
 					glyph(q.grade == .Good ? .Success : (q.grade == .Fair ? .Warning : .Error), SIZE_SMALL)
-					label(q.text, t.text, SIZE_SMALL, .Mono)
+					label(q.text, t.text, SIZE_SMALL, .Regular)
 				}
 			}
 			label(fmt.tprintf("%s; %s; %s", presenters.motion_text(c.motion), presenters.finish_text(c.finish, c.quality.unit_mm), presenters.keys_text(c, written[k])), t.text_muted, SIZE_SMALL)
 		}
+	}
+	if count > shown {
+		muted(fmt.tprintf("And %d more clips.", count - shown), SIZE_SMALL)
 	}
 	if r.graph.path != "" {
 		label("Starter graph", t.text, SIZE_SMALL, wrap = .None)
@@ -627,12 +629,8 @@ quality_section :: proc() {
 extras_poll :: proc() {
 	s := &app.retarget
 	e := extras_ready()
-	if job := s.writing; job != nil && job.kind == .Retarget_Convert && job_done(job) && e.shown_convert != job {
-		e.shown_convert = job
-		s.clip_pages[.Quality] = 0
-		if job.ok {
-			s.tab = .Clips
-		}
+	if job := s.writing; job != nil && job.kind == .Retarget_Convert && job_done(job) && e.shown_convert != job.serial {
+		e.shown_convert = job.serial
 	}
 	if len(e.shot_markers) > 0 {
 		if clip, _ := shown_clip(&s.rigs[.Source]); clip != nil {

@@ -44,7 +44,7 @@ Sway_State :: struct {
 	picked:     [dynamic]bool,
 	cursor:     int,
 	reveal:     bool,
-	filter:     Field,
+	list:       List,
 	// A bone to make a chain of, by name.
 	add:        Field,
 	// The picked chain's name as typed, and the chain it is of (-1 for none).
@@ -58,7 +58,7 @@ Sway_State :: struct {
 	// What is to be said of the sway the model has, until it is written.
 	outdated:   string,
 	closed:     struct {
-		chain, chains, preview, output, model: bool,
+		chain, model: bool,
 	},
 	output:     Field,
 	// The output as Toolgun filled it in, and the file it was for.
@@ -93,7 +93,7 @@ sway_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Sway, "toolgun · Sway", size, {720, 480}) {
+	if !window_open(.Sway, "toolgun · Physics", size, {860, 560}) {
 		return
 	}
 	if windows[.Sway].focus == 0 {
@@ -106,6 +106,7 @@ sway_open_window :: proc() {
 	s.cursor, s.name_for = -1, -1
 	s.play.fixed = -1
 	context.allocator = windows[.Sway].ctx.allocator
+	s.closed.model = true
 	s.camera = CAMERA_DEFAULT
 }
 
@@ -298,7 +299,7 @@ sway_add_bone :: proc(name: string) -> string {
 	}
 	chain, ok := domain.sway_chain_from(session.source.skeleton, session.source.meshes, s.chains[:], bone, s.height, virtual.arena_allocator(&s.arena))
 	if !ok {
-		return "Choose a non-control bone with a parent to hang from."
+		return "Choose a bone that hangs on another one and is no helper."
 	}
 	domain.sway_set_preset(&chain, .Hair, s.height)
 	append(&s.chains, chain)
@@ -340,7 +341,7 @@ sway_poll :: proc() {
 				job_drop(&s.opened)
 				s.opened, s.opening = s.opening, nil
 			}
-			field_set(&s.filter, "")
+			field_set(&s.list.filter, "")
 			field_set(&s.add, "")
 			if !written {
 				job_drop(&s.written)
@@ -430,7 +431,7 @@ sway_blocked :: proc() -> string {
 	case s.opening != nil:
 		return "Reading the model…"
 	case session == nil:
-		return "Open a rigged model first."
+		return "Open a model with bones first."
 	case s.soft.unread:
 		return "The model was written but could not be read again. Open it once more."
 	case len(s.chains) == 0:
@@ -445,7 +446,7 @@ sway_blocked :: proc() -> string {
 			return "The new model must be a .vmdl."
 		}
 		if _, bones := domain.sway_counts(s.chains[:]); bones == 0 {
-			return "Every chain is switched off."
+			return "Every part is off."
 		}
 	}
 	return ""
@@ -685,7 +686,7 @@ sway_end_editor :: proc(index: int) {
 	}
 	label("Fasten the end to", t.text_muted, SIZE_SMALL, wrap = .None)
 	if row() {
-		_ = field("sway-end", &s.end, "A bone, by name", path = true)
+		_ = suggest_field("sway-end", &s.end, .Own, "A bone", sway_bone_names())
 		if button("sway-end-go", "Fasten", enabled = strings.trim_space(field_text(&s.end)) != "") {
 			s.cursor = index
 			name := strings.trim_space(field_text(&s.end))
@@ -729,7 +730,7 @@ sway_preview_input :: proc(canvas: clay.ElementId) {
 					return
 				}
 				hit := sway_pick(data.boundingBox)
-				if sdl.GetModState() & CTRL != {} {
+				if sdl.GetModState() & (CTRL + sdl.KMOD_GUI) != {} {
 					if hit >= 0 {
 						s.picked[hit] = !s.picked[hit]
 						s.cursor = hit
@@ -740,7 +741,7 @@ sway_preview_input :: proc(canvas: clay.ElementId) {
 				if hit >= 0 {
 					s.reveal = true
 					s.closed.chain = false
-					field_set(&s.filter, "")
+					field_set(&s.list.filter, "")
 				}
 			}
 		}
@@ -761,22 +762,26 @@ sway_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Sway_Model)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(sway_command_text())
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		sway_write_start()
 	}
 	sway_soft_keys()
-	inert := ui.inert
-	ui.inert ||= sway_soft_held()
-	defer ui.inert = inert
+	if _, go := under(sway_soft_held()); go {
+		sway_body()
+	}
+}
+
+@(private = "file")
+sway_body :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("sway-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		sway_header()
 		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			docked := sway_session() != nil && workspace_width() >= 944
+			docked := sway_session() != nil && work_docks()
 			if row, shown := model_list_dock(.Sway, app.sway.path, app.sway.opened == nil && app.sway.opening == nil); shown {
 				docked = false
 				if row != nil {
@@ -786,8 +791,8 @@ sway_frame :: proc() {
 			if docked {
 				work_tree_toggle()
 				if !ui.hide_tree {
-					if clay.UI(clay.ID("sway-tree"))(mesh_dock(true, false)) {
-						sway_chains_panel(true)
+					if clay.UI(clay.ID("sway-tree"))(list_panel(false)) {
+						sway_chains_panel()
 					}
 				}
 			}
@@ -800,21 +805,29 @@ sway_frame :: proc() {
 @(private = "file")
 sway_header :: proc() {
 	s := &app.sway
-	blocked := sway_blocked()
-	busy := s.writing != nil
-	if workbar(s.path) {
-		if button("sway-open", "Open…") {
-			dialog_open_file(.Sway_Model)
-		}
-		model_list_button(.Sway)
-		if button("sway-write", busy ? "Writing…" : "Write sway", .Primary, enabled = blocked == "" && !busy) {
-			sway_write_start()
-		}
-		if hovered(clay.ID("sway-write")) {
-			tooltip(blocked != "" ? blocked : "Write sway · Ctrl+Enter", .Regular)
+	if workbar() {
+		open_button("sway-open", .Sway_Model, .Sway)
+		work_file(s.path)
+		if f := &s.soft; len(f.undo) > 0 || len(f.redo) > 0 {
+			undo, redo := undo_buttons(len(f.undo) > 0, len(f.redo) > 0)
+			if undo || redo {
+				soft_go(undo)
+			}
 		}
 	}
-	work_status(busy ? "Writing…" : blocked, sway_session() != nil ? presenters.sway_summary(s.chains[:]) : "")
+	switch {
+	case s.error != "":
+		work_status(s.error, .Error)
+		if s.opened != nil {
+			line_passes(&s.error)
+		}
+	case s.writing != nil:
+		work_status("Saving…")
+	case sway_blocked() == "" && s.outdated != "":
+		work_status(s.outdated, .Warning)
+	case:
+		work_status(sway_blocked())
+	}
 	work_command(sway_command_text())
 }
 
@@ -823,16 +836,9 @@ sway_main :: proc() {
 	s := &app.sway
 	t := ui.theme
 	if clay.UI(clay.ID("sway-main"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.viewport}) {
-		sway_result()
-		if s.error != "" {
-			if banner(.Error) {
-				glyph(.Error)
-				banner_body("sway-error", s.error)
-			}
-		}
 		if s.opened == nil && s.opening == nil {
 			if row, shown := model_list_main(.Sway, s.path, true); !shown {
-				sway_empty()
+				empty_view("sway-drop", "Drop a model", "VMDL, FBX, glTF, GLB, VRM or DMX, with bones", .Sway_Model)
 			} else if row != nil {
 				sway_open_file(row.path)
 			}
@@ -844,18 +850,19 @@ sway_main :: proc() {
 			}
 			return
 		}
-		if clay.UI()(mesh_strip()) {
+		if clay.UI()(view_strip()) {
 			angle := int(s.camera.angle)
 			if segmented("sway-angle", PREVIEW_ANGLES[:], &angle) {
 				s.camera.angle = View_Angle(angle)
 			}
-			_ = checkbox("sway-show-mesh", &s.camera.show_mesh)
-			label("Mesh", t.text, SIZE_SMALL, wrap = .None)
-			_ = checkbox("sway-show-bones", &s.camera.show_bones)
-			label("Skeleton", t.text, SIZE_SMALL, wrap = .None)
 			sway_soft_strip()
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("sway-reset-view", "Reset view", size = SIZE_SMALL) {
+			layer_key(.See_Mesh, &s.camera.show_mesh)
+			layer_key(.See_Bones, &s.camera.show_bones)
+			if view_menu() {
+				_ = layer_check("sway-show-mesh", "Mesh", .See_Mesh, &s.camera.show_mesh)
+				_ = layer_check("sway-show-bones", "Bones", .See_Bones, &s.camera.show_bones)
+			}
+			if view_reset_asked() {
 				keep := s.camera
 				s.camera = CAMERA_DEFAULT
 				s.camera.show_mesh, s.camera.show_bones = keep.show_mesh, keep.show_bones
@@ -874,7 +881,19 @@ sway_main :: proc() {
 				sway_overlay()
 			}
 		}
+		sway_play_strip()
 	}
+}
+
+// The bones of the model, to name one of.
+@(private = "file")
+sway_bone_names :: proc() -> []string {
+	bones := sway_session().source.skeleton.bones
+	names := make([]string, len(bones), context.temp_allocator)
+	for b, i in bones {
+		names[i] = b.name
+	}
+	return names
 }
 
 // What shows over the preview: reading, or the chains' colours.
@@ -887,7 +906,7 @@ sway_overlay :: proc() {
 	case s.opening != nil:
 		text = fmt.tprintf("Reading %s…", filepath.base(s.path))
 	case sway_session() == nil:
-		text = "Open a rigged model to find its loose bones."
+		text = "Open a model with bones to find its loose parts."
 	}
 	if text != "" {
 		if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
@@ -934,99 +953,69 @@ sway_overlay :: proc() {
 	}
 }
 
-@(private = "file")
-sway_empty :: proc() {
-	t := ui.theme
-	if clay.UI(clay.ID("sway-drop"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = ui.dragging ? t.selection : t.viewport,
-	}) {
-		heading("Drop a rigged model")
-		muted("Skinned VMDL, FBX, glTF, GLB, VRM or DMX with a tail, hair, a skirt or other loose parts", SIZE_SMALL)
-		if button("sway-drop-open", "Open model…") {
-			dialog_open_file(.Sway_Model)
-		}
-		muted("Ctrl+O", SIZE_SMALL)
-	}
-}
-
-// What the last write did, or why it failed.
+// What the last save did, or why it failed.
 @(private = "file")
 sway_result :: proc() {
 	s := &app.sway
-	t := ui.theme
 	job := s.written
 	if job == nil {
 		return
 	}
-	if !job.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-				body(job.error)
-				if row() {
-					if button("sway-result-copy", "Copy details") {
-						copy_text(job.error)
-					}
-					if button("sway-result-dismiss", "Dismiss") {
-						job_drop(&s.written)
-					}
-				}
-			}
+	text, file := job.error, ""
+	notes: []string
+	if job.ok {
+		result := job.sway.result
+		file, notes = result.model_file, result.notes
+		if result.bones > 0 {
+			text = fmt.tprintf("%s now sways %s in %s", filepath.base(file), presenters.plural(result.bones, "bone", "bones"), presenters.plural(result.swayed, "loose part", "loose parts"))
+		} else {
+			text = fmt.tprintf("%s sways nothing now", filepath.base(file))
 		}
-		return
 	}
-	result := job.sway.result
-	if banner(.Success) {
-		glyph(.Success)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			if result.bones > 0 {
-				body(fmt.tprintf("%s now sways %s in %s", filepath.base(result.model_file), presenters.plural(result.bones, "bone", "bones"), presenters.plural(result.swayed, "chain", "chains")))
-			} else {
-				body(fmt.tprintf("%s sways nothing now", filepath.base(result.model_file)))
-			}
-			for f in result.files {
-				label(elide(f.path, .Mono, pxu(SIZE_SMALL), max(px(120), element_width(clay.ID("sway-main")) - px(64)), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
-			}
-			for n in result.notes {
-				label(n, t.text_muted, SIZE_SMALL)
-			}
-			if row() {
-				if button("sway-result-show", show_in_file_manager_label()) {
-					open_path(filepath.dir(result.model_file))
-				}
-				if button("sway-result-copy-path", "Copy path") {
-					copy_text(result.model_file)
-				}
-				if button("sway-result-dismiss", "Dismiss") {
-					job_drop(&s.written)
-				}
-			}
-		}
+	if result_notice("sway-result", job.ok, text, file, notes, {.Ragdoll, .Gibs, .Publish}, &job.saved) {
+		job_drop(&s.written)
 	}
 }
 
 @(private = "file")
 sway_side :: proc(docked: bool) {
 	s := &app.sway
-	if clay.UI(clay.ID("sway-side"))(mesh_dock()) {
-		if sway_picked_count() > 0 {
-			if disclosure("sway-chain-section", sway_picked_count() == 1 ? "Selected chain" : "Selected chains", &s.closed.chain) {
-				sway_soft_panel()
-				sway_chain_editor()
+	session := sway_session()
+	if session == nil {
+		return
+	}
+	if side_panel("sway-side") {
+		if side_page("sway-page", "Loose parts", !docked) {
+			sway_chains_panel()
+		} else if side_scroll("sway-settings") {
+			if !docked {
+				if step := side_page_row("sway-page", "Loose parts", s.cursor >= 0 && s.cursor < len(s.chains) ? fmt.tprintf("%s (%d of %d)", s.chains[s.cursor].name, s.cursor + 1, len(s.chains)) : fmt.tprint(len(s.chains))); step != 0 && len(s.chains) > 0 {
+					s.cursor = clamp(s.cursor + step, 0, len(s.chains) - 1)
+					sway_pick_only(s.cursor)
+				}
+			}
+			if sway_picked_count() > 0 {
+				if disclosure("sway-chain-section", sway_picked_count() == 1 ? "Chosen part" : "Chosen parts", &s.closed.chain) {
+					sway_soft_panel()
+					sway_chain_editor()
+				}
+			} else if len(s.chains) > 0 {
+				muted("Choose a loose part in the list or in the view to change how it moves.", SIZE_SMALL)
+			}
+			if disclosure("sway-model-section", "Model", &s.closed.model) {
+				sway_model_panel()
 			}
 		}
-		if sway_session() != nil && !docked && disclosure("sway-chains-section", "Chains", &s.closed.chains) {
-			sway_chains_panel(false)
-		}
-		if sway_session() != nil && disclosure("sway-preview-section", "Preview", &s.closed.preview) {
-			sway_play_panel()
-		}
-		if disclosure("sway-output-section", "Output", &s.closed.output) {
-			sway_output_panel()
-		}
-		if s.path != "" && disclosure("sway-model-section", "Model", &s.closed.model) {
-			sway_model_panel()
+		if side_foot() {
+			sway_result()
+			// A model is always written into itself.
+			if session.source.kind != .VMDL {
+				save_place("sway-output", &s.output, .Sway_Output)
+			}
+			foot_state(busy = s.writing != nil)
+			if main_button("sway-write", "Save sway", enabled = sway_blocked() == "" && s.writing == nil) {
+				sway_write_start()
+			}
 		}
 	}
 }
@@ -1034,147 +1023,64 @@ sway_side :: proc(docked: bool) {
 @(private = "file")
 sway_model_panel :: proc() {
 	s := &app.sway
-	t := ui.theme
-	if column(SPACE_2) {
-		path_line("sway-path", s.path, t.text)
-		if s.opening != nil {
-			progress_bar(-1)
-			return
-		}
-		session := sway_session()
-		if session == nil {
-			return
-		}
-		swayed, bones := domain.sway_counts(s.chains[:])
-		key_values({
-			{"Bones", fmt.tprintf("%d", len(session.source.skeleton.bones))},
-			{"Skeleton", session.preset != "" ? session.preset : "not a known one"},
-			{"Swayed", fmt.tprintf("%d in %s", bones, presenters.plural(swayed, "chain", "chains"))},
-		}, mono_values = false, label_width = 76)
-		for n in session.notes {
-			label(n, t.text_muted, SIZE_SMALL)
-		}
-		muted(usecases.SWAY_RUNTIME_NOTE, SIZE_SMALL)
+	session := sway_session()
+	swayed, bones := domain.sway_counts(s.chains[:])
+	rows := [3][]string {
+		{"Bones", fmt.tprintf("%d", len(session.source.skeleton.bones))},
+		{"Skeleton", session.preset != "" ? session.preset : "not a known one"},
+		{"Sways", fmt.tprintf("%d in %s", bones, presenters.plural(swayed, "part", "parts"))},
 	}
+	key_values(rows[:])
+	for n in session.notes {
+		muted(n, SIZE_SMALL)
+	}
+	muted(usecases.SWAY_RUNTIME_NOTE, SIZE_SMALL)
 }
 
 @(private = "file")
-sway_chains_panel :: proc(docked: bool) {
+sway_chains_panel :: proc() {
 	s := &app.sway
-	t := ui.theme
 	if row() {
-		if docked {
-			section_label("Chains")
-		}
+		section_label("Loose parts")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("sway-detect", "Detect again", size = SIZE_SMALL) {
+		if link("sway-detect", "Find again", size = SIZE_SMALL) {
 			sway_detect(true)
 		}
 		if hovered(clay.ID("sway-detect")) {
-			tooltip("Finds the chains again. Those you changed stay as they are.", .Regular)
+			tooltip("Finds the parts again. Those you changed stay as they are.", .Regular)
 		}
 	}
-	list := clay.ID("sway-chains")
-	if field("sway-filter", &s.filter, "Filter by bone or preset", path = true) {
-		if data := clay.GetScrollContainerData(list); data.found {
-			data.scrollPosition.y = 0
-		}
+	of := List_Of {
+		count = len(s.chains), version = u64(uintptr(raw_data(s.chains))),
+		name = proc(_: rawptr, i: int) -> string {c := &app.sway.chains[i]; return c.label != "" ? c.label : c.name},
+		words = proc(_: rawptr, i: int) -> string {c := &app.sway.chains[i]; return fmt_tprint(c.name, " ", presenters.sway_state_text(c^))},
+		tick = proc(_: rawptr, i: int) -> ^bool {return &app.sway.picked[i]},
+		one = "loose part", many = "loose parts",
 	}
-	needle := strings.to_lower(strings.trim_space(field_text(&s.filter)), context.temp_allocator)
-	shown := make([dynamic]int, 0, len(s.chains), context.temp_allocator)
-	for c, i in s.chains {
-		if needle == "" || strings.contains(strings.to_lower(c.name, context.temp_allocator), needle) || strings.contains(strings.to_lower(c.label, context.temp_allocator), needle) || strings.contains(strings.to_lower(presenters.sway_state_text(c), context.temp_allocator), needle) {
-			append(&shown, i)
-		}
-	}
-	if row(SPACE_3) {
-		label(fmt.tprintf("%d picked", sway_picked_count()), t.text_muted, SIZE_SMALL, wrap = .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("sway-pick-shown", needle == "" ? "All" : "All shown", size = SIZE_SMALL) {
-			sway_pick_none()
-			for i in shown {
-				s.picked[i] = true
-				s.cursor = i
-			}
-			s.closed.chain = false
-		}
-		if link("sway-pick-none", "None", size = SIZE_SMALL) {
-			sway_pick_none()
-		}
-	}
-	// The arrow keys move through what is shown.
-	at := -1
-	for i, n in shown {
-		if i == s.cursor {
-			at = n
-		}
-	}
-	if _, changed := list_keys(list, &at, len(shown)); changed && at >= 0 && at < len(shown) {
-		sway_pick_only(shown[at])
-		s.reveal = true
-		s.closed.chain = false
-	}
-	if s.reveal && s.cursor >= 0 {
-		s.reveal = !mesh_reveal(list, clay.ID("sway-chain", u32(s.cursor)))
-	}
-	if clay.UI(list)({
-		layout = {sizing = {grow(), docked ? grow() : fixed(168)}, layoutDirection = .TopToBottom},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		if len(s.chains) == 0 {
-			muted("No loose bones found. Add soft bone, over the view, makes a chest or a belly bounce. A strand is added below by its first bone.", SIZE_SMALL)
-		} else if len(shown) == 0 {
-			muted("No matching chains", SIZE_SMALL)
-		}
-		for i in shown {
-			c := s.chains[i]
-			id := clay.ID("sway-chain", u32(i))
-			if clicked(id) {
-				focus_on(list)
-				mods := sdl.GetModState()
-				s.choosing = false
-				switch {
-				case mods & CTRL != {}:
-					s.picked[i] = !s.picked[i]
-					s.cursor = i
-				case mods & SHIFT != {} && s.cursor >= 0:
-					low, high := min(s.cursor, i), max(s.cursor, i)
-					for j in shown {
-						if j >= low && j <= high {
-							s.picked[j] = true
-						}
-					}
-				case:
-					sway_pick_only(i)
-				}
-				s.closed.chain = false
-			}
-			if clay.UI(id)(mesh_row(id, s.picked[i])) {
+	if len(s.chains) == 0 {
+		muted("None found. Add one by its first bone below, or a soft spot over the view.", SIZE_SMALL)
+	} else if v, open := list_open("sway-chain", &s.list, of, &s.cursor); open {
+		for i in v.rows {
+			if list_entry(&v, i) {
+				c := s.chains[i]
 				swatch(sway_color(c), 8)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					if c.label != "" {
-						label(elide(c.label, .Regular, pxu(SIZE_SMALL), px(108)), t.text, SIZE_SMALL, wrap = .None)
-					} else {
-						label(elide(c.name, .Mono, pxu(SIZE_SMALL), px(108)), t.text, SIZE_SMALL, .Mono, .None)
-					}
-				}
-				label(presenters.sway_state_text(c), c.settings.on ? t.text_muted : t.disabled, SIZE_SMALL, wrap = .None)
-				if clay.UI()({layout = {sizing = {fixed(24), fit()}, childAlignment = {x = .Right}}}) {
-					label(fmt.tprintf("%d", len(c.bones)), t.text_muted, SIZE_SMALL, .Mono, .None)
-				}
-			}
-			if hovered(id) {
-				tooltip(fmt.tprintf("%s · %s · %s", c.name, presenters.plural(len(c.bones), "bone", "bones"), c.reason != "" ? fmt.tprintf("taken for this by %s", c.reason) : "says nothing about what it is"), .Regular)
+				list_name(&v, i, c.label != "" ? c.label : c.name, c.settings.on ? fmt.tprintf("%s, %d", presenters.sway_state_text(c), len(c.bones)) : presenters.sway_state_text(c))
 			}
 		}
+		list_shut(&v)
+		if list_chosen(&v, &s.cursor) && !v.ticks && s.cursor >= 0 {
+			sway_pick_only(s.cursor)
+			s.choosing, s.closed.chain = false, false
+		}
+		s.closed.chain &&= !v.ticks
 	}
 	if row() {
-		_ = field("sway-add", &s.add, "Add a bone by name", path = true)
+		_ = suggest_field("sway-add", &s.add, .Own, "Add a bone", sway_bone_names())
 		if button("sway-add-go", "Add", enabled = strings.trim_space(field_text(&s.add)) != "") {
 			s.error = strings.clone(sway_add_bone(field_text(&s.add)), ui.ctx.allocator)
 			if s.error == "" {
 				field_set(&s.add, "")
-				field_set(&s.filter, "")
+				field_set(&s.list.filter, "")
 				s.closed.chain = false
 			}
 		}
@@ -1207,7 +1113,7 @@ sway_chain_editor :: proc() {
 	c := s.chains[first]
 	if column(SPACE_2) {
 		if count == 1 {
-			label(break_long_words(c.name, .Mono, pxu(SIZE_SMALL), px(252)), t.text, SIZE_SMALL, .Mono)
+			label(break_long_words(c.name, .Regular, pxu(SIZE_SMALL), px(252)), t.text, SIZE_SMALL, .Regular)
 			// A name of the user's own; empty goes back to the bone's.
 			if s.name_for != first {
 				field_set(&s.name, c.label)
@@ -1224,7 +1130,7 @@ sway_chain_editor :: proc() {
 				muted(fmt.tprintf("Taken for %s by %s.", strings.to_lower(presenters.SWAY_PRESET_NAMES[c.preset], context.temp_allocator), c.reason), SIZE_SMALL)
 			}
 		} else {
-			label(fmt.tprintf("%d chains", count), t.text, SIZE_SMALL, .Semibold)
+			label(fmt.tprintf("%d loose parts", count), t.text, SIZE_SMALL, .Semibold)
 		}
 		// Its colour in the list and over the model: the preset's, or one picked.
 		if row(SPACE_1) {
@@ -1310,7 +1216,7 @@ sway_chain_editor :: proc() {
 			case hold.loose:
 				muted("It hangs loose. More damping settles it sooner.", SIZE_SMALL)
 			case:
-				muted("Stiffness is how fast it swings back to its pose; raise it if the chain sags in s&box. Damping 1 settles without swinging past; less overshoots and wobbles.", SIZE_SMALL)
+				muted("Stiffness is how fast it swings back to its pose. Raise it if the part sags in s&box. With Damping 1 it settles without swinging past. With less it wobbles.", SIZE_SMALL)
 			}
 		}
 		if count != 1 {
@@ -1335,7 +1241,7 @@ sway_chain_editor :: proc() {
 			for b, k in c.bones {
 				if row(SPACE_2) {
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						label(elide(session.source.skeleton.bones[b].name, .Mono, pxu(SIZE_SMALL), px(150)), t.text, SIZE_SMALL, .Mono, .None)
+						label(elide(session.source.skeleton.bones[b].name, .Regular, pxu(SIZE_SMALL), px(150)), t.text, SIZE_SMALL, .Regular, .None)
 					}
 					if k > 0 {
 						if link("sway-cut", "Cut", index = u32(k), size = SIZE_SMALL) {
@@ -1347,7 +1253,7 @@ sway_chain_editor :: proc() {
 							return
 						}
 						if hovered(clay.ID("sway-cut", u32(k))) {
-							tooltip("Cuts the chain in two before this bone, so each part has its own settings.", .Regular)
+							tooltip("Cuts the part in two before this bone, so each has its own settings.", .Regular)
 						}
 					}
 					if c.settings.on {
@@ -1403,7 +1309,6 @@ sway_choice :: proc(caption, id: string, choices: []string, selected: ^int, face
 @(private = "file")
 sway_joint_editor :: proc(c: domain.Sway_Chain) {
 	s := &app.sway
-	t := ui.theme
 	shared := true
 	for p, i in s.picked {
 		if p && s.chains[i].settings.on {
@@ -1422,14 +1327,14 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		changed, chosen = true, true
 	}
 	if !shared && !changed {
-		muted("These chains have different joints. Choose one to give it to all of them.", SIZE_SMALL)
+		muted("These parts have different joints. Choose one to give it to all of them.", SIZE_SMALL)
 		return
 	}
 	muted(presenters.SWAY_JOINT_HELP[h.joint], SIZE_SMALL)
 	#partial switch h.joint {
 	case .Conical:
-		changed |= scrub("sway-swing", "Furthest lean (degrees)", &h.swing, 1, domain.SWAY_SWING_RANGE[0], domain.SWAY_SWING_RANGE[1])
-		changed |= scrub("sway-twist", "Furthest twist (degrees)", &h.twist, 1, domain.SWAY_TWIST_RANGE[0], domain.SWAY_TWIST_RANGE[1])
+		changed |= scrub("sway-swing", "Furthest lean (°)", &h.swing, 1, domain.SWAY_SWING_RANGE[0], domain.SWAY_SWING_RANGE[1])
+		changed |= scrub("sway-twist", "Furthest twist (°)", &h.twist, 1, domain.SWAY_TWIST_RANGE[0], domain.SWAY_TWIST_RANGE[1])
 	case .Revolute, .Prismatic:
 		// The way each axis moves this chain, in words.
 		rig := domain.analyze(sway_session().source.skeleton, context.temp_allocator)
@@ -1476,7 +1381,7 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		case .Width:
 			low, high = "Furthest shut", "Furthest open"
 		}
-		unit := h.joint == .Prismatic ? "cm" : "degrees"
+		unit := h.joint == .Prismatic ? "cm" : "°"
 		step: f32 = h.joint == .Prismatic ? 0.5 : 1
 		reach := domain.sway_reach(h.joint)
 		// Shown as distances, so neither needs a minus sign.
@@ -1490,11 +1395,10 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 	if h.joint == .Conical || h.joint == .Revolute || h.joint == .Prismatic {
 		if row() {
 			springs := !h.loose
-			if checkbox("sway-springs", &springs) {
+			if check("sway-springs", "Springs back to its pose", &springs) {
 				h.loose = !springs
 				changed = true
 			}
-			label("Springs back to its pose", t.text, SIZE_SMALL, wrap = .None)
 		}
 	}
 	if !changed {
@@ -1542,26 +1446,3 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 	}
 }
 
-@(private = "file")
-sway_output_panel :: proc() {
-	s := &app.sway
-	t := ui.theme
-	session := sway_session()
-	if column(SPACE_2) {
-		if session != nil && s.outdated != "" {
-			label(s.outdated, t.warning, SIZE_SMALL)
-		}
-		if session == nil || session.source.kind == .VMDL {
-			muted("Backs up the model, then writes a body and a joint for each swayed bone into a \"Loose_bones\" folder of its physics lists. A ragdoll beside them stays as it is.", SIZE_SMALL)
-			return
-		}
-		label("New model", t.text_muted, SIZE_SMALL, wrap = .None)
-		if row() {
-			_ = field("sway-output", &s.output, "model_sway.vmdl", path = true)
-			if button("sway-output-choose", "Choose…") {
-				dialog_save_file(.Sway_Output)
-			}
-		}
-		muted("Includes the mesh, materials, textures and clips.", SIZE_SMALL)
-	}
-}

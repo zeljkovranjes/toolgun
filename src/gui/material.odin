@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 
@@ -47,12 +48,11 @@ Material_State :: struct {
 	preview:   ^Job,
 	error:     string,
 	selected:  int,
-	filter:    Field,
-	matches:   [dynamic]int,
-	match:     int,
-	reveal:    bool,
+	list:      List,
+	// What is converted.
+	on:        [dynamic]bool,
 	inspector: int,
-	sources_closed, preview_closed, maps_closed, output_closed, notes_closed: bool,
+	sources_closed, maps_closed, fine_closed, notes_closed: bool,
 	options:   mat.Options,
 	overrides: [dynamic]mat.Override,
 	models:    bool,
@@ -77,16 +77,13 @@ Material_Draw :: struct {
 	thumb: int,
 }
 
-@(private = "file")
-BALL_SIZE :: 320
-
 material_open_window :: proc() {
 	s := &app.material
 	size := [2]i32{1240, 800}
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Material, "toolgun · Material converter", size, {720, 480}) {
+	if !window_open(.Material, "toolgun · Convert", size, {860, 560}) {
 		return
 	}
 	if windows[.Material].focus == 0 {
@@ -96,6 +93,7 @@ material_open_window :: proc() {
 		return
 	}
 	s.started = true
+	s.fine_closed, s.maps_closed, s.notes_closed = true, true, true
 	s.selected = -1
 	s.light = {-0.55, 0.6}
 }
@@ -256,6 +254,19 @@ material_poll :: proc() {
 	s := &app.material
 	if s.scanning != nil && job_done(s.scanning) {
 		if s.scanning.ok {
+			// What was left out is left out again.
+			off := make(map[[2]string]bool, context.temp_allocator)
+			if old := material_session(); old != nil {
+				for m, i in old.materials {
+					if !s.on[i] {
+						off[{m.name, m.origin}] = true
+					}
+				}
+			}
+			clear(&s.on)
+			for m in s.scanning.material.session.materials {
+				append(&s.on, !off[{m.name, m.origin}])
+			}
 			job_drop(&s.scanned)
 			job_drop(&s.thumbing)
 			job_drop(&s.preview)
@@ -265,9 +276,7 @@ material_poll :: proc() {
 			s.scanned, s.scanning = s.scanning, nil
 			session := material_session()
 			s.selected = len(session.materials) > 0 ? 0 : -1
-			s.reveal = true
-			field_set(&s.filter, "")
-			clear(&s.matches)
+			field_set(&s.list.filter, "")
 			s.ball_of = {}
 			thumbs := job_new(.Material_Thumbs)
 			thumbs.material.thumbs = make([]mat.Image, len(session.materials), job_allocator(thumbs))
@@ -372,8 +381,10 @@ material_blocked :: proc() -> string {
 		return "Read the sources before converting."
 	case len(session.materials) == 0:
 		return "No materials or texture sets were found in the sources."
+	case len(material_picked()) == 0:
+		return "Tick the materials you want."
 	case strings.trim_space(field_text(&s.output)) == "":
-		return "Choose a project or an output folder in Assets."
+		return "Choose where they go."
 	}
 	return ""
 }
@@ -393,6 +404,9 @@ material_convert_start :: proc() {
 		overrides[i].name = job_text(job, o.name)
 	}
 	request.overrides = overrides
+	if picked := material_picked(); len(picked) < len(s.on) {
+		request.only = slice.clone(picked, allocator)
+	}
 	job.material.request = request
 	job_drop(&s.converted)
 	s.converting = job_go_reading(job, s.scanned)
@@ -410,15 +424,15 @@ material_frame :: proc() {
 		ui.dropped = ""
 	}
 	switch {
-	case key_pressed(sdl.K_O, CTRL + SHIFT):
+	case act(.Open_Other):
 		dialog_open_folder(.Material_Folder)
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Material_Sources, many = true)
-	case key_pressed(sdl.K_C, CTRL + SHIFT):
+	case act(.Copy_Command):
 		copy_text(material_command())
-	case key_pressed(sdl.K_RETURN, CTRL):
+	case act(.Main):
 		material_convert_start()
-	case key_pressed(sdl.K_F5):
+	case act(.Again):
 		material_rescan()
 	}
 	t := ui.theme
@@ -431,45 +445,44 @@ material_frame :: proc() {
 	}
 }
 
+// The ball a material is shown on.
 @(private = "file")
-MATERIAL_INSPECTOR :: 280
-@(private = "file")
-MATERIAL_PREVIEW :: 320
-
-// On smaller windows the preview shares the inspector's scroll area.
-@(private = "file")
-material_wide :: proc() -> bool {
-	return workspace_width() >= 1060
-}
+MATERIAL_BALL :: 200
 
 @(private = "file")
 material_header :: proc() {
 	s := &app.material
-	blocked := material_blocked()
 	busy := s.converting != nil
-	path := ""
-	if len(s.sources) > 0 {
-		path = s.sources[0]
-		if len(s.sources) > 1 {
-			path = fmt.tprintf("%s + %d", path, len(s.sources) - 1)
+	if workbar() {
+		if button("material-add-files", "Open…") {
+			dialog_open_file(.Material_Sources, many = true)
+		}
+		act_tip(clay.ID("material-add-files"), .Open, "Models, materials or textures")
+		if button("material-add-folder", "Folder…") {
+			dialog_open_folder(.Material_Folder)
+		}
+		act_tip(clay.ID("material-add-folder"), .Open_Other, "A folder of them")
+		path := len(s.sources) > 0 ? s.sources[0] : ""
+		work_file(path)
+		if len(s.sources) > 0 {
+			if len(s.sources) > 1 && link("material-sources-toggle", fmt.tprintf("and %d more", len(s.sources) - 1), size = SIZE_SMALL) {
+				s.sources_closed = !s.sources_closed
+			}
+			if button("material-rescan", "Reload", enabled = s.scanning == nil && !busy) {
+				material_rescan()
+			}
+			act_tip(clay.ID("material-rescan"), .Again)
 		}
 	}
-	if workbar(path) {
-		if button("material-rescan", "Rescan", enabled = len(s.sources) > 0 && s.scanning == nil && !busy) {
-			material_rescan()
-		}
-		if button("material-convert", busy ? "Writing…" : "Convert", .Primary, enabled = blocked == "" && !busy) {
-			material_convert_start()
-		}
-	}
-	detail := ""
-	if session := material_session(); session != nil {
-		detail = fmt.tprintf("%s · %s · %s · %.2f s", presenters.plural(len(session.materials), "material", "materials"), presenters.plural(len(session.models), "model", "models"), presenters.plural(len(session.images), "image", "images"), session.seconds)
-	}
-	if busy {
-		work_status(fmt.tprintf("Writing textures · %d done", usecases.progress_count(&s.converting.progress)), detail)
-	} else {
-		work_status(blocked, detail, s.error != "" ? .Error : .None)
+	switch {
+	case s.error != "":
+		work_status(s.error, .Error)
+	case busy:
+		work_status(fmt.tprintf("Writing textures, %d done", usecases.progress_count(&s.converting.progress)))
+	case s.scanning != nil:
+		work_status("Reading…")
+	case:
+		work_status(material_blocked())
 	}
 	work_command(material_command())
 }
@@ -482,32 +495,16 @@ material_main :: proc() {
 		layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
 		backgroundColor = ui.dragging ? t.selection : t.background,
 	}) {
-		if clay.UI(clay.ID("material-sources"))({
-			layout = {sizing = {grow(), clay.SizingFit({max = px(144)})}, padding = pad(12, 8), childGap = pxu(4), layoutDirection = .TopToBottom},
-			backgroundColor = t.surface,
-			border = {color = t.divider, width = {bottom = 1}},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
-			if row() {
-				if button("material-add-folder", "Add folder…") {
-					dialog_open_folder(.Material_Folder)
-				}
-				if button("material-add-files", "Add files…") {
-					dialog_open_file(.Material_Sources, many = true)
-				}
-				if len(s.sources) > 0 {
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-					if link("material-sources-toggle", fmt.tprintf("%s %s", s.sources_closed ? "Show" : "Hide", presenters.plural(len(s.sources), "source", "sources")), size = SIZE_SMALL) {
-						s.sources_closed = !s.sources_closed
-					}
-				}
-			}
-			if !s.sources_closed {
+		if len(s.sources) > 1 && !s.sources_closed {
+			if clay.UI(clay.ID("material-sources"))({
+				layout = {sizing = {grow(), clay.SizingFit({max = px(144)})}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
 				remove := -1
 				for p, i in s.sources {
 					if row() {
 						path_line(fmt.tprintf("material-source-%d", i), p, t.text_muted)
-						if link("material-source-remove", "Remove", u32(i), size = SIZE_SMALL) {
+						if remove_button("material-source-remove", u32(i)) {
 							remove = i
 						}
 					}
@@ -518,33 +515,11 @@ material_main :: proc() {
 				}
 			}
 		}
-		if s.converted != nil || s.error != "" {
-			if clay.UI(clay.ID("material-messages"))({
-				layout = {sizing = {grow(), clay.SizingFit({max = px(120)})}, layoutDirection = .TopToBottom},
-				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-			}) {
-				material_result()
-				if s.error != "" {
-					if banner(.Error) {
-						glyph(.Error)
-						banner_body("material-error", s.error)
-					}
-				}
-			}
-		}
 		session := material_session()
-		if s.scanning != nil {
-			progress_bar(-1)
-		}
 		if session != nil && len(session.materials) > 0 {
 			material_list(session)
 		} else if s.scanning == nil && s.error == "" {
-			if clay.UI(clay.ID("material-drop"))({
-				layout = {sizing = {grow(), fit()}, padding = pad(12, 16), childGap = pxu(4), layoutDirection = .TopToBottom},
-			}) {
-				heading(len(s.sources) > 0 ? "No materials found" : "Drop models, materials or texture folders here")
-				muted("glTF, GLB, FBX, OBJ, Unity .mat, Unreal JSON or .mat, and texture sets such as rock_albedo and rock_normal.", SIZE_SMALL)
-			}
+			empty_view("material-drop", len(s.sources) > 0 ? "No materials in there" : "Drop models, materials or folders of textures", "glTF, FBX, OBJ, Unity .mat, Unreal JSON, or pictures named like rock_albedo and rock_normal", .Material_Sources)
 		}
 	}
 }
@@ -553,46 +528,23 @@ material_main :: proc() {
 @(private = "file")
 material_result :: proc() {
 	s := &app.material
-	t := ui.theme
 	job := s.converted
 	if job == nil {
 		return
 	}
-	result := job.material.result
-	if !job.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-				banner_body("material-result-error", job.error)
-				if row() {
-					if button("material-result-copy", "Copy details") {
-						copy_text(job.error)
-					}
-					if button("material-result-dismiss", "Dismiss") {
-						job_drop(&s.converted)
-					}
-				}
-			}
+	text, folder := job.error, ""
+	notes: [1]string
+	count := 0
+	if job.ok {
+		result := job.material.result
+		folder = result.folder
+		text = fmt.tprintf("Saved %s and %s", presenters.plural(len(result.batch.plans), "material", "materials"), presenters.plural(result.copied + result.encoded, "texture", "textures"))
+		if len(result.models) > 0 {
+			notes[0], count = fmt.tprintf("%s with their materials changed to these.", presenters.plural(len(result.models), "model", "models")), 1
 		}
-		return
 	}
-	if banner(.Success) {
-		glyph(.Success)
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Wrote %s and %s (%d copied as they were, %d converted) in %.1f s.", presenters.plural(len(result.batch.plans), "material", "materials"), presenters.plural(result.copied + result.encoded, "texture", "textures"), result.copied, result.encoded, result.seconds))
-			path_line("material-result-copy-path", result.folder, t.text_muted)
-			if len(result.models) > 0 {
-				label(fmt.tprintf("%s with their materials remapped.", presenters.plural(len(result.models), "model", "models")), t.text_muted, SIZE_SMALL)
-			}
-			if row() {
-				if button("material-result-show", show_in_file_manager_label()) {
-					open_path(result.folder)
-				}
-				if button("material-result-dismiss", "Dismiss") {
-					job_drop(&s.converted)
-				}
-			}
-		}
+	if result_notice("material-result", job.ok, text, folder, notes[:count]) {
+		job_drop(&s.converted)
 	}
 }
 
@@ -600,166 +552,62 @@ material_result :: proc() {
 material_list :: proc(session: ^usecases.Material_Session) {
 	s := &app.material
 	t := ui.theme
-	list := clay.ID("material-list")
-	width := workspace_width() - MATERIAL_INSPECTOR - (material_wide() ? MATERIAL_PREVIEW : 0)
-	show_normal := width >= 500
-	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(12, 8), childGap = pxu(8), childAlignment = {y = .Center}}}) {
-		changed := field("material-filter", &s.filter, "Filter materials", path = true)
-		if len(s.filter.text) > 0 && link("material-clear-filter", "Clear", size = SIZE_SMALL) {
-			field_set(&s.filter, "")
-			changed = true
+	width := workspace_width() - work_dock_width()
+	maps := width >= 500
+	if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
+		of := List_Of {
+			count = len(session.materials), version = u64(uintptr(raw_data(session.materials))), data = raw_data(session.materials),
+			name = proc(data: rawptr, i: int) -> string {return ([^]mat.Material)(data)[i].name},
+			words = proc(data: rawptr, i: int) -> string {return ([^]mat.Material)(data)[i].origin},
+			tick = len(session.materials) > 1 ? proc(_: rawptr, i: int) -> ^bool {return &app.material.on[i]} : nil,
+			one = "material", many = "materials", height = 40,
 		}
-		if changed {
-			// Filtering changes only the browser. Convert always writes the full batch.
-			clear(&s.matches)
-			needle := strings.to_lower(strings.trim_space(field_text(&s.filter)), context.temp_allocator)
-			s.match = -1
-			if needle != "" {
-				for m, i in session.materials {
-					if strings.contains(strings.to_lower(m.name, context.temp_allocator), needle) {
-						if i == s.selected {
-							s.match = len(s.matches)
-						}
-						append(&s.matches, i)
-					}
-				}
-				if s.match < 0 && len(s.matches) > 0 {
-					s.match = 0
-				}
-				s.selected = s.match >= 0 ? s.matches[s.match] : -1
-			} else if s.selected < 0 {
-				s.selected = 0
-			}
-			s.reveal = true
+		v, open := list_open("material-row", &s.list, of, &s.selected)
+		if !open {
+			return
 		}
-		if strings.trim_space(field_text(&s.filter)) != "" {
-			label(fmt.tprintf("%d shown · %d in batch", len(s.matches), len(session.materials)), t.text_muted, SIZE_SMALL, wrap = .None)
-		}
-	}
-	filtered := strings.trim_space(field_text(&s.filter)) != ""
-	count := filtered ? len(s.matches) : len(session.materials)
-	if count == 0 {
-		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(12, 4)}}) {
-			muted("No matching materials.", SIZE_SMALL)
-		}
-		return
-	}
-	at := filtered ? &s.match : &s.selected
-	focused, moved := list_keys(list, at, count)
-	if moved {
-		if filtered {
-			s.selected = s.matches[s.match]
-		}
-		s.reveal = true
-	}
-	row_height := px(40)
-	if s.reveal {
-		box := clay.GetElementData(list)
-		if data := clay.GetScrollContainerData(list); data.found && box.found {
-			top := f32(at^) * row_height
-			room := box.boundingBox.height
-			if top + data.scrollPosition.y < 0 || top + row_height + data.scrollPosition.y > room {
-				data.scrollPosition.y = min(0, room * 0.3 - top)
-			}
-			s.reveal = false
-		} else {
-			ui.again = true
-		}
-	}
-	if clay.UI()({
-		layout = {sizing = {grow(), fixed(24)}, padding = pad(12, 0), childGap = pxu(8), childAlignment = {y = .Center}},
-		backgroundColor = t.surface,
-		border = {color = t.divider, width = {bottom = 1}},
-	}) {
-		if clay.UI()({layout = {sizing = {fixed(32), fit()}}}) {}
-		column_label :: proc(text: string, width: f32) {
-			if clay.UI()({layout = {sizing = {width > 0 ? fixed(width) : grow(), fit()}}}) {
-				label(text, ui.theme.text_muted, SIZE_SMALL, .Semibold, .None)
-			}
-		}
-		column_label("Material", 0)
-		column_label("Target", 64)
-		if clay.UI(clay.ID("material-maps-key"))({layout = {sizing = {fixed(72), fit()}}}) {
-			label("Maps", t.text_muted, SIZE_SMALL, .Semibold, .None)
-			if hovered(clay.ID("material-maps-key")) {
-				tooltip("C colour, N normal, R roughness, M metalness, O occlusion, H height, E emission, A opacity, S specular", .Regular)
-			}
-		}
-		if show_normal {
-			column_label("Normal", 76)
-		}
-	}
-	if clay.UI(list)({
-		layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
-		border = focused ? list_frame(true) : {},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		// Virtual rows keep large packs cheap, including when filtered.
-		scrolled := -clay.GetScrollOffset().y
-		room := ui.height
-		if data := clay.GetElementData(list); data.found {
-			room = data.boundingBox.height
-		}
-		first := clamp(int(scrolled / row_height), 0, count)
-		last := min(first + int(room / row_height) + 2, count)
-		if first > 0 {
-			if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(first) * row_height)}}}) {}
-		}
-		for k in first ..< last {
-			i := filtered ? s.matches[k] : k
-			m := session.materials[i]
-			id := clay.ID("material-row", u32(i))
-			if clicked(id) {
-				s.selected, s.match = i, k
-				focus_on(list)
-			}
-			item := list_row(id, s.selected == i)
-			item.layout.sizing.height = fixed(40)
-			item.layout.padding = pad(12, 0)
-			item.layout.childGap = pxu(8)
-			if clay.UI(id)(item) {
-				material_thumb(i, 32)
+		for entry in v.rows {
+			if list_entry(&v, entry) {
+				i := int(entry)
+				m := session.materials[i]
 				o := material_override_of(m.name)
 				edited := o.target != nil || o.size != nil || o.normal != nil || o.blend != nil
+				material_thumb(i, 32)
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, clip = {horizontal = true}}) {
-					room_for_name := px(width - 220 - (show_normal ? 84 : 0))
-					name := elide(m.name, .Regular, pxu(SIZE_BODY), room_for_name)
-					label(name, t.text, SIZE_BODY, wrap = .None)
-					label(elide(m.origin, .Regular, pxu(SIZE_SMALL), room_for_name), t.text_muted, SIZE_SMALL, wrap = .None)
-					if name != m.name && hovered(id) {
-						tooltip(m.name, .Regular)
-					}
+					room := px(width - 190 - (maps ? 208 : 0))
+					name := elide_middle(m.name, .Regular, pxu(SIZE_BODY), room)
+					label(name, s.on[i] ? t.text : t.text_muted, SIZE_BODY, wrap = .None)
+					label(elide(m.origin, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
 				}
-				if clay.UI()({layout = {sizing = {fixed(64), fit()}}}) {
-					label(mat.TARGET_NAMES[mat.target_of(m, s.options, o)], edited ? t.accent_text : t.text, SIZE_SMALL, wrap = .None)
+				if maps {
+					if clay.UI()({layout = {sizing = {fixed(200), fit()}}}) {
+						label(elide(presenters.material_maps_words(m), .Regular, pxu(SIZE_SMALL), px(200)), t.text_muted, SIZE_SMALL, wrap = .None)
+					}
 				}
 				if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
-					label(presenters.material_maps_text(m), t.text, SIZE_SMALL, .Mono, .None)
+					label(TARGET_CHOICES[mat.target_of(m, s.options, o)], edited ? t.accent_text : t.text, SIZE_SMALL, wrap = .None)
 				}
-				if show_normal {
-					if clay.UI()({layout = {sizing = {fixed(76), fit()}}}) {
-						label(material_normal_word(m), t.text_muted, SIZE_SMALL, wrap = .None)
-					}
+				if hovered(clay.ID("material-row", u32(i) + 1)) {
+					tooltip(fmt.tprintf("%s\n%s\n%s", m.name, presenters.material_maps_words(m), presenters.material_normal_text(m)), .Regular)
 				}
 			}
 		}
-		if last < count {
-			if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(count - last) * row_height)}}}) {}
-		}
+		list_shut(&v)
+		_ = list_chosen(&v, &s.selected)
 	}
 }
 
+// The ticked ones.
 @(private = "file")
-material_normal_word :: proc(m: mat.Material) -> string {
-	switch {
-	case !mat.has(m.normal):
-		return "none"
-	case m.normal_is_bump:
-		return "bump"
-	case m.normal_convention == .Unknown:
-		return "measured"
+material_picked :: proc() -> []int {
+	s := &app.material
+	out := make([dynamic]int, 0, len(s.on), context.temp_allocator)
+	for on, i in s.on {
+		if on {
+			append(&out, i)
+		}
 	}
-	return mat.NORMAL_CONVENTION_NAMES[m.normal_convention]
+	return out[:]
 }
 
 // A material's thumbnail: its colour map once read, else its colour.
@@ -877,41 +725,55 @@ material_draw_ball :: proc(box: clay.BoundingBox) {
 @(private = "file")
 material_side :: proc() {
 	s := &app.material
-	t := ui.theme
 	session := material_session()
-	selection := session != nil && s.selected >= 0
-	if material_wide() && selection {
-		if clay.UI(clay.ID("material-view"))({
-			layout = {sizing = {fixed(MATERIAL_PREVIEW), grow()}, padding = pad(8, 8), childGap = pxu(8), layoutDirection = .TopToBottom},
-			border = {color = t.divider, width = {left = 1}},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
-			material_preview_panel(MATERIAL_PREVIEW - 16)
-		}
+	if session == nil || len(session.materials) == 0 {
+		return
 	}
-	if clay.UI(clay.ID("material-side"))({
-		layout = {sizing = {fixed(MATERIAL_INSPECTOR), grow()}, padding = pad(12, 8), childGap = pxu(8), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.divider, width = {left = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		if disclosure("material-output-section", "Output", &s.output_closed) {
-			material_output_panel()
+	selection := s.selected >= 0
+	// A search narrows down what is set together.
+	searched := len(s.list.filter.text) > 0 && len(s.list.found) > 1
+	if !searched && s.inspector == 2 {
+		s.inspector = 0
+	}
+	if side_panel("material-side") {
+		if side_scroll("material-settings") {
+			if selection {
+				material_preview_panel(work_dock_width() - 2 * SPACE_3)
+				scopes := [3]string{"All of them", "Only this one", searched ? fmt.tprintf("These %d", len(s.list.found)) : ""}
+				_ = choices("material-scope", scopes[:searched ? 3 : 2], &s.inspector)
+			}
+			switch {
+			case searched && s.inspector == 2:
+				material_override_panel(session.materials[:], s.list.shown[:])
+			case selection && s.inspector == 1:
+				material_override_panel(session.materials[:], {i32(s.selected)})
+			case:
+				material_batch_panel()
+			}
+			if len(session.notes) > 0 && disclosure("material-scan-notes", fmt.tprintf("Notes (%d)", len(session.notes)), &s.notes_closed) {
+				for note in session.notes {
+					muted(break_long_words(note, .Regular, pxu(SIZE_SMALL), px(work_dock_width() - 2 * SPACE_3)), SIZE_SMALL)
+				}
+			}
 		}
-		if selection && !material_wide() && disclosure("material-preview-section", "Preview", &s.preview_closed) {
-			material_preview_panel(MATERIAL_INSPECTOR - 24)
-		}
-		if selection {
-			_ = segmented("material-scope", {"Batch", "Selected material"}, &s.inspector)
-		}
-		if selection && s.inspector == 1 {
-			material_override_panel(session.materials[s.selected])
-		} else {
-			material_batch_panel()
-		}
-		if session != nil && len(session.notes) > 0 && disclosure("material-scan-notes", "Scan notes", &s.notes_closed) {
-			for note in session.notes {
-				muted(break_long_words(note, .Regular, pxu(SIZE_SMALL), px(MATERIAL_INSPECTOR - 24)), SIZE_SMALL)
+		if side_foot() {
+			material_result()
+			if property_row("Save into") {
+				_ = suggest_field("material-output", &s.output, .Folder, "Your s&box project", needs = false)
+				tip("A project, and they go into Assets/materials in a folder of their own. Or a folder in Assets, and they go right there.")
+				if button("material-output-choose", "…") {
+					dialog_open_folder(.Material_Output, strings.trim_space(field_text(&s.output)))
+				}
+			}
+			if s.converting != nil {
+				if foot_work("material-stop", "Converting the images", usecases.progress_count(&s.converting.progress), 0) {
+					usecases.progress_cancel(&s.converting.progress)
+				}
+				return
+			}
+			foot_state(busy = s.converting != nil || s.scanning != nil)
+			if main_button("material-convert", fmt.tprintf("Convert %s", presenters.plural(len(material_picked()), "material", "materials")), enabled = material_blocked() == "" && s.converting == nil) {
+				material_convert_start()
 			}
 		}
 	}
@@ -921,67 +783,57 @@ material_side :: proc() {
 material_preview_panel :: proc(width: f32) {
 	s := &app.material
 	t := ui.theme
-	session := material_session()
-	if column(SPACE_2) {
-		m := session.materials[s.selected]
-		label(break_long_words(m.name, .Semibold, pxu(SIZE_BODY), px(width)), t.text, SIZE_BODY, .Semibold)
-		ball := clay.ID("material-ball")
-		side := min(width, BALL_SIZE)
-		// Dragging on the ball moves the light.
-		if ui.down && hovered(ball) {
-			if data := clay.GetElementData(ball); data.found && data.boundingBox.width > 0 {
-				b := data.boundingBox
-				x := (ui.pointer.x - b.x) / b.width * 2 - 1
-				y := 1 - (ui.pointer.y - b.y) / b.height * 2
-				length := math.sqrt(x * x + y * y)
-				if length > 0.95 {
-					x, y = x / length * 0.95, y / length * 0.95
-				}
-				s.light = {x, y}
+	m := material_session().materials[s.selected]
+	ball := clay.ID("material-ball")
+	side := min(width, MATERIAL_BALL)
+	// Dragging on the ball moves the light, a double-click puts it back.
+	if ui.down && hovered(ball) {
+		if data := clay.GetElementData(ball); data.found && data.boundingBox.width > 0 {
+			b := data.boundingBox
+			x := (ui.pointer.x - b.x) / b.width * 2 - 1
+			y := 1 - (ui.pointer.y - b.y) / b.height * 2
+			length := math.sqrt(x * x + y * y)
+			if length > 0.95 {
+				x, y = x / length * 0.95, y / length * 0.95
 			}
+			s.light = ui.double ? {-0.55, 0.6} : {x, y}
 		}
-		draw := new(Custom_Draw, context.temp_allocator)
-		draw^ = Material_Draw{thumb = -1}
-		if clay.UI(ball)({
-			layout = {sizing = {fixed(side), fixed(side)}, childAlignment = {x = .Center, y = .Center}},
-			backgroundColor = t.viewport,
-		}) {
+	}
+	draw := new(Custom_Draw, context.temp_allocator)
+	draw^ = Material_Draw{thumb = -1}
+	if clay.UI()({layout = {sizing = {grow(), fit()}, childAlignment = {x = .Center}}}) {
+		if clay.UI(ball)({layout = {sizing = {fixed(side), fixed(side)}, childAlignment = {x = .Center, y = .Center}}}) {
 			if clay.UI()({layout = {sizing = {grow(), grow()}, childAlignment = {x = .Center, y = .Center}}, custom = {customData = draw}}) {
 				if s.previewing != nil {
 					muted("Reading its maps…", SIZE_SMALL)
 				}
 			}
 		}
-		if row() {
-			muted("Drag to move the light", SIZE_SMALL)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("material-light-reset", "Reset light", size = SIZE_SMALL) {
-				s.light = {-0.55, 0.6}
-			}
+	}
+	if hovered(ball) && !ui.down {
+		tooltip("Drag to move the light", .Regular)
+	}
+	if !disclosure("material-map-files", m.name, &s.maps_closed) {
+		return
+	}
+	rows := make([dynamic][]string, context.temp_allocator)
+	value_width := px(width - LABEL_WIDTH - GAP)
+	append(&rows, presenters.row("Read as", break_long_words(m.origin, .Regular, pxu(SIZE_SMALL), value_width)))
+	maps := [?]struct {
+		name: string,
+		m:    mat.Map,
+	}{{"Colour", m.color}, {"Normal", m.normal}, {"Roughness", m.roughness}, {"Metalness", m.metalness}, {"Occlusion", m.occlusion}, {"Height", m.height}, {"Emission", m.emissive}, {"Opacity", m.opacity}, {"Specular", m.specular}}
+	for e in maps {
+		if mat.has(e.m) {
+			append(&rows, presenters.row(e.name, break_long_words(material_map_text(e.m), .Regular, pxu(SIZE_SMALL), value_width)))
 		}
-		if mat.has(m.normal) && !m.normal_is_bump {
-			material_normal_line(m)
-		}
-		if !disclosure("material-map-files", "Source maps", &s.maps_closed) {
-			return
-		}
-		path_line("material-selected-source", m.source, t.text_muted)
-		rows := make([dynamic][]string, context.temp_allocator)
-		value_width := px(width - 88 - SPACE_3)
-		append(&rows, presenters.row("Read as", break_long_words(m.origin, .Regular, pxu(SIZE_BODY), value_width)))
-		maps := [?]struct {
-			name: string,
-			m:    mat.Map,
-		}{{"Colour", m.color}, {"Normal", m.normal}, {"Roughness", m.roughness}, {"Metalness", m.metalness}, {"Occlusion", m.occlusion}, {"Height", m.height}, {"Emission", m.emissive}, {"Opacity", m.opacity}, {"Specular", m.specular}}
-		for e in maps {
-			if mat.has(e.m) {
-				append(&rows, presenters.row(e.name, break_long_words(material_map_text(e.m), .Regular, pxu(SIZE_BODY), value_width)))
-			}
-		}
-		key_values(rows[:], mono_values = false, label_width = 88)
-		for n in m.notes {
-			label(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(width)), t.text_muted, SIZE_SMALL)
-		}
+	}
+	key_values(rows[:])
+	if mat.has(m.normal) && !m.normal_is_bump {
+		material_normal_line(m)
+	}
+	for n in m.notes {
+		label(break_long_words(n, .Regular, pxu(SIZE_SMALL), px(width)), t.text_muted, SIZE_SMALL)
 	}
 }
 
@@ -1025,76 +877,67 @@ material_normal_line :: proc(m: mat.Material) {
 }
 
 @(private = "file")
-TARGET_CHOICES := [?]string{"Batch", "Complex", "Simple", "Glass", "Unlit", "Terrain", "Decal"}
+TARGET_CHOICES := [?]string{"As all", "Complex", "Simple", "Glass", "Unlit", "Terrain", "Decal"}
 @(private = "file")
-SIZE_CHOICES := [?]string{"Batch", "Original", "4k", "2k", "1k", "512"}
+SIZE_CHOICES := [?]string{"As all", "Original", "4k", "2k", "1k", "512"}
 @(private = "file")
-NORMAL_CHOICES := [?]string{"Batch", "Auto", "OpenGL", "DirectX", "Keep", "Flip"}
+NORMAL_CHOICES := [?]string{"As all", "Auto", "OpenGL", "DirectX", "Keep", "Flip"}
 @(private = "file")
-BLEND_CHOICES := [?]string{"Source", "Opaque", "Mask", "Translucent", "Additive"}
+BLEND_CHOICES := [?]string{"As it was", "Opaque", "Mask", "Translucent", "Additive"}
 
-// Choices in rows of a few, one selection across them; -1 selects none.
-@(private)
-choice_rows :: proc(id: string, choices: []string, selected: ^int, per_row: int) -> (changed: bool) {
-	if column(SPACE_1) {
-		for start := 0; start < len(choices); start += per_row {
-			end := min(start + per_row, len(choices))
-			local := selected^ >= start && selected^ < end ? selected^ - start : -1
-			if segmented(fmt.tprintf("%s-%d", id, start), choices[start:end], &local) {
-				selected^ = start + local
-				changed = true
+@(private = "file")
+material_override_panel :: proc(all: []mat.Material, shown: []i32) {
+	// The first speaks for all of them.
+	m := all[shown[0]]
+	o := material_override_of(m.name)
+	label("Becomes", ui.theme.text, SIZE_SMALL, wrap = .None)
+	target := 0
+	if v, ok := o.target.?; ok {
+		target = int(v)
+	}
+	if choices("material-override-target", TARGET_CHOICES[:], &target) {
+		for i in shown {
+			material_override_for(all[i].name).target = target == 0 ? nil : mat.Target(target)
+		}
+	}
+	label("Largest texture", ui.theme.text, SIZE_SMALL, wrap = .None)
+	size := 0
+	if v, ok := o.size.?; ok {
+		for value, k in mat.SIZES {
+			if value == v {
+				size = k + 1
 			}
 		}
 	}
-	return
-}
-
-@(private = "file")
-material_override_panel :: proc(m: mat.Material) {
-	t := ui.theme
-	o := material_override_of(m.name)
-	if column(SPACE_2) {
-		if panel_heading("Overrides") {
-			if o.name != "" && link("material-override-reset", "Use batch", size = SIZE_SMALL) {
-				o.target, o.size, o.normal, o.blend = nil, nil, nil, nil
-				material_override_for(m.name)^ = o
-			}
+	if choices("material-override-size", SIZE_CHOICES[:], &size, 3) {
+		for i in shown {
+			material_override_for(all[i].name).size = size == 0 ? nil : mat.SIZES[size - 1]
 		}
-		label("Target", t.text, SIZE_SMALL, .Semibold, .None)
-		target := 0
-		if v, ok := o.target.?; ok {
-			target = int(v)
+	}
+	label("Normal map", ui.theme.text, SIZE_SMALL, wrap = .None)
+	normal := 0
+	if v, ok := o.normal.?; ok {
+		normal = int(v) + 1
+	}
+	if choices("material-override-normal", NORMAL_CHOICES[:], &normal, 3) {
+		for i in shown {
+			material_override_for(all[i].name).normal = normal == 0 ? nil : mat.Normal_Mode(normal - 1)
 		}
-		if choice_rows("material-override-target", TARGET_CHOICES[:], &target, 3) {
-			material_override_for(m.name).target = target == 0 ? nil : mat.Target(target)
+	}
+	label("Alpha", ui.theme.text, SIZE_SMALL, wrap = .None)
+	blend := 0
+	if v, ok := o.blend.?; ok {
+		blend = int(v) + 1
+	}
+	if choices("material-override-blend", BLEND_CHOICES[:], &blend, 3) {
+		for i in shown {
+			material_override_for(all[i].name).blend = blend == 0 ? nil : mat.Blend(blend - 1)
 		}
-		label("Texture size", t.text, SIZE_SMALL, .Semibold, .None)
-		size := 0
-		if v, ok := o.size.?; ok {
-			for value, k in mat.SIZES {
-				if value == v {
-					size = k + 1
-				}
-			}
-		}
-		if choice_rows("material-override-size", SIZE_CHOICES[:], &size, 3) {
-			material_override_for(m.name).size = size == 0 ? nil : mat.SIZES[size - 1]
-		}
-		label("Normal map", t.text, SIZE_SMALL, .Semibold, .None)
-		normal := 0
-		if v, ok := o.normal.?; ok {
-			normal = int(v) + 1
-		}
-		if choice_rows("material-override-normal", NORMAL_CHOICES[:], &normal, 3) {
-			material_override_for(m.name).normal = normal == 0 ? nil : mat.Normal_Mode(normal - 1)
-		}
-		label("Alpha", t.text, SIZE_SMALL, .Semibold, .None)
-		blend := 0
-		if v, ok := o.blend.?; ok {
-			blend = int(v) + 1
-		}
-		if choice_rows("material-override-blend", BLEND_CHOICES[:], &blend, 3) {
-			material_override_for(m.name).blend = blend == 0 ? nil : mat.Blend(blend - 1)
+	}
+	if o.name != "" && link("material-override-reset", "As all the others", size = SIZE_SMALL) {
+		for i in shown {
+			of := material_override_for(all[i].name)
+			of.target, of.size, of.normal, of.blend = nil, nil, nil, nil
 		}
 	}
 }
@@ -1102,72 +945,45 @@ material_override_panel :: proc(m: mat.Material) {
 @(private = "file")
 material_batch_panel :: proc() {
 	s := &app.material
-	t := ui.theme
-	if column(SPACE_2) {
-		if panel_heading("Batch settings") {
-			if link("material-defaults", "Defaults", size = SIZE_SMALL) {
-				s.options = {}
-				s.models = false
-			}
+	target := int(s.options.target)
+	targets := TARGET_CHOICES
+	targets[0] = "Auto"
+	label("Becomes", ui.theme.text, SIZE_SMALL, wrap = .None)
+	if choices("material-target", targets[:], &target) {
+		s.options.target = mat.Target(target)
+	}
+	tip("The s&box shader. Auto takes decal, glass or unlit from what it was, and complex for all else.")
+	label("Largest texture", ui.theme.text, SIZE_SMALL, wrap = .None)
+	size := 0
+	for value, k in mat.SIZES {
+		if value == s.options.size {
+			size = k
 		}
-		label("Target", t.text, SIZE_SMALL, .Semibold, .None)
-		target := int(s.options.target)
-		choices := TARGET_CHOICES
-		choices[0] = "Auto"
-		if choice_rows("material-target", choices[:], &target, 3) {
-			s.options.target = mat.Target(target)
-		}
-		if s.options.target == .Auto {
-			muted("Decal, glass or unlit from the source; otherwise complex.", SIZE_SMALL)
-		}
-		label("Maximum texture size", t.text, SIZE_SMALL, .Semibold, .None)
-		size := 0
-		for value, k in mat.SIZES {
-			if value == s.options.size {
-				size = k
-			}
-		}
-		if choice_rows("material-size", SIZE_CHOICES[1:], &size, 3) {
-			s.options.size = mat.SIZES[size]
-		}
-		label("Normal maps", t.text, SIZE_SMALL, .Semibold, .None)
-		normal := int(s.options.normal)
-		if choice_rows("material-normal", NORMAL_CHOICES[1:], &normal, 3) {
-			s.options.normal = mat.Normal_Mode(normal)
-		}
-		if normal == 0 {
-			muted("Auto flips the green channel when it detects a green-down normal.", SIZE_SMALL)
-		}
-		label("Image files", t.text, SIZE_SMALL, .Semibold, .None)
+	}
+	if choices("material-size", SIZE_CHOICES[1:], &size, 5) {
+		s.options.size = mat.SIZES[size]
+	}
+	if !disclosure("material-fine", "Fine-tune", &s.fine_closed) {
+		return
+	}
+	label("Normal maps", ui.theme.text, SIZE_SMALL, wrap = .None)
+	normal := int(s.options.normal)
+	if choices("material-normal", NORMAL_CHOICES[1:], &normal, 5) {
+		s.options.normal = mat.Normal_Mode(normal)
+	}
+	tip("Auto measures each one and turns its green channel round when it is the other way.")
+	if property_row("Image files") {
 		format := int(s.options.format)
-		if segmented("material-format", {"PNG", "TGA"}, &format) {
+		if choices("material-format", {"PNG", "TGA"}, &format) {
 			s.options.format = mat.Image_Format(format)
 		}
-		if row() {
-			_ = toggle("material-no-alpha", &s.options.no_alpha)
-			body("Ignore alpha")
-		}
-		if row() {
-			_ = toggle("material-reencode", &s.options.reencode)
-			body("Re-encode unchanged textures")
-		}
-		if row() {
-			_ = toggle("material-models", &s.models)
-			body("Write remapped .vmdl files")
-		}
+	}
+	_ = check("material-no-alpha", "Ignore alpha", &s.options.no_alpha)
+	_ = check("material-reencode", "Write unchanged textures anew", &s.options.reencode)
+	_ = check("material-models", "Also save the models with these materials", &s.models)
+	if link("material-defaults", "Back to the defaults", size = SIZE_SMALL) {
+		s.options = {}
+		s.models = false
 	}
 }
 
-@(private = "file")
-material_output_panel :: proc() {
-	s := &app.material
-	if column(SPACE_2) {
-		if row() {
-			_ = field("material-output", &s.output, "Project or Assets folder", path = true)
-			if button("material-output-choose", "Choose…") {
-				dialog_open_folder(.Material_Output, strings.trim_space(field_text(&s.output)))
-			}
-		}
-		muted("Projects use Assets/materials/<pack>. An Assets subfolder keeps its own path.", SIZE_SMALL)
-	}
-}

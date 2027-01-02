@@ -93,6 +93,47 @@ arm_source_key :: proc(path: string, allocator := context.allocator) -> string {
 	return strings.concatenate({arm_safe_name(filepath.stem(filepath.base(path)), context.temp_allocator), "_", key[:8]}, allocator)
 }
 
+// A clip and the file it is from.
+Arm_Named :: struct {
+	path, clip: string,
+}
+
+// The names clips get in the model whose text is given: each its own, with its
+// file's before it where two would be the same. One the model has from before,
+// under the name with the path's key in it, keeps that: its graph knows it.
+arm_clip_names :: proc(clips: []Arm_Named, model: string, allocator := context.allocator) -> []string {
+	temp := context.temp_allocator
+	lower :: proc(s: string) -> string {
+		return strings.to_lower(s, context.temp_allocator)
+	}
+	own := make([]string, len(clips), temp)
+	times := make(map[string]int, len(clips), temp)
+	for c, i in clips {
+		// Blender writes Armature|Fire.
+		own[i] = arm_safe_name(c.clip[strings.last_index_byte(c.clip, '|') + 1:], temp)
+		times[lower(own[i])] += 1
+	}
+	taken := make(map[string]bool, len(clips), temp)
+	taken["bindpose"] = true
+	names := make([]string, len(clips), allocator)
+	for c, i in clips {
+		stem := own[i]
+		if times[lower(stem)] > 1 {
+			stem = strings.concatenate({arm_safe_name(filepath.stem(filepath.base(c.path)), temp), "_", arm_safe_name(c.clip, temp)}, temp)
+		}
+		if old := strings.concatenate({arm_source_key(c.path, temp), "_", arm_safe_name(c.clip, temp)}, temp); strings.contains(model, strings.concatenate({`"`, old, `"`}, temp)) {
+			stem = old
+		}
+		name := stem
+		for n := 2; taken[lower(name)]; n += 1 {
+			name = fmt.tprintf("%s_%d", stem, n)
+		}
+		taken[lower(name)] = true
+		names[i] = strings.clone(name, allocator)
+	}
+	return names
+}
+
 // Where a source's weapon goes beside the hands model. In lower case: s&box
 // asks for a model's materials so, and on Linux finds them in no other folder.
 @(private)
@@ -158,7 +199,7 @@ export_skeleton :: proc(rig: domain.Arm_Skeleton, space: Export_Space, allocator
 	bones := make([]model.Bone, len(rig.bones), allocator)
 	for b, i in rig.bones {
 		x := export_local(space, b.rest, b.parent < 0)
-		bones[i] = {b.name, b.parent, {x.pos, x.rot, {1, 1, 1}}}
+		bones[i] = {name = b.name, parent = b.parent, rest = {x.pos, x.rot, {1, 1, 1}}}
 	}
 	return {bones = bones, up_axis = .Z, unit_meters = 0.01, unit_stated = true}
 }
@@ -554,7 +595,7 @@ arm_cancelled :: proc(p: ^Arm_Progress) -> bool {
 // (weapon_compatible); "" when they can.
 arm_weapon_problem :: proc(source: Arm_Source, target: domain.Arm_Skeleton, hands: domain.Hand_Mapping, allocator := context.allocator) -> string {
 	if !source.is_model {
-		return fmt.aprintf("Weapon-compatible arms need a weapon model (.vmdl) as the source, and %s is not one.", filepath.base(source.path), allocator = allocator)
+		return fmt.aprintf("A weapon's graph can move the arms only when the clips come from its model (.vmdl), and %s is not one.", filepath.base(source.path), allocator = allocator)
 	}
 	missing := make([dynamic]string, context.temp_allocator)
 	for h in hands.hands {
@@ -653,17 +694,14 @@ arm_export :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Targe
 		}
 	}
 	entries := make([dynamic]vmdl.Hand_Anim_Entry)
-	taken := make([dynamic]string, context.temp_allocator)
-	append(&taken, "bindPose")
+	named := make([]Arm_Named, len(baked), context.temp_allocator)
+	for b, i in baked {
+		named[i] = {sources[b.source_index].path, b.baked.name}
+	}
+	names := arm_clip_names(named, original)
 	for &b, i in baked {
 		source := sources[b.source_index]
-		stem := strings.concatenate({arm_source_key(source.path, context.temp_allocator), "_", arm_safe_name(b.baked.name, context.temp_allocator)})
-		name := stem
-		for suffix := 1; slice.contains(taken[:], name); {
-			suffix += 1
-			name = fmt.aprintf("%s_%d", stem, suffix)
-		}
-		append(&taken, name)
+		name := names[i]
 		content := write_arm_dmx(target.rig, b.baked, space, name, excluded)
 		file := strings.concatenate({folder, "/", arm_keyed_dmx(name, content, context.temp_allocator)})
 		arm_put(&files, join({assets, file}), content)
@@ -752,7 +790,7 @@ arm_export :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Targe
 	}
 	// The model last: its dependencies first.
 	arm_put_text(&files, absolute, vmdl_text)
-	backup, commit_error := arm_commit(s, files.outputs[:], absolute, existing, request.backup, existing_bytes)
+	backup, commit_error := arm_commit(s, files.outputs[:], absolute, existing, request.backup)
 	if commit_error != "" {
 		return {}, fail("operation_failed", commit_error)
 	}
@@ -799,7 +837,7 @@ arm_meta :: proc(f: ^Arm_Files, assets, asset: string) -> string {
 // Writes every output, the model last, backing the model up first; on a
 // failure every file is put back as it was.
 @(private)
-arm_commit :: proc(s: Services, outputs: []Arm_Output, model_file: string, existing, backup: bool, existing_bytes: []byte) -> (backup_file: string, error: string) {
+arm_commit :: proc(s: Services, outputs: []Arm_Output, model_file: string, existing, backup: bool) -> (backup_file: string, error: string) {
 	Previous :: struct {
 		path:   string,
 		data:   []byte,
@@ -807,8 +845,8 @@ arm_commit :: proc(s: Services, outputs: []Arm_Output, model_file: string, exist
 	}
 	previous := make([dynamic]Previous, context.temp_allocator)
 	if existing && backup {
-		backup_file = fmt.aprintf("%s.%s.bak", model_file, arm_guid(backup_stamp(), context.temp_allocator))
-		if !write_bytes(s, backup_file, existing_bytes) {
+		backup_file = backup_path(s, model_file, backup_stamp())
+		if !s.files.copy_file(model_file, backup_file) {
 			return "", fmt.aprintf("cannot write the backup %s", backup_file)
 		}
 	}

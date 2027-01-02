@@ -156,11 +156,16 @@ retarget_export :: proc(s: Services, source_path, vmdl_path: string, options: Ex
 	// As retarget_open settled it; a file it leaves without one (DMX) is
 	// sized by the same rule here, and the note says so.
 	unit := source.skeleton.unit_meters
+	extent := domain.model_extent(source.skeleton, source.meshes)
+	size := max(extent.x, extent.y, extent.z)
+	if unit > 0 && !source.skeleton.unit_stated && s.unit == {} && len(source.skeleton.bones) > 0 {
+		if note := domain.unit_size_note(filepath.base(source.path), size, unit); note != "" {
+			append(&notes, note)
+		}
+	}
 	if unit <= 0 {
-		extent := domain.model_extent(source.skeleton, source.meshes)
-		size := max(extent.x, extent.y, extent.z)
-		unit = domain.body_unit(source.skeleton, size)
-		append(&notes, fmt.aprintf("%s does not say its units: taken as %s, %.2f m across", filepath.base(source.path), domain.unit_name(unit, context.temp_allocator), size * unit))
+		unit = domain.body_unit(source.skeleton, size, s.unit)
+		append(&notes, domain.unit_note(filepath.base(source.path), size, 0, unit))
 	}
 
 	// Clips: the ones asked for, under names ModelDoc takes and no two alike.
@@ -498,6 +503,21 @@ Append_Request :: struct {
 	// Makes each clip on the model's skeleton (a retarget); without one, a
 	// clip is carried there by bone name.
 	maker:     Clip_Maker,
+	// The clips are the maker's own (a walk), under as_name: file is the model
+	// and need not hold any.
+	made:      bool,
+	// Whether the clips loop; else the model's contract says it where it names
+	// them (NAME.anim.json), and then how they move.
+	loop:      Maybe(bool),
+	// Each clip takes the place of the model's own AnimFile of its name: that
+	// plays the new frames, and its loop setting, its events and all else on it
+	// stay. The frames are as many and as fast as before. swap_suffix is put
+	// behind the name of the file they go to.
+	swap:      bool,
+	swap_suffix: string,
+	// What made the clips, as their note says it: clips an earlier run of the
+	// same made are replaced, never one of the user's. "" adds them always.
+	note:      string,
 	// The rig the maker mapped, for the standing pose, mirrors and events.
 	target_rig: ^Retarget_Rig,
 	// The model was made by this run (a convert's copy): no backup of it.
@@ -524,7 +544,8 @@ Append_Request :: struct {
 Clip_Maker :: struct {
 	data:   rawptr,
 	make:   proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (clip: domain.Clip, error: string),
-	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip,
+	// loops is whether the clip is to loop, where that is said.
+	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, loops: Maybe(bool), allocator := context.allocator) -> Finished_Clip,
 }
 
 // A clip as a maker's finish leaves it: the frames to write, whether it
@@ -535,6 +556,25 @@ Finished_Clip :: struct {
 	looping: bool,
 	extract: vmdl.Extract_Motion,
 	keys:    [][]i32,
+	// When its feet come down, where the maker knows; nil finds it.
+	steps:   []domain.Footstep_Event,
+}
+
+// What there is to say of clips that move only some of a model's bones, which
+// go by their names, and the problem when they move none.
+@(private)
+clips_move :: proc(clips: model.Skeleton, file: string, onto: model.Skeleton, path: string) -> (note: string, problem: string) {
+	shared := 0
+	for b in clips.bones {
+		shared += model.find_bone(onto, b.name) >= 0 ? 1 : 0
+	}
+	if shared == 0 {
+		return "", fmt.aprintf("%s moves none of %s's bones: clips on another skeleton need retargeting (toolgun retarget convert)", filepath.base(file), filepath.base(path))
+	}
+	if shared < len(onto.bones) / 2 {
+		return fmt.aprintf("the clips move %d of the model's %d bones; the rest hold their rest pose", shared, len(onto.bones)), ""
+	}
+	return
 }
 
 // Adds clips to vmdl_path, which must exist: a DMX each on the model's
@@ -543,8 +583,9 @@ Finished_Clip :: struct {
 // drives, an .anim each on the graph's skeleton too. A taken name gets a
 // numbered suffix. Nothing is overwritten unless request.replace names a
 // clip: then that clip alone is swapped (its AnimFile, or the graph's nodes
-// playing it). The model (and a graph changed) is first copied to
-// <file>.<UTC time>.bak.
+// playing it); or request.note does, which says what its own earlier clips
+// are. The model (and a graph changed) is first copied to
+// <file>.<UTC time>.bak (backup_path).
 retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request, engine_path := "", allocator := context.allocator) -> (result: Export_Result, error: string) {
 	context.allocator = allocator
 	path := s.files.absolute_path(vmdl_path, allocator)
@@ -582,33 +623,39 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	if source_error != "" {
 		return {}, source_error
 	}
-	if len(source.clips) == 0 {
+	if len(source.clips) == 0 && !request.made {
 		return {}, fmt.aprintf("%s holds no animation", filepath.base(source.path))
-	}
-	shared := 0
-	for b in source.skeleton.bones {
-		shared += model.find_bone(target.skeleton, b.name) >= 0 ? 1 : 0
 	}
 	notes := make([dynamic]string)
 	if request.maker.make == nil {
-		if shared == 0 {
-			return {}, fmt.aprintf("%s moves none of %s's bones: clips on another skeleton need retargeting (toolgun retarget convert)", filepath.base(source.path), filepath.base(path))
+		note, problem := clips_move(source.skeleton, source.path, target.skeleton, path)
+		if problem != "" {
+			return {}, problem
 		}
-		if shared < len(target.skeleton.bones) / 2 {
-			append(&notes, fmt.aprintf("the clips move %d of the model's %d bones; the rest hold their rest pose", shared, len(target.skeleton.bones)))
+		if note != "" {
+			append(&notes, note)
 		}
 	}
-	for n in source.notes {
+	// Of a model itself its caller knows them.
+	for n in request.made ? nil : source.notes {
 		append(&notes, n)
 	}
 	indices := make([]int, len(request.clips), context.temp_allocator)
 	for want, k in request.clips {
+		if request.made {
+			indices[k] = k
+			continue
+		}
 		indices[k], error = requested_clip(source, want.clip)
 		if error != "" {
 			return {}, error
 		}
 	}
 
+	rules, rules_error := anim_rules_said(s, path)
+	if rules_error != "" {
+		append(&notes, fmt.aprintf("%s: whether the clips loop is not taken from it", rules_error))
+	}
 	// Names: the replaced clip's, or each clip's own made unique among the
 	// model's and those added before it.
 	Replacing :: enum {
@@ -719,25 +766,72 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	anim_ids := make([]string, len(request.clips), context.temp_allocator)
 	used_files := make([dynamic]string, context.temp_allocator)
 	for want, k in request.clips {
-		info := source.clips[indices[k]]
+		info := request.made ? Clip_Info{name = want.as_name} : source.clips[indices[k]]
 		name, renamed := replaced_name, false
-		if replacing != .Own {
+		// The file of the clip an earlier run made, if this one remakes it.
+		before := ""
+		if request.swap {
+			for n in own {
+				if n.class == "AnimFile" && strings.equal_fold(n.name, want.as_name) {
+					name = n.name
+				}
+			}
+			if name == "" {
+				return {}, fmt.aprintf("%s lists no clip named %s itself: there is none to replace", filepath.base(path), want.as_name)
+			}
+			entries[k].swapped = true
+		} else if replacing != .Own {
 			wanted := want.as_name != "" ? want.as_name : domain.clip_name_for(info.name, filepath.stem(source.path), len(source.clips))
-			name, renamed = domain.unique_name(domain.sanitize_clip_name(wanted, context.temp_allocator), taken[:])
+			wanted = domain.sanitize_clip_name(wanted, context.temp_allocator)
+			others := make([dynamic]string, context.temp_allocator)
+			for t in taken {
+				ours := false
+				for n in own {
+					ours ||= request.note != "" && n.class == "AnimFile" && n.note == request.note && strings.equal_fold(n.name, t)
+				}
+				for c in clips[:k] {
+					ours &&= !strings.equal_fold(c.name, t)
+				}
+				if !ours {
+					append(&others, t)
+				}
+			}
+			name, renamed = domain.unique_name(wanted, others[:])
+			for n in own {
+				if strings.equal_fold(n.name, name) {
+					before, entries[k].remade = n.source, true
+				}
+			}
 			append(&taken, name)
 		}
-		stem := free_stem(s, folder, name, &used_files)
+		stem := ""
+		if before != "" {
+			// Its own file takes the new clip, unless something else plays it too.
+			stem = strings.clone(filepath.stem(before))
+			if !strings.equal_fold(before, sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})) || strings.count(text, before) != 1 {
+				stem = ""
+			} else {
+				append(&used_files, stem)
+			}
+		}
+		if stem == "" {
+			stem = free_stem(s, folder, strings.concatenate({name, request.swap_suffix}, context.temp_allocator), &used_files)
+		}
 		dmx_files[k] = join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
-		entries[k] = {name = name, source = sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})}
-		clips[k] = {name = name, from = info.name, frames = info.frames, fps = info.fps, renamed = renamed, replaced = replacing != .None}
+		entries[k].name, entries[k].note = name, request.note
+		entries[k].source = sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
+		clips[k] = {name = name, from = info.name, frames = info.frames, fps = info.fps, renamed = renamed, replaced = replacing != .None || entries[k].remade || entries[k].swapped}
 		append(&files, Output_File{path = dmx_files[k], kind = .Clip, note = name})
-		if graph_path != "" {
+		if graph_path != "" && !request.swap {
 			anim_files[k] = join({folder, strings.concatenate({stem, ".anim"}, context.temp_allocator)})
 			random: [16]byte
 			crypto.rand_bytes(random[:])
 			anim_ids[k] = vmdl.guid_text(random)
 			append(&files, Output_File{path = anim_files[k], kind = .Anim, note = graph_skeleton})
-			append(&files, Output_File{path = strings.concatenate({anim_files[k], ".meta"}), kind = .Anim, note = anim_ids[k]})
+			// The graph goes by the GUID it has: one that is there stays.
+			if meta := strings.concatenate({anim_files[k], ".meta"}); s.files.kind(meta) == .Missing {
+				append(&files, Output_File{path = meta, kind = .Anim, note = anim_ids[k]})
+			}
 		}
 	}
 
@@ -835,7 +929,29 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		append(&files, Output_File{path = graph_backup, kind = .Backup, note = filepath.base(graph_file)})
 		append(&files, Output_File{path = graph_file, kind = .Graph, note = fmt.aprintf("%d nodes play %s", result.graph_references, entries[0].name)})
 	}
-	append(&files, Output_File{path = path, kind = .Model, note = replacing == .Own ? fmt.aprintf("%s replaced", replaced_name) : fmt.aprintf("%d clips added", len(entries) + len(variants))})
+	if request.swap && graph_path != "" {
+		append(&notes, fmt.aprintf("%s plays the clips by files of its own: there the drawn ones stay", filepath.base(graph_path)))
+	}
+	remade, swapped := 0, 0
+	for e in entries {
+		remade += int(e.remade)
+		if e.remade && vmdl.has_found_sounds(text, e.name) {
+			append(&notes, fmt.aprintf("the sounds toolgun anim events found in %s were of its old frames and go: run anim events --write again", e.name))
+		}
+		swapped += int(e.swapped)
+	}
+	note := fmt.aprintf("%d clips added", len(entries) + len(variants) - remade)
+	switch {
+	case replacing == .Own:
+		note = fmt.aprintf("%s replaced", replaced_name)
+	case swapped > 0:
+		note = fmt.aprintf("%d clips replaced", swapped)
+	case remade == len(entries):
+		note = fmt.aprintf("%d clips made again", remade)
+	case remade > 0:
+		note = fmt.aprintf("%s, %d made again", note, remade)
+	}
+	append(&files, Output_File{path = path, kind = .Model, note = note})
 	result.vmdl = path
 	result.files = files[:]
 	result.clips = all_clips[:]
@@ -852,6 +968,8 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		return result, "out of memory"
 	}
 	defer virtual.arena_destroy(&scratch)
+	opened: Clip_Files
+	defer clip_files_close(&opened)
 	for want, k in request.clips {
 		context.temp_allocator = virtual.arena_allocator(&scratch)
 		defer free_all(context.temp_allocator)
@@ -863,7 +981,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			}
 			carried = made
 		} else {
-			loaded, clip_error := retarget_load_clip(s, source, indices[k], context.temp_allocator)
+			loaded, clip_error := retarget_load_clip(s, source, indices[k], context.temp_allocator, files = &opened)
 			if clip_error != "" {
 				return result, fmt.aprintf("%s: %s", clips[k].from, clip_error)
 			}
@@ -882,9 +1000,15 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		if root, placed := want.root.?; placed {
 			carried = domain.place_root(target.skeleton, carried, markup.mapping, markup.profile, root.facing, root.original_turn, root.original_place, context.temp_allocator)
 		}
+		// What is said of the clip by the name it has in the model, or by the one
+		// asked for where that only was made one ModelDoc takes.
+		loops := request.loop
+		if loops == nil {
+			loops = anim_rule_loops(rules, {clips[k].name, clips[k].renamed ? "" : want.as_name})
+		}
 		finished := Finished_Clip{clip = carried}
 		if request.maker.finish != nil {
-			finished = request.maker.finish(request.maker.data, k, carried, target, context.temp_allocator)
+			finished = request.maker.finish(request.maker.data, k, carried, target, loops, context.temp_allocator)
 			carried = finished.clip
 		} else {
 			finished.looping = domain.clip_loops(target.skeleton, carried)
@@ -896,9 +1020,10 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				finished.extract.rz = true
 			}
 		}
+		finished.looping = loops.? or_else finished.looping
 		clips[k].frames, clips[k].fps = carried.frames, carried.fps
 		clips[k].looping, entries[k].looping = finished.looping, finished.looping
-		entries[k].footsteps, entries[k].foot_phases = clip_events(&markup, carried, contact_options)
+		entries[k].footsteps, entries[k].foot_phases = clip_events(&markup, carried, contact_options, known = finished.steps)
 		clips[k].footsteps = len(entries[k].footsteps)
 		entries[k].extract_motion = finished.extract
 		clips[k].extracted = finished.extract.bone
@@ -916,7 +1041,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				return result, fmt.aprintf("cannot write %s", anim_files[k])
 			}
 			meta := strings.concatenate({anim_files[k], ".meta"}, context.temp_allocator)
-			if !write_bytes(s, meta, transmute([]byte)vmdl.write_resource_meta(anim_ids[k], context.temp_allocator)) {
+			if s.files.kind(meta) == .Missing && !write_bytes(s, meta, transmute([]byte)vmdl.write_resource_meta(anim_ids[k], context.temp_allocator)) {
 				return result, fmt.aprintf("cannot write %s", meta)
 			}
 		}
@@ -981,7 +1106,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", path, backup)
 	}
 	if graph_file != "" {
-		if !write_bytes(s, graph_backup, transmute([]byte)graph_text) || !write_bytes(s, graph_file, transmute([]byte)graph_new) {
+		if !s.files.copy_file(graph_file, graph_backup) || !write_bytes(s, graph_file, transmute([]byte)graph_new) {
 			return result, fmt.aprintf("cannot write %s; the model is unchanged", graph_file)
 		}
 	}
@@ -1468,7 +1593,7 @@ carry_clip :: proc(clip: model.Clip, from, onto: model.Skeleton) -> (out: model.
 	if shared == 0 {
 		return
 	}
-	align := frame_alignment(onto.bones, from, 1)
+	align, found := frame_alignment(onto.bones, from, 1)
 	if align == model.TRANSFORM_IDENTITY && from.unit_meters > 0 && onto.unit_meters > 0 {
 		align.scale = from.unit_meters / onto.unit_meters
 	}
@@ -1477,6 +1602,9 @@ carry_clip :: proc(clip: model.Clip, from, onto: model.Skeleton) -> (out: model.
 	// the clip moves.
 	align.translation = 0
 	own := from
+	if found {
+		own.up_axis, own.front = onto.up_axis, onto.front
+	}
 	own.bones = make([]model.Bone, len(from.bones), context.temp_allocator)
 	moved := clip
 	moved.translations = make([][3]f32, len(clip.translations), context.temp_allocator)
@@ -1486,7 +1614,10 @@ carry_clip :: proc(clip: model.Clip, from, onto: model.Skeleton) -> (out: model.
 	for b, i in from.bones {
 		own.bones[i] = b
 		root := b.parent < 0
-		if !root {
+		if root {
+			own.bones[i].rest.translation = model.transform_point(align, b.rest.translation)
+			own.bones[i].rest.rotation = align.rotation * b.rest.rotation
+		} else {
 			own.bones[i].rest.translation *= align.scale
 		}
 		for f in 0 ..< clip.frames {
@@ -1714,12 +1845,14 @@ backup_stamp :: proc() -> string {
 	return fmt.tprintf("%04d%02d%02d-%02d%02d%02d", year, int(month), day, hour, minute, second)
 }
 
-// <file>.<stamp>.bak, numbered when one exists.
+// Where a copy of a file goes before it is changed: <file>.<stamp>.bak beside it,
+// with a number when a second has several. Copies are the user's way back: no
+// command takes any away.
 @(private)
 backup_path :: proc(s: Services, file, stamp: string) -> string {
 	path := fmt.aprintf("%s.%s.bak", file, stamp)
-	for n := 2; s.files.kind(path) != .Missing; n += 1 {
-		path = fmt.aprintf("%s.%s-%d.bak", file, stamp, n)
+	for number := 2; s.files.kind(path) != .Missing; number += 1 {
+		path = fmt.aprintf("%s.%s-%d.bak", file, stamp, number)
 	}
 	return path
 }

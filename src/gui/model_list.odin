@@ -24,6 +24,7 @@ Model_List_Id :: enum u8 {
 	Lod,
 	Ragdoll,
 	Sway,
+	Anim,
 	Publish,
 	Rigger,
 	Converter,
@@ -36,6 +37,7 @@ Model_List_Id :: enum u8 {
 	Face_Target,
 	Weapon,
 	Shader,
+	Hold,
 }
 
 Model_List_Info :: struct {
@@ -72,14 +74,18 @@ MODEL_LISTS := [Model_List_Id]Model_List_Info {
 		kinds = {.Prop, .Weapon, .Clothing, .Character, .Other_Rig}, shows = {.Lods, .Collision}, missing = {.Lods, .Collision}, triangles = true,
 	},
 	.Ragdoll = {
-		window = .Ragdoll, title = "Models with bones", drop = "Or drop a skinned VMDL, FBX, glTF, GLB, VRM or DMX here.", open = "Open model…", dialog = .Ragdoll_Model,
+		window = .Ragdoll, title = "Models with bones", drop = "Or drop a VMDL, FBX, glTF, GLB, VRM or DMX with bones here.", open = "Open model…", dialog = .Ragdoll_Model,
 		kinds = {.Character, .Other_Rig}, first = {.Character}, shows = {.Ragdoll, .Hitboxes}, missing = {.Ragdoll, .Hitboxes}, bones = true,
 		of = ragdoll_list_jobs, changes = ragdoll_list_changes,
 	},
 	.Sway = {
-		window = .Sway, title = "Models with bones", drop = "Or drop a skinned VMDL, FBX, glTF, GLB, VRM or DMX here.", open = "Open model…", dialog = .Sway_Model,
+		window = .Sway, title = "Models with bones", drop = "Or drop a VMDL, FBX, glTF, GLB, VRM or DMX with bones here.", open = "Open model…", dialog = .Sway_Model,
 		kinds = {.Character, .Clothing, .Other_Rig}, shows = {.Sway, .Jiggle}, bones = true,
 		of = sway_list_jobs, changes = sway_list_changes,
+	},
+	.Anim = {
+		window = .Anim_Check, title = "Models with bones", drop = "Or drop a VMDL, FBX, glTF, GLB, VRM, DMX or BVH here.", open = "Open model…", dialog = .Anim_Check_Model,
+		kinds = {.Character, .Other_Rig}, shows = {.Animations}, bones = true,
 	},
 	.Publish = {
 		window = .Publish, title = "Models", drop = "Or drop a VMDL here.", open = "Open model…", dialog = .Publish_Model,
@@ -141,6 +147,10 @@ MODEL_LISTS := [Model_List_Id]Model_List_Info {
 		kinds = {.Shader}, reads = SHADER_LIST_READS[:],
 		of = shader_list_jobs, changes = shader_list_changes,
 	},
+	.Hold = {
+		window = .Hold, title = "In this project",
+		kinds = {.Prop, .Weapon}, first = {.Prop},
+	},
 }
 
 Model_List :: struct {
@@ -179,6 +189,8 @@ Model_Waiting :: struct {
 	// What it would take the place of.
 	current: string,
 	open:    proc(path: string),
+	// When it was asked about.
+	at:      u64,
 }
 
 model_lists: [Model_List_Id]Model_List
@@ -379,7 +391,7 @@ MODEL_GAPS := [Model_Gap]struct {
 	mark:      Maybe(domain.Model_Mark),
 	one, many: string,
 	link:      string,
-	tool:      presenters.Tool,
+	tool:      presenters.Tool_Part,
 } {
 	.Collision  = {.Lod, .Collision, "model without collision", "models without collision", "Make collision", .Lod},
 	.Lods       = {.Lod, .Lods, "large model without LODs", "large models without LODs", "Make LODs", .Lod},
@@ -431,7 +443,7 @@ model_gaps_panel :: proc() {
 }
 
 // Opens a tool with its list on what lacks mark.
-model_list_show :: proc(id: Model_List_Id, mark: Maybe(domain.Model_Mark), tool: presenters.Tool) {
+model_list_show :: proc(id: Model_List_Id, mark: Maybe(domain.Model_Mark), tool: presenters.Tool_Part) {
 	tool_open(tool)
 	w := &windows[MODEL_LISTS[id].window]
 	if w.window == nil {
@@ -512,7 +524,6 @@ model_lists_release :: proc(window: Window) {
 	}
 }
 
-@(private = "file")
 model_thumb :: proc(row: domain.Project_Model_Row) {
 	s := &model_thumbs[ui.kind]
 	key := row_key(row)
@@ -541,7 +552,7 @@ model_thumb :: proc(row: domain.Project_Model_Row) {
 }
 
 // Takes the pictures that are ready and asks for those the rows in view miss.
-@(private = "file")
+// After the rows: what they are called by lasts no longer than the frame.
 model_thumbs_poll :: proc() {
 	s := &model_thumbs[ui.kind]
 	if job := s.making; job != nil {
@@ -646,13 +657,112 @@ model_open_waits :: proc(id: Model_List_Id, path, current: string, open: proc(pa
 		return false
 	}
 	w := &windows[MODEL_LISTS[id].window]
-	l.waiting = {strings.clone(path, w.ctx.allocator), strings.clone(current, w.ctx.allocator), open}
+	l.waiting = {strings.clone(path, w.ctx.allocator), strings.clone(current, w.ctx.allocator), open, w.last_frame}
 	w.again = true
 	return true
 }
 
+// Whether a window stays open to ask first, as a tool in it holds changes made
+// by hand that are not saved. Closed a second time it goes, once that could be
+// read.
+window_close_waits :: proc(w: ^Ui) -> bool {
+	if w.closing != 0 {
+		return sdl.GetTicks() - w.closing < ANSWER_AFTER_MS
+	}
+	for info, id in MODEL_LISTS {
+		if windows[info.window].window == w.window && model_list_changed(id) {
+			w.closing, w.again = max(sdl.GetTicks(), 1), true
+			window_to_front(w)
+			return true
+		}
+	}
+	return false
+}
+
+// The tools that hold changes made by hand that are not saved.
+@(private = "file")
+tools_unsaved :: proc() -> bit_set[Window] {
+	out: bit_set[Window]
+	for info, id in MODEL_LISTS {
+		if windows[info.window].window != nil && model_list_changed(id) {
+			out += {info.window}
+		}
+	}
+	return out
+}
+
+// Whether Toolgun goes on to ask first, as quitting closes every window with what
+// is not saved in it. The main window asks, or one of those tools while that is
+// closed. Told to quit a second time it does.
+quit_waits :: proc() -> bool {
+	unsaved := tools_unsaved()
+	if unsaved == {} {
+		return false
+	}
+	if asks, asked := app.quitting.?; asked {
+		return sdl.GetTicks() - windows[asks].closing < ANSWER_AFTER_MS
+	}
+	asks := Window.Main
+	if windows[.Main].window == nil {
+		for kind in unsaved {
+			// A part that is hidden is behind another of its tool.
+			for &w in windows {
+				if window_shown(&w) && w.window == windows[kind].window {
+					asks = w.kind
+				}
+			}
+		}
+	}
+	w := &windows[asks]
+	app.quitting = asks
+	w.closing, w.again = max(sdl.GetTicks(), 1), true
+	window_to_front(w)
+	return true
+}
+
+@(private = "file")
+window_close_ask :: proc() {
+	if ui.closing == 0 {
+		return
+	}
+	quitting := app.quitting == ui.kind
+	question := "Close it? What you changed is not saved."
+	if quitting {
+		tools: bit_set[presenters.Tool]
+		for kind in tools_unsaved() {
+			tools += {presenters.TOOL_PARTS[window_part(kind).?].tool}
+		}
+		if tools == {} {
+			// Saved or closed meanwhile.
+			app.quitting, ui.closing = nil, 0
+			return
+		}
+		question = presenters.quit_question(tools)
+	}
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2)}, backgroundColor = ui.theme.surface}) {
+		if banner(.Warning) {
+			glyph(.Warning)
+			banner_body("close-ask", question)
+			if button("close-ask-close", quitting ? "Quit" : "Close it", .Primary) && answer_counts(ui.closing) {
+				event := sdl.Event{window = {type = .WINDOW_CLOSE_REQUESTED, windowID = sdl.GetWindowID(ui.window)}}
+				if quitting {
+					event = {type = .QUIT}
+				}
+				_ = sdl.PushEvent(&event)
+			}
+			if button("close-ask-stay", "Keep working") || act_cancel() {
+				ui.closing, ui.again = 0, true
+				if quitting {
+					app.quitting = nil
+				}
+			}
+		}
+	}
+}
+
 // Asks about the file that waits, over whatever the tool shows.
 model_lists_ask :: proc() {
+	window_close_ask()
 	for &info, id in MODEL_LISTS {
 		l := &model_lists[id]
 		if info.window != ui.kind || l.waiting.open == nil {
@@ -668,7 +778,7 @@ model_lists_ask :: proc() {
 			if banner(.Warning) {
 				glyph(.Warning)
 				banner_body(fmt.tprintf("model-ask-%d", int(id)), model_question(l.waiting))
-				agreed = button("model-ask-open", "Open it", .Primary, index = u32(id))
+				agreed = button("model-ask-open", "Open it", .Primary, index = u32(id)) && answer_counts(l.waiting.at)
 				if button("model-ask-stay", "Keep working", index = u32(id)) {
 					l.waiting = {}
 					ui.again = true
@@ -905,6 +1015,9 @@ model_list_menu :: proc(id: Model_List_Id, element, face: string, width: f32) ->
 	if choice_menu(&l.menu, element, &open, names, &at, width, notes, face, MODEL_MENU_WIDTH) && at >= 0 {
 		picked = model_list_pick(&rows[l.shown[at]])
 	}
+	if face == "" && !open && hovered(clay.ID(element)) {
+		tooltip("In this project", .Regular)
+	}
 	if open != (l.menu_of == element) {
 		l.menu_of = open ? strings.clone(element) : ""
 	}
@@ -972,6 +1085,7 @@ MODEL_SEARCH := #partial [Model_List_Id]string {
 	.Lod             = "lod-models",
 	.Ragdoll         = "ragdoll-models",
 	.Sway            = "sway-models",
+	.Anim            = "anim-models",
 	.Publish         = "publish-models",
 	.Rigger          = "rigger-models",
 	.Converter       = "converter-models",
@@ -1075,7 +1189,7 @@ model_can_open :: proc(row: domain.Project_Model_Row) -> bool {
 model_list_draw :: proc(id: Model_List_Id, current: string, boxed := false) -> (picked: ^domain.Project_Model_Row) {
 	info, l := &MODEL_LISTS[id], &model_lists[id]
 	t := ui.theme
-	model_thumbs_poll()
+	defer model_thumbs_poll()
 	model_list_refresh(id)
 	rows, known := model_index_rows()
 	slot := u32(id)
@@ -1341,7 +1455,7 @@ model_list_row :: proc(id: Model_List_Id, row: ^domain.Project_Model_Row, index:
 			} else {
 				if clay.UI()({layout = {childGap = pxu(SPACE_2)}}) {
 					if info.triangles && row.triangles >= 0 {
-						label(presenters.lod_count_text(row.triangles), t.text_muted, SIZE_SMALL, .Mono, .None)
+						label(presenters.lod_count_text(row.triangles), t.text_muted, SIZE_SMALL, .Regular, .None)
 					}
 					for mark in marks {
 						label(mark.text, mark.color, SIZE_SMALL, wrap = .None)
@@ -1365,7 +1479,7 @@ model_list_row :: proc(id: Model_List_Id, row: ^domain.Project_Model_Row, index:
 			}
 			cell(model_uses_text(row^), uses_width)
 			if info.triangles {
-				cell(row.triangles >= 0 ? presenters.lod_count_text(row.triangles) : "", 72, .Mono)
+				cell(row.triangles >= 0 ? presenters.lod_count_text(row.triangles) : "", 72, .Regular)
 			}
 			for mark in info.shows {
 				if clay.UI()({layout = {sizing = {fixed(model_mark_width(mark)), fit()}}}) {

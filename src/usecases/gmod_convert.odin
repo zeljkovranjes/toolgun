@@ -28,15 +28,14 @@ gmod_convert_model :: proc(s: Services, source, directory, name: string, formats
 		return fmt.aprintf("Cannot read %s.", source)
 	}
 
-	rotations: []quaternion128
 	character: domain.Rig_Character
-	character, error = mdl_character(s, source, data, false, &rotations)
+	character, error = mdl_character(s, source, data, false)
 	if error != "" {
 		return error
 	}
 
 	rig: domain.Rig_Generated
-	rig, error = gmod_build_source_rig(&character, rotations, .Vmdl in formats)
+	rig, error = gmod_build_source_rig(&character, .Vmdl in formats)
 	if error != "" {
 		return error
 	}
@@ -82,8 +81,8 @@ gmod_convert_model :: proc(s: Services, source, directory, name: string, formats
 }
 
 @(private = "file")
-gmod_build_source_rig :: proc(character: ^domain.Rig_Character, rotations: []quaternion128, vmdl: bool) -> (rig: domain.Rig_Generated, error: string) {
-	if len(character.existing_bones) == 0 || len(rotations) != len(character.existing_bones) || !character.has_existing_skin || len(character.existing_skin) != len(character.meshes) {
+gmod_build_source_rig :: proc(character: ^domain.Rig_Character, vmdl: bool) -> (rig: domain.Rig_Generated, error: string) {
+	if len(character.existing_bones) == 0 || !character.has_existing_skin || len(character.existing_skin) != len(character.meshes) {
 		return {}, "Expected a rigged Source model."
 	}
 
@@ -155,7 +154,7 @@ gmod_build_source_rig :: proc(character: ^domain.Rig_Character, rotations: []qua
 			name     = bone_name,
 			parent   = parent,
 			position = src.position,
-			rotation = domain.rig_q_normalize(rotations[i]),
+			rotation = domain.rig_q_normalize(src.rotation),
 			deform   = true,
 		}
 		parent_role := parent < 0 ? "" : bones[parent].role

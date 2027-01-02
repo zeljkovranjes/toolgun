@@ -1385,7 +1385,7 @@ Penetration_Report :: struct {
 // checked on options.threads threads. hit, when given (one per frame), is
 // kept in the report with the penetrating frames set.
 penetration_check :: proc(body: Contact_Body, clip: Clip, options: Check_Options, hit: []bool = nil, hands: []f32 = nil) -> (report: Penetration_Report) {
-	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : 1
+	unit := body.skeleton.unit_meters > 0 ? body.skeleton.unit_meters : INCH_METERS
 	report.frames = clip.frames
 	report.samples = len(body.sample_rest)
 	report.worst_frame = -1

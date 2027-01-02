@@ -187,7 +187,11 @@ batch_summary :: proc(r: usecases.Batch_Result) -> string {
 			}
 		}
 	}
-	fmt.sbprintf(&b, "%s from %s in %.2f s", plural(r.clips, "clip", "clips"), plural(len(r.items), "file", "files"), r.seconds)
+	files := 0
+	for item, i in r.items {
+		files += i == 0 || item.source != r.items[i - 1].source ? 1 : 0
+	}
+	fmt.sbprintf(&b, "%s from %s in %.2f s", plural(r.clips, "clip", "clips"), plural(files, "file", "files"), r.seconds)
 	if r.failed > 0 {
 		fmt.sbprintf(&b, "; %s failed", plural(r.failed, "file", "files"))
 	}

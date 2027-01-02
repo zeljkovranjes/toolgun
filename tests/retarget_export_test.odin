@@ -92,15 +92,65 @@ graph_references_are_repointed :: proc(t: ^testing.T) {
 	testing.expect_value(t, guid, "ffffffff-ffff-4fff-bfff-ffffffffffff")
 }
 
-// Units files state are kept; a convention (glTF's metres) or none gives way
-// to the power of ten that makes a body between 0.1 and 4 m.
+// Units files state are kept, and so is what the user says of a file that does
+// not. A convention (glTF's metres) holds for everything something is as large as: a
+// T-rex, a dragon, a mouse. Past that, and for a person the size of a mouse, it
+// gives way.
 @(test)
 body_units_follow_the_body :: proc(t: ^testing.T) {
-	testing.expect_value(t, domain.body_unit({unit_meters = 1}, 6.9), 0.1)
-	testing.expect_value(t, domain.body_unit({unit_meters = 1}, 1.8), 1)
-	testing.expect_value(t, domain.body_unit({unit_meters = 1}, 0.017), 10)
+	METERS :: domain.Skeleton{unit_meters = 1}
+	for size in ([?]f32{.005, .08, 1.8, 6.9, 12, 20, 30.87, 49}) {
+		testing.expectf(t, domain.body_unit(METERS, size) == 1, "%g m is taken for %g m", size, size * domain.body_unit(METERS, size))
+	}
+	testing.expect_value(t, domain.body_unit(METERS, 154), .01)
+	testing.expect_value(t, domain.body_unit(METERS, 1800, person = true), .01)
+	testing.expect_value(t, domain.body_unit(METERS, 0.017, person = true), 100)
 	testing.expect_value(t, domain.body_unit({}, 170), 0.01)
+	testing.expect_value(t, domain.body_unit({}, 1200), 0.01)
 	testing.expect_value(t, domain.body_unit({unit_meters = 0.01, unit_stated = true}, 690), 0.01)
+
+	testing.expect_value(t, domain.body_unit(METERS, 154, {keep = true}), 1)
+	inches, known := domain.unit_said("in")
+	testing.expect(t, known)
+	testing.expect_value(t, domain.body_unit(METERS, 70, inches), f32(domain.INCH_METERS))
+	testing.expect_value(t, domain.body_unit({unit_meters = 0.01, unit_stated = true}, 690, inches), 0.01)
+	_, known = domain.unit_said("feet")
+	testing.expect(t, !known)
+
+	// The rig takes the same, and says what it took and how to say otherwise.
+	for said in ([3]domain.Unit_Said{{}, {keep = true}, {meters = .1}}) {
+		points := [][3]f32{{0, 0, 0}, {998, 0, 0}, {0, 500, 100}}
+		character := domain.Rig_Character{source_unit_cm = 100, meshes = {{vertices = points}}}
+		domain.rig_settle_unit(&character, "wolf.glb", said)
+		testing.expect_value(t, points[1].x, said.meters > 0 ? 99.8 : 998)
+		testing.expect_value(t, len(character.import_warnings), said.keep ? 0 : 1)
+		if len(character.import_warnings) > 0 {
+			testing.expect(t, strings.contains(character.import_warnings[0], "--unit"), character.import_warnings[0])
+			delete(character.import_warnings[0])
+			delete(character.import_warnings)
+		}
+	}
+}
+
+// A clip named for what goes round is no single move, however its speed changes;
+// a name that only has the letters of one, or has a blow in it too, is as it moves.
+@(test)
+clips_named_for_what_goes_round_loop :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	clip := domain.clip_for({bones = {{name = "root", parent = -1}}}, {name = "", fps = 30, frames = 31})
+	for &r, f in clip.rotations {
+		// Still, then there and back within four frames.
+		r = linalg.quaternion_angle_axis_f32(f == 15 || f == 16 ? .8 : f == 14 || f == 17 ? .4 : 0, {0, 0, 1})
+		clip.scales[f] = 1
+	}
+	for name in ([?]string{"Dance", "SambaDancing", "Eating", "HeadLow_Eat", "Swim_Fwd", "FastFlying", "Flap", "CrawlBack", "Walk"}) {
+		clip.name = name
+		testing.expectf(t, !domain.clip_plays_once(clip), "%s plays once", name)
+	}
+	for name in ([?]string{"Death", "Sweat", "Butterfly", "Flying_Kick", "Swim_Start", "Punch", "Take 001", ""}) {
+		clip.name = name
+		testing.expectf(t, domain.clip_plays_once(clip), "%s goes round", name)
+	}
 }
 
 // A binary DMX reads back as its text twin does: the same joints, mesh and
@@ -194,6 +244,7 @@ clip_names_and_trims :: proc(t: ^testing.T) {
 	testing.expect_value(t, domain.sanitize_clip_name("..", context.temp_allocator), "clip")
 	testing.expect_value(t, domain.clip_name_for("mixamo.com", "Reload", 1), "Reload")
 	testing.expect_value(t, domain.clip_name_for("Take 001", "Wave", 1), "Wave")
+	testing.expect_value(t, domain.clip_name_for("Scene", "walk", 1), "walk")
 	testing.expect_value(t, domain.clip_name_for("Walk", "anims", 3), "Walk")
 	name, renamed := domain.unique_name("Idle", {"idle", "Idle_2"}, context.temp_allocator)
 	testing.expect(t, name == "Idle_3" && renamed, name)

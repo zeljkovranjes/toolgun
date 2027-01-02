@@ -42,7 +42,7 @@ godot_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Godot, "toolgun · Godot importer", size, {720, 480}) {
+	if !window_open(.Godot, "toolgun · Import", size, {860, 560}) {
 		return
 	}
 	if windows[.Godot].focus == 0 {
@@ -53,6 +53,7 @@ godot_open_window :: proc() {
 	}
 	s.started = true
 	s.browser.name = "godot"
+	s.hide_options, s.details_closed = true, true
 	s.presets = true
 	s.cursor = -1
 }
@@ -92,8 +93,6 @@ godot_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 		return
 	}
 	#partial switch purpose {
-	case .Godot_File, .Godot_Folder:
-		godot_open_source(paths[0])
 	case .Godot_Output:
 		field_set(&s.output, paths[0])
 	}
@@ -272,11 +271,10 @@ godot_frame :: proc() {
 @(private = "file")
 godot_options :: proc() {
 	s := &app.godot
-	if disclosure("godot-options", "Encrypted pack", &s.hide_options) {
-		if import_properties() {
-			heading("Encryption key")
-			_ = field("godot-key", &s.key, "64 hex digits", width = browser_side_width() - 2 * SPACE_3)
-			muted("Only needed for encrypted games. Reload (F5) after changing the key.", SIZE_SMALL)
+	if disclosure("godot-options", "An encrypted game", &s.hide_options) {
+		if property_row("Key") {
+			_ = field("godot-key", &s.key, "64 hex digits")
+			tip("Reload (F5) once it is in.")
 		}
 	}
 }

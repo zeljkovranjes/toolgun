@@ -1,8 +1,11 @@
 package usecases
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
+import "core:sync"
 
 import "../domain"
 import "../formats/bvh"
@@ -47,9 +50,10 @@ convert_needs_model :: proc(path: string) -> bool {
 	return strings.equal_fold(extension, ".vmd") || strings.equal_fold(extension, ".vpd")
 }
 
-// Reads a file and all its clips. motion_model is the PMX or PMD of an MMD
-// motion, "" for the one beside it.
-convert_open :: proc(s: Services, path: string, motion_model := "", allocator := context.allocator) -> (session: Conversion, error: string) {
+// Reads a file and all its clips, or none of them for a caller that has its
+// own. motion_model is the PMX or PMD of an MMD motion, "" for the one beside
+// it.
+convert_open :: proc(s: Services, path: string, motion_model := "", allocator := context.allocator, clips := true) -> (session: Conversion, error: string) {
 	context.allocator = allocator
 	extension := strings.to_lower(filepath.ext(path), context.temp_allocator)
 	if !convert_reads(path) {
@@ -72,9 +76,11 @@ convert_open :: proc(s: Services, path: string, motion_model := "", allocator :=
 	if len(source.skeleton.bones) == 0 && len(source.meshes) == 0 {
 		return {}, fmt.aprintf("%s has no skeleton and no mesh to convert.", filepath.base(path))
 	}
-	session.clips = make([]model.Clip, len(source.clips))
+	session.clips = make([]model.Clip, clips ? len(source.clips) : 0)
+	files: Clip_Files
+	defer clip_files_close(&files)
 	for &clip, i in session.clips {
-		if clip, error = retarget_load_clip(s, source^, i, own_rate = true); error != "" {
+		if clip, error = retarget_load_clip(s, source^, i, files = &files); error != "" {
 			return
 		}
 		if clip.name == "" || clip.name == "motion" {
@@ -216,8 +222,16 @@ Conversion_Request :: struct {
 	no_clips:  bool,
 	// The skeleton and the clips, without the meshes and what is on them.
 	animation_only: bool,
+	// A file for each clip, named after it, as a BVH always has them.
+	split_clips: bool,
+	// Files that are there are written over, a copy of each kept: all of them,
+	// or only those named.
 	overwrite: bool,
+	replace:   []string,
 	dry_run:   bool,
+	// Counts the clips done. Stopped, what was done by then is kept where each
+	// clip is a file of its own; else nothing is written.
+	progress:  ^Progress,
 }
 
 Conversion_Written :: struct {
@@ -225,6 +239,8 @@ Conversion_Written :: struct {
 	// The main file first.
 	files:   []string,
 	written: bool,
+	// Nothing was written because of these, which are there already.
+	existing: []string,
 	bones, meshes, triangles, materials, morphs, clips, frames: int,
 	// What the new file does not have, and what else changed.
 	left:    []string,
@@ -276,6 +292,10 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 		}
 	}
 
+	if source.turned != "" {
+		append(&notes, strings.clone(source.turned))
+	}
+
 	meshes := source.meshes
 	if request.animation_only {
 		meshes = nil
@@ -311,9 +331,23 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 		}
 	}
 
+	if format != .BVH && request.split_clips && len(clips) > 1 {
+		files: []string
+		if files, result.existing, error = convert_split(s, &converted, to, format, request, &left, &notes); error != "" {
+			return {existing = result.existing}, error
+		}
+		result.files, result.left, result.notes, result.written = files, left[:], notes[:], !request.dry_run
+		// Stopped, those that came after are not in it.
+		result.clips, result.frames = len(files), 0
+		for clip in clips[:len(files)] {
+			result.frames += clip.frames
+		}
+		return
+	}
 	outputs: []Arm_Output
 	if format == .BVH {
 		list := make([]Arm_Output, max(len(clips), 1), context.temp_allocator)
+		paths := convert_clip_paths(to, converted.clips, context.temp_allocator)
 		if len(clips) == 0 {
 			list[0] = {to, transmute([]byte)bvh.write(converted.skeleton, nil, context.temp_allocator)}
 			append(&notes, strings.clone("No motion was taken: the BVH holds the rest pose."))
@@ -322,7 +356,23 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 			path := to
 			if len(clips) > 1 {
 				// A BVH holds one motion: each clip is a file.
-				path = strings.concatenate({to[:len(to) - len(".bvh")], "_", convert_file_name(clip.name), ".bvh"}, context.temp_allocator)
+				path = paths[i]
+			}
+			if request.progress != nil {
+				if progress_cancelled(request.progress) {
+					if i == 0 {
+						return {}, strings.clone("Stopped. Nothing was written.")
+					}
+					append(&notes, fmt.aprintf("Stopped: %d of the %d clips are saved.", i, len(clips)))
+					list = list[:i]
+					// Those that came after are not in it.
+					result.clips, result.frames = i, 0
+					for done in clips[:i] {
+						result.frames += done.frames
+					}
+					break
+				}
+				sync.atomic_store(&request.progress.count, i)
 			}
 			list[i] = {path, transmute([]byte)bvh.write(converted.skeleton, clip, context.temp_allocator)}
 		}
@@ -340,12 +390,15 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 			append(&left, fmt.aprintf("The texture %s: it was not found.", m))
 		}
 	}
+	if format != .BVH && request.progress != nil && progress_cancelled(request.progress) {
+		return {}, strings.clone("Stopped. Nothing was written.")
+	}
 	files := make([]string, len(outputs))
 	for o, i in outputs {
 		files[i] = strings.clone(o.path)
-		if kind := s.files.kind(o.path); kind != .Missing && (!request.overwrite || kind != .File) {
-			return {}, fmt.aprintf("%s already exists.", o.path)
-		}
+	}
+	if result.existing, error = convert_make_way(s, files, request, &notes); error != "" {
+		return {existing = result.existing}, error
 	}
 	result.files, result.left, result.notes = files, left[:], notes[:]
 	if request.dry_run {
@@ -360,7 +413,125 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 	return
 }
 
-@(private)
+// Keeps a copy of what the new files are written over, where that was asked for.
+// Else they are existing, and nothing is to be written.
+@(private = "file")
+convert_make_way :: proc(s: Services, files: []string, request: Conversion_Request, notes: ^[dynamic]string) -> (existing: []string, error: string) {
+	there, old := make([dynamic]string), make([dynamic]string, context.temp_allocator)
+	for path in files {
+		kind := s.files.kind(path)
+		switch {
+		case kind == .Missing:
+		case kind == .File && (request.overwrite || slice.contains(request.replace, path)):
+			append(&old, path)
+		case:
+			append(&there, strings.clone(path))
+		}
+	}
+	switch len(there) {
+	case 0:
+	case 1:
+		return there[:], fmt.aprintf("%s already exists.", there[0])
+	case:
+		return there[:], fmt.aprintf("%s and %d more of the files already exist.", there[0], len(there) - 1)
+	}
+	stamp := backup_stamp()
+	for path in old {
+		kept := backup_path(s, path, stamp)
+		if !request.dry_run && !s.files.copy_file(path, kept) {
+			return nil, fmt.aprintf("Could not copy %s to %s first. Nothing was written.", path, kept)
+		}
+		if len(old) == 1 {
+			append(notes, fmt.aprintf("The %s that was there is kept as %s.", filepath.base(path), filepath.base(kept)))
+		}
+	}
+	if len(old) > 1 {
+		append(notes, fmt.aprintf("The %d files that were there are kept beside the new ones, as NAME.%s.bak.", len(old), stamp))
+	}
+	return nil, ""
+}
+
+// Where clips that are files of their own go. Names that come to one file are
+// numbered, also those that only differ in case: on Windows and macOS they are
+// one.
+@(private = "file")
+convert_clip_paths :: proc(to: string, clips: []model.Clip, allocator := context.allocator) -> []string {
+	extension := filepath.ext(to)
+	names := make([dynamic]string, 0, len(clips), context.temp_allocator)
+	paths := make([]string, len(clips), allocator)
+	for clip, i in clips {
+		name, _ := domain.unique_name(convert_file_name(clip.name), names[:], context.temp_allocator)
+		append(&names, name)
+		paths[i] = strings.concatenate({to[:len(to) - len(extension)], "_", name, extension}, allocator)
+	}
+	return paths
+}
+
+// Writes each clip to a file of its own, one after another: one that is done
+// stays, whatever comes after it.
+@(private = "file")
+convert_split :: proc(s: Services, converted: ^domain.Converted, to: string, format: domain.Convert_Format, request: Conversion_Request, left, notes: ^[dynamic]string) -> (files, existing: []string, error: string) {
+	files = convert_clip_paths(to, converted.clips)
+	every := make([dynamic]string, context.temp_allocator)
+	append(&every, ..files)
+	if format == .GLTF {
+		for path in files {
+			// What it holds is in a file beside it.
+			append(&every, strings.concatenate({strings.trim_suffix(path, filepath.ext(path)), ".bin"}, context.temp_allocator))
+		}
+	}
+	if existing, error = convert_make_way(s, every[:], request, notes); error != "" {
+		return nil, existing, error
+	}
+	append(notes, fmt.aprintf("The %d clips are a file each.", len(files)))
+	if request.dry_run {
+		return
+	}
+	result := context.allocator
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	context.temp_allocator = context.allocator
+	for path, i in files {
+		if request.progress != nil {
+			if progress_cancelled(request.progress) {
+				append(notes, fmt.aprintf("Stopped: %d of the %d clips are saved.", i, len(files), allocator = result))
+				return files[:i], nil, i == 0 ? strings.clone("Stopped. Nothing was written.", result) : ""
+			}
+			sync.atomic_store(&request.progress.count, i)
+		}
+		virtual.arena_free_all(&arena)
+		one := converted^
+		one.clips = converted.clips[i:][:1]
+		missing := make([dynamic]string)
+		outputs: []Arm_Output
+		if outputs, error = converted_files(s, &one, path, format, &missing); error != "" {
+			return nil, nil, strings.clone(error, result)
+		}
+		if i == 0 {
+			for m in missing {
+				append(left, fmt.aprintf("The texture %s: it was not found.", m, allocator = result))
+			}
+		}
+		for o in outputs {
+			// A texture in the clip's own folder: known only now.
+			if s.files.kind(o.path) == .File && !slice.contains(every[:], o.path) {
+				if data, read := s.files.read_file(o.path, context.allocator); read && string(data) == string(o.data) {
+					continue
+				}
+				if kept := backup_path(s, o.path, backup_stamp()); !s.files.copy_file(o.path, kept) {
+					return nil, nil, fmt.aprintf("Could not copy %s to %s first.", o.path, kept, allocator = result)
+				}
+			}
+			if !s.files.make_directory(filepath.dir(o.path)) || !s.files.write_file(o.path, o.data) {
+				return nil, nil, fmt.aprintf("Could not write %s.", o.path, allocator = result)
+			}
+		}
+	}
+	return
+}
+
 convert_file_name :: proc(name: string) -> string {
 	out := strings.builder_make(context.temp_allocator)
 	for r in name {

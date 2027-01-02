@@ -257,9 +257,11 @@ publish_shot_drive_real :: proc() {
 		}
 		publish_shot.pressed = max(now, 1)
 		publish_press()
-		if s.asking != .None {
-			publish_answer(false)
-		}
+		return
+	}
+	if s.asking != .None {
+		// Until it counts as read.
+		publish_answer(false)
 		return
 	}
 	if s.sending != nil {

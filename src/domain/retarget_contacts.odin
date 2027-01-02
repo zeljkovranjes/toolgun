@@ -307,7 +307,7 @@ three_rounds :: proc(skeleton: Skeleton, clip: Clip, profile: Body_Profile) -> (
 }
 
 // The union of two sets of intervals on frames frames, and whether b adds a frame to a.
-@(private = "file")
+@(private)
 merge_intervals :: proc(a, b: []Contact_Interval, frames: int) -> (merged: []Contact_Interval, grew: bool) {
 	mask := make([]bool, frames, context.temp_allocator)
 	for run in a {
@@ -403,6 +403,10 @@ leg_feet :: proc(skeleton: Skeleton, profile: Body_Profile, options: Foot_Contac
 		k := len(bones) - 1
 		if at, found := slice.linear_search(bones, limb.contact_bone); found {
 			k = at
+		} else if limb.contact_bone >= 0 {
+			// A foot that is a bone apart from its leg.
+			append(&feet, Foot{i, bones, limb.contact_bone, -1, {}})
+			continue
 		}
 		b := bones[k]
 		if terminal_foot(skeleton, profile, limb) {

@@ -6,6 +6,11 @@ import "core:strings"
 import "../domain"
 import "../usecases"
 
+// A length in model units in millimetres, as all lengths of this tool are.
+face_length_text :: proc(units, unit_meters: f32, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%.1f mm", units * unit_meters * 1000, allocator = allocator)
+}
+
 // One row per transferred shape: its name, how far it moves the target at
 // most, and what is wrong with it.
 face_shape_rows :: proc(target: usecases.Face_File, result: usecases.Face_Result, allocator := context.temp_allocator) -> [][]string {
@@ -14,7 +19,7 @@ face_shape_rows :: proc(target: usecases.Face_File, result: usecases.Face_Result
 	append(&rows, row("shape", "moves", "check"))
 	for sh in result.transfer.shapes {
 		words := domain.face_quality_words(sh.quality)
-		append(&rows, row(sh.name, lod_length_text(sh.largest, target.unit_meters), words == "" ? "ok" : words))
+		append(&rows, row(sh.name, face_length_text(sh.largest, target.unit_meters), words == "" ? "ok" : words))
 	}
 	return rows[:]
 }

@@ -14,17 +14,14 @@ section_label :: proc(text: string) {
 
 // Keep the label column independent of the width of the changing value.
 @(deferred_none = clay._CloseElement)
-property_row :: proc(caption: string, width: f32 = 112) -> bool {
+property_row :: proc(caption: string, width: f32 = LABEL_WIDTH) -> bool {
 	clay._OpenElement()
 	clay.ConfigureOpenElement({layout = {
 		sizing = {grow(), clay.SizingFit({min = px(CONTROL_HEIGHT)})},
 		childGap = pxu(GAP), childAlignment = {y = .Center},
 	}})
-	if clay.UI()({layout = {sizing = {fixed(width), fit()}, childAlignment = {x = .Right}}}) {
-		clay.TextDynamic(caption, {
-			textColor = ui.theme.text_muted, textAlignment = .Right,
-			fontSize = pxu(SIZE_BODY), lineHeight = pxu(line_height(SIZE_BODY)),
-		})
+	if clay.UI()({layout = {sizing = {fixed(width), fit()}}}) {
+		label(caption, ui.theme.text, SIZE_SMALL)
 	}
 	return true
 }
@@ -42,6 +39,8 @@ Fold_Draw :: struct {
 disclosure :: proc(id, text: string, closed: ^bool, remember := true) -> bool {
 	eid := clay.ID(id)
 	t := ui.theme
+	forced := false
+	closed := shot.open_all ? &forced : closed
 	if remember && eid.id not_in ui.folds {
 		ui.folds[eid.id] = true
 		switch gui_setting(fold_setting(id)) {
@@ -52,6 +51,9 @@ disclosure :: proc(id, text: string, closed: ^bool, remember := true) -> bool {
 		}
 	}
 	was := closed^
+	if ui.seek.frames > 0 && ui.seek.section == eid.id {
+		closed^ = false
+	}
 	focused := focusable(eid)
 	if clicked(eid) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)) {
 		closed^ = !closed^
@@ -64,17 +66,17 @@ disclosure :: proc(id, text: string, closed: ^bool, remember := true) -> bool {
 	if remember && closed^ != was {
 		gui_set(fold_setting(id), closed^ ? "closed" : "open")
 	}
+	ui.explains = eid
 	v := control_motion(eid, hovered(eid), !closed^)
 	if clay.UI(eid)({
-		layout = {sizing = {grow(), fixed(ROW_HEIGHT)}, childAlignment = {y = .Center}, childGap = pxu(GAP), padding = pad(GAP, 0)},
-		backgroundColor = ux_blend(t.header, t.raised, v.x),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		layout = {sizing = {grow(), fixed(SECTION_HEIGHT)}, childAlignment = {y = .Center}, childGap = pxu(SPACE_2)},
 		border = action_focus(focused),
 	}) {
+		label(text, v.x > 0 || !closed^ ? t.text : t.text_muted, SIZE_BODY, .Semibold, .None)
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		draw := new(Custom_Draw, context.temp_allocator)
 		draw^ = Fold_Draw{v.y, ux_blend(t.text_muted, t.text, v.x)}
 		if clay.UI()({layout = {sizing = {fixed(12), fixed(12)}}, custom = {customData = draw}}) {}
-		label(text, t.text, SIZE_BODY, .Semibold, .None)
 	}
 	return !closed^
 }
@@ -85,66 +87,36 @@ fold_setting :: proc(id: string) -> string {
 	return fmt.tprintf("fold.%s", id)
 }
 
-toggle :: proc(id: string, checked: ^bool, enabled := true, index: u32 = 0) -> bool {
-	eid := clay.ID(id, index)
-	focused := enabled && focusable(eid)
-	activated := enabled && (clicked(eid) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)))
-	if activated {
-		focus_on(eid)
-		checked^ = !checked^
-	}
-	t := ui.theme
-	over := enabled && hovered(eid)
-	v := control_motion(eid, over, checked^)
-	track := ux_blend(ux_blend(t.field, t.raised, v.x), ux_blend(t.accent, t.accent_hover, v.x), v.y)
-	left := px(3) + math.round((px(28) - px(10) - 2 * px(3)) * v.y)
-	if clay.UI(eid)({
-		layout = {sizing = {fixed(28), fixed(16)}, padding = {left = u16(left)}, childAlignment = {y = .Center}},
-		backgroundColor = enabled ? track : t.faint,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = widget_edge(focused, over),
-	}) {
-		if clay.UI()({layout = {sizing = {fixed(10), fixed(10)}}, backgroundColor = enabled ? ux_blend(t.text, t.on_accent, v.y) : t.disabled, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
-	}
-	return activated
-}
-
-// Drag from the original value (not last frame's rounded display). A single
-// editor per window handles exact entry, including selection and paste.
+// The steps a number is written in.
 @(private = "file")
 scrub_precision :: proc(step: f32) -> int {
 	return step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : step >= 0.001 ? 3 : 4
 }
 
-scrub :: proc(id, caption: string, value: ^f32, step, lo, hi: f32, index: u32 = 0, enabled := true) -> bool {
+// A number: its name on the left, its value in a well on the right. A click
+// types it, dragging either of them sideways changes it, the arrows step it.
+// A name of one letter (an axis) leaves the rest of the row to the value.
+scrub :: proc(id, caption: string, value: ^f32, step, lo, hi: f32, index: u32 = 0, enabled := true, hint := "") -> bool {
 	eid := clay.ID(id, index)
 	t := ui.theme
 	w := &ui.work
-	if !enabled {
-		if clay.UI(eid)({
-			layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = pad(GAP, 0), childAlignment = {y = .Center}},
-			backgroundColor = t.background, cornerRadius = clay.CornerRadiusAll(px(CORNER)), clip = {horizontal = true},
-		}) {
-			label(caption, t.text_muted, SIZE_SMALL, .Regular, .None)
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			label(fmt.tprintf("%.*f", scrub_precision(step), value^), t.text_muted, SIZE_MONO, .Mono, .None)
-		}
-		return false
-	}
-	focused := focusable(eid)
-	over := hovered(eid)
+	focused := enabled && focusable(eid)
+	over := enabled && hovered(eid)
 	before := value^
-	if ui.pressed && over {
+	if over && ui.pressed {
 		focus_on(eid)
 		focused = true
-		if !ui.double && w.editing != eid.id {
+		if w.editing != eid.id {
 			ui.scrubbing, ui.scrub_origin, ui.scrub_value = eid.id, ui.pointer.x, before
 		}
 	}
-	if focused && w.editing != eid.id && (over && ui.double && ui.pressed || key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)) {
+	// A press let go where it was: not a drag, but a wish to type.
+	still := ui.scrubbing == eid.id && ui.released && abs(ui.pointer.x - ui.scrub_origin) < px(3)
+	if focused && w.editing != eid.id && (still || key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)) {
 		ui.scrubbing = 0
 		w.editing = eid.id
-		field_set(&w.number, fmt.tprint(before))
+		value^ = ui.released ? ui.scrub_value : before
+		field_set(&w.number, fmt.tprint(value^))
 		w.number.anchor = 0
 		ui.again = true
 	}
@@ -165,9 +137,8 @@ scrub :: proc(id, caption: string, value: ^f32, step, lo, hi: f32, index: u32 = 
 		if key_pressed(sdl.K_ESCAPE) {
 			value^ = ui.scrub_value
 			ui.scrubbing = 0
-		} else {
-			distance := (ui.pointer.x - ui.scrub_origin) / ui.scale
-			value^ = clamp(ui.scrub_value + math.round(distance) * step, lo, hi)
+		} else if distance := ui.pointer.x - ui.scrub_origin; abs(distance) >= px(3) || value^ != ui.scrub_value {
+			value^ = clamp(ui.scrub_value + math.round(distance / ui.scale) * step, lo, hi)
 		}
 	} else if focused {
 		if key_pressed(sdl.K_LEFT) || key_pressed(sdl.K_DOWN) {
@@ -176,45 +147,47 @@ scrub :: proc(id, caption: string, value: ^f32, step, lo, hi: f32, index: u32 = 
 			value^ = min(hi, before + step)
 		}
 	}
-	v := control_motion(eid, over, ui.scrubbing == eid.id)
-	edge := widget_edge(focused, over)
-	if invalid {
-		edge.color = t.error
+	if over && !editing || ui.scrubbing == eid.id {
+		pointer_shape(.EW_RESIZE)
 	}
 	offset: f32
+	well := clay.ID(id, index + 1 << 16)
 	if editing {
-		room := element_width(eid) - 2 * px(GAP)
-		if room > 0 {
-			offset = caret_scroll(field_text(&w.number), w.number.cursor, .Mono, room)
+		pointer_shape(.TEXT)
+		if room := element_width(well) - 2 * px(SPACE_2); room > 0 {
+			offset = caret_scroll(field_text(&w.number), w.number.cursor, .Regular, room)
 		}
 	}
-	fill := ux_blend(ux_blend(t.raised, t.widget, v.x), t.accent, v.y)
-	if clay.UI(eid)({
-		layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, padding = pad(GAP, 0), childAlignment = {y = .Center}},
-		backgroundColor = editing ? t.field : fill,
-		border = edge, cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		clip = {horizontal = true, childOffset = {offset, 0}},
-	}) {
-		if editing {
-			field_run(&w.number, field_text(&w.number), true, .Mono)
-		} else {
-			if caption != "" {
-				ink := axis_color(caption)
-				if ink == t.text_muted {
-					ink = t.text
-				}
-				label(caption, ux_blend(ink, t.on_accent, v.y), SIZE_SMALL, .Semibold, .None)
+	axis := len(caption) <= 1
+	if clay.UI(eid)({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
+		if caption != "" {
+			ink := axis_color(caption)
+			if ink == t.text_muted {
+				ink = enabled ? t.text : t.disabled
 			}
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			precision := scrub_precision(step)
-			units := [5]f32{1, 0.1, 0.01, 0.001, 0.0001}
-			display := abs(value^) < units[precision] * 0.5 ? f32(0) : value^
-			label(fmt.tprintf("%.*f", precision, display), ux_blend(t.text, t.on_accent, v.y), SIZE_MONO, .Mono, .None)
+			if clay.UI()({layout = {sizing = {axis ? fit() : grow(), fit()}}, clip = {horizontal = !axis}}) {
+				label(caption, ink, SIZE_SMALL, wrap = .None)
+			}
+		}
+		if clay.UI(well)({
+			layout = {sizing = {axis ? grow() : fixed(NUMBER_WIDTH), grow()}, padding = pad(SPACE_2, 0), childAlignment = {x = editing ? .Left : .Right, y = .Center}},
+			backgroundColor = enabled ? t.field : t.surface,
+			border = field_edge(editing || focused && ui.keyed, over || ui.scrubbing == eid.id, invalid),
+			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+			clip = {horizontal = true, childOffset = {offset, 0}},
+		}) {
+			if editing {
+				field_run(&w.number, field_text(&w.number), true, .Regular)
+			} else {
+				precision := scrub_precision(step)
+				units := [5]f32{1, 0.1, 0.01, 0.001, 0.0001}
+				display := abs(value^) < units[precision] * 0.5 ? f32(0) : value^
+				label(fmt.tprintf("%.*f", precision, display), enabled ? t.text : t.disabled, SIZE_BODY, wrap = .None)
+			}
 		}
 	}
-	if over && !ui.down && !editing {
-		tooltip("Drag or use arrows to adjust. Double-click for exact entry.", .Regular)
-	}
+	ui.explains = editing || ui.down ? {} : eid
+	tip(hint)
 	if before != value^ {
 		ui.again = true
 		return true

@@ -258,7 +258,7 @@ rigger_view_release :: proc() {
 @(private)
 showing_pose :: proc() -> bool {
 	s := &app.rigger
-	return s.wizard != nil && s.wizard.rig != nil && s.open == .Test
+	return s.wizard != nil && s.wizard.rig != nil && rigger_page(s.open) == .Save
 }
 
 // Poses the mesh when what it shows changed.
@@ -466,103 +466,42 @@ rigger_reset_camera :: proc() {
 }
 
 @(private = "file")
-rigger_view_layers :: proc() {
-	s := &app.rigger
-	t := ui.theme
-	has_rig := s.wizard != nil && s.wizard.rig != nil
-	_ = checkbox("rigger-show-mesh", &s.camera.show_mesh)
-	label("Mesh", t.text, SIZE_SMALL, wrap = .None)
-	_ = checkbox("rigger-show-points", &rigger_show_points, enabled = !showing_pose())
-	label("Points", showing_pose() ? t.disabled : t.text, SIZE_SMALL, wrap = .None)
-	_ = checkbox("rigger-show-bones", &s.camera.show_bones, enabled = has_rig)
-	label("Bones", has_rig ? t.text : t.disabled, SIZE_SMALL, wrap = .None)
-}
-
-@(private = "file")
 rigger_view_header :: proc(width: f32) {
 	s := &app.rigger
-	t := ui.theme
-	if clay.UI()({
-		layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}},
-		backgroundColor = t.header,
-	}) {
-		if width >= 610 {
-			if clay.UI()({layout = {sizing = {fixed(72), fit()}}}) {
-				heading("3D View")
-			}
-		}
+	if s.wizard == nil {
+		return
+	}
+	if clay.UI()(view_strip()) {
 		angle := int(s.camera.angle)
 		if segmented("rigger-angle", RIGGER_ANGLES[:], &angle) {
 			s.camera.angle = View_Angle(angle)
 		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if width >= 500 {
-			rigger_view_layers()
-			if clay.UI()({layout = {sizing = {fixed(SPACE_2), fit()}}}) {}
+		layer_key(.See_Mesh, &s.camera.show_mesh)
+		if s.wizard.rig != nil {
+			layer_key(.See_Bones, &s.camera.show_bones)
 		}
-		if width >= 268 && link("rigger-reset-view", "Reset", size = SIZE_SMALL, plain = true) {
-			rigger_reset_camera()
-		}
-		id := clay.ID("rigger-view-button")
-		focused := focusable(id)
-		if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-			s.dock.menu = !s.dock.menu
-			focus_on(id)
-		}
-		if clay.UI(id)({
-			layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_1, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}},
-			backgroundColor = action_fill(id, s.dock.menu, t.widget),
-			border = action_focus(focused), cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		}) {
-			label("View", t.text, SIZE_SMALL, .Semibold, .None)
-			rail_icon(.Down, t.text, 12)
-		}
-		if s.dock.menu {
-			rigger_view_menu(width)
-		}
-	}
-}
-
-@(private = "file")
-rigger_view_menu :: proc(width: f32) {
-	s := &app.rigger
-	t := ui.theme
-	if clay.UI(clay.ID("rigger-view-menu"))({
-		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		floating = {attachTo = .Parent, attachment = {element = .RightTop, parent = .RightBottom}, offset = {-px(SPACE_1), px(2)}, zIndex = 20},
-		backgroundColor = t.background, cornerRadius = clay.CornerRadiusAll(px(5)),
-		border = {color = t.window_border, width = clay.BorderOutside(1)},
-	}) {
-		if width < 500 {
-			if row(SPACE_1) {
-				rigger_view_layers()
+		if view_menu() {
+			_ = layer_check("rigger-show-mesh", "Mesh", .See_Mesh, &s.camera.show_mesh)
+			if !showing_pose() {
+				_ = check("rigger-show-points", "Points", &rigger_show_points)
 			}
-		}
-		if row(SPACE_1) {
+			if s.wizard.rig != nil {
+				_ = layer_check("rigger-show-bones", "Bones", .See_Bones, &s.camera.show_bones)
+			}
 			line, floor := !s.view.hide_line, !s.view.hide_floor
-			if s.wizard == nil || s.wizard.creature == .None {
-				if checkbox("rigger-line", &line) {
-					s.view.hide_line = !line
-				}
-				label("Centerline", t.text, SIZE_SMALL, wrap = .None)
+			if s.wizard.creature == .None && check("rigger-line", "Middle line", &line) {
+				s.view.hide_line = !line
 			}
-			if checkbox("rigger-floor", &floor) {
+			if check("rigger-floor", "Floor", &floor) {
 				s.view.hide_floor = !floor
 			}
-			label("Floor", t.text, SIZE_SMALL, wrap = .None)
-		}
-		role := rigger_show_bones() ? s.selected_bone : s.selected_point
-		if row() {
-			if button("rigger-frame", "Frame selected", enabled = role != "") {
+			if role := rigger_show_bones() ? s.selected_bone : s.selected_point; role != "" && button("rigger-frame", "Show the chosen one close") {
 				rigger_look_at(role)
-				s.dock.menu = false
 				focus_on(clay.ID("rigger-canvas"))
 			}
-			if button("rigger-home", "Reset") {
-				rigger_reset_camera()
-				s.dock.menu = false
-				focus_on(clay.ID("rigger-view-button"))
-			}
+		}
+		if view_reset_asked() {
+			rigger_reset_camera()
 		}
 	}
 }
@@ -615,25 +554,12 @@ rigger_overlay :: proc() {
 		rigger_aim_bar()
 	}
 	s := &app.rigger
-	t := ui.theme
 	v := &s.view
 	if s.wizard == nil {
-		if clay.UI()({
-			layout = {sizing = {fit(), fit()}, childAlignment = {x = .Center}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_2)},
-			floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}},
-		}) {
-			rail_icon(.Wire, ui.dragging ? t.active : t.text_muted, 36)
-			if s.gmod_source != "" {
-				heading("GMod addon")
-				muted("The original addon stays unchanged.", SIZE_SMALL)
-			} else if s.loading != nil {
-				heading("Reading character…")
-			} else {
-				title("Drop a character here")
-				if button("rigger-open", "Choose file…  Ctrl+O") {
-					dialog_open_file(.Rigger_File)
-				}
-			}
+		if s.loading != nil || s.gmod_source != "" {
+			view_says(s.gmod_source != "" ? "A Garry's Mod addon. It stays as it is." : "Reading the character…")
+		} else {
+			empty_view("rigger-drop", "Drop a character", "FBX, glTF, GLB, OBJ or VMDL", .Rigger_File)
 		}
 		return
 	}
@@ -717,7 +643,7 @@ rigger_aim_start :: proc() {
 	s.aim, s.aim_missed = rigger_is_creature() ? .Front : .Head, false
 	s.camera.show_mesh = true
 	s.look_role = ""
-	s.dock.picker, s.dock.menu = false, false
+	s.dock.picker = false
 	if workspace_width() < 540 {
 		s.dock.properties = false
 	}
@@ -795,22 +721,22 @@ rigger_legend :: proc(width: f32) {
 			}
 		}
 	}
-	hint := "Drag to orbit"
+	hint := "Drag to turn"
 	if s.aim != .None {
 		hint = "Click the model"
 	} else if showing_pose() && s.camera.show_bones {
-		hint = "Drag joints to pose"
+		hint = "Drag joints to bend them"
 	} else if !showing_pose() && s.working == nil && s.saving == nil {
 		if s.wizard.creature == .None && s.wizard.step == .Centerline && s.camera.angle == .Front && !s.view.hide_line {
-			hint = rigger_show_points ? "Drag points or centerline" : "Drag centerline"
+			hint = rigger_show_points ? "Drag points or the middle line" : "Drag the middle line"
 		} else if rigger_show_points {
 			hint = "Drag points to move"
 		}
 	}
 	if width >= 610 {
-		hint = fmt.tprintf("%s   ·   Drag background to orbit   ·   Shift+drag to pan   ·   Wheel to zoom   ·   F to frame", hint)
+		hint = fmt.tprintf("%s   ·   Drag beside it to turn   ·   Shift+drag to move   ·   Wheel to zoom   ·   F for what is chosen", hint)
 	} else if width >= 360 {
-		hint = fmt.tprintf("%s   ·   Shift+drag to pan   ·   Wheel to zoom", hint)
+		hint = fmt.tprintf("%s   ·   Shift+drag to move   ·   Wheel to zoom", hint)
 	}
 	label(hint, t.text_muted, SIZE_SMALL)
 }

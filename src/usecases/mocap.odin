@@ -58,6 +58,18 @@ mocap_worker :: proc(s: Services) -> (exe, problem: string) {
 	return
 }
 
+// What captures cannot go without and is not there, "" when nothing is known to
+// be missing. video is false for a capture that is only cleaned up.
+mocap_missing :: proc(s: Services, video: bool) -> string {
+	if _, problem := mocap_worker(s); problem != "" {
+		return problem
+	}
+	if video && s.files.kind(mocap_models(s, context.temp_allocator)) != .Directory {
+		return "the capture models are not on this computer: toolgun mocap install brings them"
+	}
+	return ""
+}
+
 // Probe in a worker process so driver initialization cannot block the editor.
 mocap_cuda_status :: proc(s: Services, progress: ^Progress) -> (available, ready: bool) {
 	exe, issue := mocap_worker(s)

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math/linalg"
 
 import sdl "vendor:sdl3"
+import "../usecases"
 import clay "../vendor/clay"
 
 // Static previews can redraw the UI, handles and overlays independently of the
@@ -29,25 +30,7 @@ studio_two_sided :: #force_inline proc(n, left, up, fwd: [3]f32, tint: [4]f32) -
 	return studio_light(facing.z < 0 ? -facing : facing, tint)
 }
 
-// Linear light. A soft overhead key, sky fill and a cool grazing reflection.
-// Shade vertices, not fragments; the rasterizer interpolates before sRGB.
-studio_light :: #force_inline proc(n: [3]f32, tint: [4]f32) -> [4]f32 {
-	key := max(0, linalg.dot(n, LIGHT_DIRECTION))
-	sky := 0.27 + 0.11 * n.y + 0.78 * key
-	rim := 1 - min(abs(n.z), 1)
-	rim *= rim * rim
-	spec := max(0, linalg.dot(n, [3]f32{-0.193, 0.30, 0.934}))
-	spec *= spec
-	spec *= spec
-	spec *= spec
-	spec = spec * spec * 0.095
-	return {
-		tint.r * sky + 0.048 * rim + spec,
-		tint.g * (sky + 0.02) + 0.095 * rim + spec,
-		tint.b * (sky + 0.05) + 0.175 * rim + spec,
-		tint.a,
-	}
-}
+studio_light :: usecases.studio_light
 
 studio_bone :: proc(a, b: [2]f32, color: sdl.FColor, selected: bool) {
 	d := b - a
@@ -78,9 +61,10 @@ studio_bone :: proc(a, b: [2]f32, color: sdl.FColor, selected: bool) {
 	}
 }
 
-@(private = "file")
+STUDIO_FONT :: Font.Mono
+
 studio_label :: proc(at: [2]f32, text: string, color: clay.Color) {
-	draw_text({x = at.x, y = at.y}, {fontId = u16(Font.Mono), fontSize = pxu(SIZE_SMALL), textColor = color, stringContents = {length = i32(len(text)), chars = raw_data(text)}})
+	draw_text({x = at.x, y = at.y}, {fontId = u16(STUDIO_FONT), fontSize = pxu(SIZE_SMALL), textColor = color, stringContents = {length = i32(len(text)), chars = raw_data(text)}})
 }
 
 studio_axes :: proc(box: clay.BoundingBox, rows: [3][3]f32) {
@@ -106,5 +90,5 @@ studio_mesh_stats :: proc(box: clay.BoundingBox, triangles: int, offset: f32 = 0
 	if !show_stats || box.width < px(230) || triangles == 0 {
 		return
 	}
-	studio_label({box.x + px(12), box.y + px(16) + offset}, fmt.tprintf("%d tris", triangles), ui.theme.text_muted)
+	studio_label({box.x + px(12), box.y + px(16) + offset}, ui.work.fps > 0 ? fmt.tprintf("%d triangles, %d fps", triangles, ui.work.fps) : fmt.tprintf("%d triangles", triangles), ui.theme.text_muted)
 }

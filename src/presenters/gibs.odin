@@ -45,7 +45,7 @@ gibs_rows :: proc(r: usecases.Gibs_Result, allocator := context.temp_allocator) 
 	return rows[:]
 }
 
-gibs_json :: proc(session: usecases.Gibs_Session, settings: usecases.Gibs_Settings, r: usecases.Gibs_Result, w: usecases.Gibs_Written, total: f64, allocator := context.temp_allocator) -> string {
+gibs_json :: proc(session: usecases.Gibs_Session, settings: usecases.Gibs_Settings, r: usecases.Gibs_Result, w: usecases.Gibs_Written, total: f64, pieces_only := false, allocator := context.temp_allocator) -> string {
 	context.allocator = allocator
 	num :: proc(v: f64) -> jsondoc.Value {
 		return jsondoc.Number(fmt.tprintf("%.6g", v))
@@ -113,6 +113,8 @@ gibs_json :: proc(session: usecases.Gibs_Session, settings: usecases.Gibs_Settin
 		append(&files, f.path)
 	}
 	jsondoc.set(&root, "files", files)
+	jsondoc.set(&root, "pieces_only", pieces_only)
+	jsondoc.set(&root, "piece_models", strings_of(w.pieces))
 	jsondoc.set(&root, "removed", strings_of(w.removed))
 	jsondoc.set(&root, "written", w.written)
 	jsondoc.set(&root, "notes", strings_of(session.notes, r.notes, w.notes))

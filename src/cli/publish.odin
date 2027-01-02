@@ -18,7 +18,7 @@ publish_command :: proc(s: usecases.Services, args: []string) -> int {
 	case "model":
 		return publish_model_command(s, args[1:])
 	}
-	return usage_error(fmt.tprintf("unknown publish command '%s'", args[0]))
+	return unknown_command(args[0])
 }
 
 // toolgun publish status [--engine DIR] [--json]: logs in and shows the
@@ -104,7 +104,7 @@ publish_model_command :: proc(s: usecases.Services, args: []string) -> int {
 		case check.has_ragdoll:
 			append(&fixes, "The model has a ragdoll already: --add-ragdoll left it as it is.")
 		case !check.can_add_ragdoll:
-			append(&fixes, "toolgun's Ragdoll tool does not know this model's skeleton: --add-ragdoll did nothing.")
+			append(&fixes, "toolgun ragdoll does not know this model's skeleton: --add-ragdoll did nothing.")
 		case:
 			note, fix_error := usecases.publish_add_ragdoll(s, check.model, engine_path)
 			if fix_error != "" {

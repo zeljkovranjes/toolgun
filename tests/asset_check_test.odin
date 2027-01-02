@@ -9,6 +9,7 @@ import "core:testing"
 import "../src/adapters"
 import ac "../src/domain/assetcheck"
 import "../src/formats/texture"
+import "../src/presenters"
 import "../src/usecases"
 
 // A small game: a scene naming a moved material, one with the wrong case
@@ -452,3 +453,43 @@ asset_check_shared_project_keeps_its_files :: proc(t: ^testing.T) {
 	}
 }
 
+// A window asks about a fix by its time and undoes that one only.
+@(test)
+asset_check_undo_takes_the_run_it_was_asked_for :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := broken_project(t)
+	defer os.remove_all(dir)
+	s := adapters.os_services()
+	run, changes := usecases.asset_check_last_fix(s, dir)
+	testing.expect(t, run == "" && changes == 0)
+	fix :: proc(t: ^testing.T, s: usecases.Services, dir: string, kind: ac.Kind, file: string) -> string {
+		report, error := usecases.asset_check(s, {path = dir, no_cache = true})
+		testing.expect_value(t, error, "")
+		defer usecases.asset_check_free(&report)
+		at := find(&report, kind, file)
+		if !testing.expect(t, at >= 0) {
+			return ""
+		}
+		fixed, fix_error := usecases.asset_check_fix(s, &report, {findings = {at}})
+		testing.expect_value(t, fix_error, "")
+		return fixed.journal
+	}
+	old := join(dir, "Assets", "materials", "old.vmat")
+	first := fix(t, s, dir, .Unused, "Assets/materials/old.vmat")
+	run, changes = usecases.asset_check_last_fix(s, dir)
+	testing.expect_value(t, run, first)
+	testing.expect(t, changes > 0)
+	second := fix(t, s, dir, .Case_Mismatch, "Assets/scenes/main.scene")
+	_, error := usecases.asset_check_undo(s, dir, first)
+	testing.expect(t, error != "" && !os.exists(old), "another run was undone in its place")
+	_, error = usecases.asset_check_undo(s, dir, second)
+	testing.expect_value(t, error, "")
+	_, error = usecases.asset_check_undo(s, dir, first)
+	testing.expect(t, error == "" && os.exists(old), error)
+
+	testing.expect_value(t, presenters.asset_fix_question("20270102-130346", nil, 3), "Undo the fix of 2 January 2027, 13:03? It is from before this window was opened, and made 3 changes to files.")
+	testing.expect_value(t, presenters.asset_fix_files_text({all = 4, changed = 1, compiled = 0, away = 3}), "1 file changes, 3 files are put away in the project's .toolgun/asset-check.")
+}

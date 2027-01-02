@@ -39,6 +39,7 @@ Kind :: enum u8 {
 	Normal_As_Color,
 	No_Lods,
 	No_Collision,
+	High_Damping,
 	Huge_Scene,
 	Duplicate,
 	Unused,
@@ -75,8 +76,9 @@ KINDS := [Kind]Kind_Info {
 	.Uncompressed_Texture = {"uncompressed", "Uncompressed textures", .Warning, "Compress"},
 	.No_Mips              = {"no-mips", "Textures without mips", .Warning, "Make mips"},
 	.Normal_As_Color      = {"normal-as-color", "Normal maps in a colour slot", .Warning, "Move to the normal slot"},
-	.No_Lods              = {"no-lods", "Models without LODs", .Info, "Make LODs (LOD tool)"},
-	.No_Collision         = {"no-collision", "Models without collision", .Info, "Make collision (LOD tool)"},
+	.No_Lods              = {"no-lods", "Models without LODs", .Info, "Make LODs"},
+	.No_Collision         = {"no-collision", "Models without collision", .Info, "Make collision"},
+	.High_Damping         = {"damping", "Bodies held back in the air", .Warning, "Take the damping out"},
 	.Huge_Scene           = {"huge-scene", "Huge scenes", .Warning, ""},
 	.Duplicate            = {"duplicate", "Duplicate assets", .Info, "Keep one, repoint the rest"},
 	.Unused               = {"unused", "Unused assets", .Info, "Move to quarantine"},
@@ -248,6 +250,9 @@ Model_Source :: struct {
 	prefabs:     []string,
 	pieces:      []string,
 	breaks:      bool,
+	// Bodies with more drag than vmdl.BODY_DRAG_LIMIT: the number as written,
+	// with the body's bone as its key.
+	dragged:     []Raw_Ref,
 }
 
 // A compiled file's record of what it was made from (its RED2 block).

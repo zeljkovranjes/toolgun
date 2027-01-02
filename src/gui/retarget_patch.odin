@@ -38,16 +38,16 @@ Patch_Field :: struct {
 
 @(private = "file")
 PATCH_FIELDS := [Patch_Number]Patch_Field {
-	.Frames     = {"Window", "Frames in each sliding window matched against the examples.", 1, 240, true},
-	.Stride     = {"Window step", "Frames between the starts of consecutive windows.", 1, 60, true},
-	.Iterations = {"Rounds", "Times the whole clip is rebuilt, each from the last.", 1, 20, true},
-	.Mapped     = {"Mapped weight", "Share of a window's distance from the dimensions bone pairs drive.", 0, 1, false},
-	.Unmapped   = {"Unmapped weight", "Share from the dimensions no pair drives (filled with noise at first).", 0, 1, false},
-	.Noise      = {"Noise", "Spread of the starting noise, as a multiple of each dimension's spread over the examples.", 0, 10, false},
-	.Seed       = {"Seed", "The same seed gives the same clip.", 0, 1e9, true},
-	.Velocity   = {"Velocity weight", "How much the hips' velocity (body heights per second) counts against the rotations.", 0, 10, false},
-	.Turn       = {"Turn weight", "How much the hips' turn rate (radians per second) counts.", 0, 10, false},
-	.Loop       = {"Loop tolerance", "A clip whose last pose is within this many average frame steps of its first loops round.", 0, 20, false},
+	.Frames     = {"Piece (frames)", "How many frames are looked for in its clips at a time.", 1, 240, true},
+	.Stride     = {"Step (frames)", "How many frames further on the next piece begins.", 1, 60, true},
+	.Iterations = {"Rounds", "How often all of it is built, each time from the last.", 1, 20, true},
+	.Mapped     = {"Bones in pairs", "How much they count when a piece is looked for.", 0, 1, false},
+	.Unmapped   = {"Other bones", "How much bones without a pair count.", 0, 1, false},
+	.Noise      = {"Chance", "How much it varies at the start. 0 is not at all.", 0, 10, false},
+	.Seed       = {"Seed", "The same number gives the same clip.", 0, 1e9, true},
+	.Velocity   = {"Speed counts", "How much the speed of the hips counts.", 0, 10, false},
+	.Turn       = {"Turning counts", "How much the turning of the hips counts.", 0, 10, false},
+	.Loop       = {"Loops within", "A clip loops when its end is this close to its beginning, in steps of a usual frame.", 0, 20, false},
 }
 
 @(private = "file")
@@ -88,9 +88,9 @@ patch_options :: proc() {
 	p := &s.options.patch_match
 
 	if row() {
-		option_label("Runs", true)
+		option_label("When", true)
 		mode := s.options.patch ? 1 : 0
-		if segmented("retarget-patch-mode", {"If different", "Always"}, &mode) {
+		if segmented("retarget-patch-mode", {"Other bodies", "Always"}, &mode) {
 			s.options.patch = mode == 1
 			if s.options.patch {
 				s.options.passes += {.Patch_Match}
@@ -98,7 +98,7 @@ patch_options :: proc() {
 			options_changed()
 		}
 	}
-	option_help("Patch matching rebuilds the motion from clips of the target itself, in place of steps 3-4. It runs when the source's limbs do not match the target's (a humanoid onto a dog), or always.")
+	tip("Builds the motion out of clips the character has already. Other bodies: only when it is built unlike the one in the animation, such as a dog for a person's motion.")
 
 	target := rig_source(&s.rigs[.Target])
 	if target != nil && target.path != patch_ui.target {
@@ -106,29 +106,29 @@ patch_options :: proc() {
 		patch_ui.target = strings.clone(target.path, ui.ctx.allocator)
 	}
 	if row() {
-		option_label("Example clips", true)
+		option_label("Its clips", true)
 		switch {
 		case target == nil:
-			label("Choose a target", t.text_muted, SIZE_SMALL)
+			label("Choose a character", t.text_muted, SIZE_SMALL)
 		case len(target.clips) == 0:
-			label("The target has no clips", t.text_muted, SIZE_SMALL)
+			label("It has none", t.text_muted, SIZE_SMALL)
 		case:
 			if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_1)}}) {
 				for c, i in target.clips {
 					if row() {
 						on := !patch_dropped(c.name)
-						if checkbox("retarget-patch-example", &on, index = u32(i)) {
+						if check("retarget-patch-example", "", &on, index = u32(i)) {
 							patch_drop(c.name, !on)
 							options_changed()
 						}
 						// Clip names have no spaces to wrap at: cut to the column.
-						label(elide(c.name, .Mono, pxu(SIZE_SMALL), px(124)), t.text, SIZE_SMALL, .Mono, .None)
+						label(elide(c.name, .Regular, pxu(SIZE_SMALL), px(124)), t.text, SIZE_SMALL, .Regular, .None)
 					}
 				}
 			}
 		}
 	}
-	option_help("The target's own clips that patch matching takes its motion from; a walk on the target for a walk on the source.")
+	tip("What it is built from. For a walk, tick its walk.")
 	pairs_section()
 
 	for n in Patch_Number {
@@ -157,17 +157,17 @@ patch_options :: proc() {
 				}
 			}
 		}
-		option_help(spec.help)
+		tip(spec.help)
 	}
 	if row() {
-		option_label("Measured from", true)
+		option_label("Turns from", true)
 		reference := int(p.reference)
-		if segmented("retarget-patch-reference", {"Mean", "Rest"}, &reference) {
+		if segmented("retarget-patch-reference", {"The middle", "Rest pose"}, &reference) {
 			p.reference = domain.Patch_Reference(reference)
 			options_changed()
 		}
 	}
-	option_help("Bone pairs carry how far each source bone turns from its mean pose over the clip (robust to different rest poses), or from its rest.")
+	tip("What the turn of a bone is measured from: the middle of all its poses, or its pose at rest.")
 }
 
 // What the user chose for patch matching, in the job's memory: the ticked
@@ -216,9 +216,9 @@ patch_preview_hint :: proc() -> string {
 		return ""
 	}
 	if patch_ui.step == .Source {
-		return "Click the source bone of the new pair"
+		return "Click a bone of the animation"
 	}
-	return fmt.tprintf("Click the target bone %s drives", patch_ui.pending)
+	return fmt.tprintf("Click the character's bone that %s moves", patch_ui.pending)
 }
 
 // The bone pairs: those the user picked and those found from the mapping and
@@ -242,7 +242,7 @@ pairs_section :: proc() {
 	if row() {
 		option_label("Bone pairs", true)
 		if from == nil || onto == nil {
-			label("Choose a source and a target", t.text_muted, SIZE_SMALL)
+			label("Choose both bodies", t.text_muted, SIZE_SMALL)
 		}
 	}
 	if from == nil || onto == nil {
@@ -256,7 +256,7 @@ pairs_section :: proc() {
 		for r, i in rows {
 			if row() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					label(elide(r.text, .Mono, pxu(SIZE_SMALL), px(192)), r.picked ? t.text : t.text_muted, SIZE_SMALL, .Mono, .None)
+					label(elide(r.text, .Regular, pxu(SIZE_SMALL), px(192)), r.picked ? t.text : t.text_muted, SIZE_SMALL, .Regular, .None)
 				}
 				if link("retarget-patch-unpair", "Remove", index = u32(i), size = SIZE_SMALL) {
 					if r.picked {
@@ -271,12 +271,12 @@ pairs_section :: proc() {
 			}
 		}
 		if len(rows) == 0 {
-			label("No pairs: nothing on the source drives the target.", t.text_muted, SIZE_SMALL)
+			label("No pairs: only its own clips move it.", t.text_muted, SIZE_SMALL)
 		}
 		if len(patch_ui.unpaired) > 0 {
 			if row() {
-				label(fmt.tprintf("%d found bones left unpaired", len(patch_ui.unpaired)), t.text_muted, SIZE_SMALL)
-				if link("retarget-patch-restore", "Restore", size = SIZE_SMALL) {
+				label(fmt.tprintf("%d bones taken out", len(patch_ui.unpaired)), t.text_muted, SIZE_SMALL)
+				if link("retarget-patch-restore", "Put back", size = SIZE_SMALL) {
 					clear(&patch_ui.unpaired)
 					options_changed()
 				}
@@ -293,7 +293,7 @@ pairs_section :: proc() {
 			pair_picker(patch_ui.step == .Source ? from.skeleton : onto.skeleton)
 		}
 	}
-	option_help("Each pair carries a source bone's motion onto a target bone; the rest of the target follows its own clips. Pairs are found from the mapping and body profiles; remove those that fight the target's gait, or add your own (a source arm onto a front leg).")
+	tip("In a pair, a bone of the animation moves a bone of the character. All others follow its own clips. Remove a pair that spoils its walk, or add one, such as an arm for a front leg.")
 }
 
 // The list a pair's bone is picked from while it is being added, besides a
@@ -302,11 +302,11 @@ pairs_section :: proc() {
 pair_picker :: proc(skeleton: domain.Skeleton) {
 	t := ui.theme
 	if row() {
-		label(patch_ui.step == .Source ? "Choose a source bone" : fmt.tprintf("Target for %s", patch_ui.pending), t.text, SIZE_SMALL)
+		label(patch_ui.step == .Source ? "A bone of the animation" : fmt.tprintf("What %s moves", patch_ui.pending), t.text, SIZE_SMALL)
 	}
 	if row() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			_ = field("retarget-patch-filter", &patch_ui.filter, "Filter bones")
+			_ = field("retarget-patch-filter", &patch_ui.filter, "Search bones")
 		}
 		if link("retarget-patch-cancel", "Cancel", size = SIZE_SMALL) {
 			patch_ui.step = .None
@@ -330,7 +330,7 @@ pair_picker :: proc(skeleton: domain.Skeleton) {
 			decl := list_row(id, false)
 			decl.layout.padding = pad(SPACE_2, 2)
 			if clay.UI(id)(decl) {
-				label(elide(bone.name, .Mono, pxu(SIZE_SMALL), px(232)), t.text, SIZE_SMALL, .Mono, .None)
+				label(elide(bone.name, .Regular, pxu(SIZE_SMALL), px(232)), t.text, SIZE_SMALL, .Regular, .None)
 			}
 		}
 	}

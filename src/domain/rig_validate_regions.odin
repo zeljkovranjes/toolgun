@@ -240,7 +240,7 @@ rig_trunk_skinning_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generate
 	original := rig.weights
 	heat, ok := rig_heat_skinning_normal_candidate(character, rig, region)
 	if !ok {
-		add_issue(&initial, "skinning-candidate", "The heat-diffusion skinning candidate could not be solved.", false)
+		add_issue(&initial, "skinning-candidate", "One of the ways to weigh the skin did not work out. Another one is used.", false)
 	} else {
 		geometry := rig_validation_geometry_make(character, nil, region)
 		safe :: proc(character: ^Rig_Character, rig: ^Rig_Generated, region: ^Rig_Trunk_Region, report, initial: Rig_Validation_Report, expected: []string) -> bool {
@@ -348,7 +348,7 @@ rig_trunk_skinning_improve :: proc(character: ^Rig_Character, rig: ^Rig_Generate
 	rig.weights = original
 	// An arm bound against the body shares a crease with the flank; forcing
 	// it apart tears it. The rig passed every test: warn rather than discard.
-	add_issue(&initial, "weight-bleeding", "Part of the torso still follows a limb, which a closed rest pose can make unavoidable. Check the shoulder, hip and neck landmarks, or import an open T- or A-pose.", false)
+	add_issue(&initial, "weight-bleeding", "Part of the body still follows an arm or a leg. Check the points of shoulders, hips and neck, or use a mesh with its arms and legs apart.", false)
 	return initial
 }
 
@@ -639,7 +639,7 @@ rig_head_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Gene
 		candidate.report.repair_passes += rig.report.repair_passes + 1
 		return candidate
 	}
-	add_issue(&rig.report, "head-weight-bleeding", "The face still follows a shoulder or torso joint. Check the neck and head landmarks.", true, "Head")
+	add_issue(&rig.report, "head-weight-bleeding", "The face still follows a shoulder or the chest. Check the points of neck and head.", true, "Head")
 	return rig
 }
 
@@ -932,7 +932,7 @@ rig_constraint_weight_repair_improve :: proc(character: ^Rig_Character, source: 
 		bad ||= p.reversed_triangles != 0 || p.maximum_stretch > 4 || p.minimum_area_ratio < .025 || p.non_finite_measurements != 0 || p.non_finite_vertices != 0
 	}
 	if bad {
-		add_issue(&rig.report, "native-deformation", "The fitted reference constraints still cause unsafe deformation. Review the joints before saving.", true)
+		add_issue(&rig.report, "native-deformation", "s&box's helper bones still stretch or fold the skin. Look at the joints before you save.", true)
 	}
 	return rig, ""
 }

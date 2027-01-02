@@ -27,8 +27,9 @@ Hull_Face :: struct {
 HULL_TOLERANCE :: 1e-4
 
 // The hull of points, with at most max_vertices vertices (0 for no cap).
-// Empty when the points are fewer than four, or all on one plane.
-convex_hull :: proc(points: [][3]f64, max_vertices := 0, allocator := context.allocator) -> Hull {
+// Empty when the points are fewer than four, or all on one plane. within leaves
+// out the points that lie no further than that outside the hull of the others.
+convex_hull :: proc(points: [][3]f64, max_vertices := 0, allocator := context.allocator, within: f64 = 0) -> Hull {
 	if len(points) < 4 {
 		return {}
 	}
@@ -41,7 +42,7 @@ convex_hull :: proc(points: [][3]f64, max_vertices := 0, allocator := context.al
 	if diagonal <= 0 {
 		return {}
 	}
-	tolerance := HULL_TOLERANCE * diagonal
+	tolerance := max(HULL_TOLERANCE * diagonal, within)
 	limit := max_vertices > 0 ? max_vertices : len(points)
 	if limit < 4 {
 		limit = 4

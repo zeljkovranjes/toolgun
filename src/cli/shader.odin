@@ -16,7 +16,7 @@ shader_command :: proc(s: usecases.Services, args: []string) -> int {
 	case "quality":
 		return shader_quality_command(s, args[1:])
 	}
-	return usage_error(fmt.tprintf("unknown shader command '%s': choose quality", args[0]))
+	return unknown_command(args[0])
 }
 
 // toolgun shader quality FILE [options]: finds what makes a shader expensive

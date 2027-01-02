@@ -92,8 +92,6 @@ gibs_shot_start :: proc() {
 	names := state.fold
 	for name in strings.split_iterator(&names, ",") {
 		switch name {
-		case "preset":
-			s.closed.preset = true
 		case "cut":
 			s.closed.cut = true
 		case "inside":
@@ -106,8 +104,10 @@ gibs_shot_start :: proc() {
 			s.closed.breaking = true
 		case "game":
 			s.closed.game = true
-		case "output":
-			s.closed.output = true
+		case "pieces":
+			s.closed.pieces = true
+		case "fine":
+			s.closed.fine = true
 		}
 	}
 	if state.model == "" {

@@ -24,7 +24,9 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 	if error = load_objects(&s, root); error != "" {
 		return
 	}
-	unit: f64 = 1
+	// As the scene reader takes them: the file's own unit, else the one of the
+	// program it was made in, else centimetres, which files break.
+	unit, original: f64
 	up_axis, up_sign, front_axis, front_sign, coord_axis, coord_sign := 1, 1, 2, 1, 0, 1
 	if settings, ok := child(root, "GlobalSettings"); ok {
 		if properties, has := child(settings, "Properties70"); has {
@@ -32,6 +34,8 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 				switch prop_string(p, 0) {
 				case "UnitScaleFactor":
 					unit = prop_f64(p, 4)
+				case "OriginalUnitScaleFactor":
+					original = prop_f64(p, 4)
 				case "UpAxis":
 					up_axis = int(prop_int(p, 4))
 				case "UpAxisSign":
@@ -47,6 +51,10 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 				}
 			}
 		}
+	}
+	stated := unit != 0 || original > 0
+	if unit == 0 {
+		unit = original > 0 ? original : 1
 	}
 	unit_cm := f32(unit)
 	if !(unit_cm > 0) || unit_cm - unit_cm != 0 {
@@ -339,7 +347,7 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 	c.meshes = parts[:]
 	c.embedded_textures = read_embedded(root)
 	c.source_up_axis = up_axis
-	c.source_unit_cm = unit_cm
+	c.source_unit_cm, c.source_unit_stated = unit_cm, stated
 	if strip_rig {
 		return c, ""
 	}
@@ -374,7 +382,17 @@ read_character :: proc(data: []byte, name, source_path: string, allocator := con
 			parent = bone_index[p] or_else -1
 		}
 		world := has_skin && s.bone_of[m] >= 0 ? s.bone_world[s.bone_of[m]] : rest_world(&s, m)
-		bones[b] = {name = s.objects[m].name, parent = parent, position = direction(axes, world[3].xyz) * unit_cm}
+		turned := linalg.MATRIX4F32_IDENTITY
+		for k in 0 ..< 3 {
+			axis := direction(axes, world[k].xyz)
+			turned[0, k], turned[1, k], turned[2, k] = axis.x, axis.y, axis.z
+		}
+		bones[b] = {
+			name     = s.objects[m].name,
+			parent   = parent,
+			position = direction(axes, world[3].xyz) * unit_cm,
+			rotation = model.transform_from_matrix(turned).rotation,
+		}
 	}
 	c.existing_bones = bones
 	c.has_existing_skin = has_skin

@@ -119,16 +119,13 @@ retarget_tree :: proc() {
 	if row(SPACE_1) {
 		side_switch("retarget-tree-side")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("retarget-tree-open", "Open…", size = SIZE_SMALL) {
-			dialog_open_file(s.side == .Source ? .Retarget_Source : .Retarget_Target)
-		}
 	}
 	rig := &s.rigs[s.side]
 	tree := &rig.tree
 	source := rig_source(rig)
 	if source == nil {
 		if rig.loading == nil {
-			muted(s.side == .Source ? "No source rig" : "No target rig", SIZE_SMALL)
+			muted(s.side == .Source ? "No animation" : "No character", SIZE_SMALL)
 		}
 		return
 	}
@@ -140,7 +137,6 @@ retarget_tree :: proc() {
 	}
 	query := strings.trim_space(field_text(&tree.filter))
 	if row() {
-		section_label("Hierarchy")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if query == "" {
 			if link("retarget-tree-fold", "Fold", size = SIZE_SMALL) {
@@ -245,7 +241,7 @@ retarget_tree :: proc() {
 		path_line("retarget-tree-name", bones[i].name, t.text)
 		if row(SPACE_1) {
 			role := rig.role_of[i]
-			label(role < 0 ? "Unmapped" : presenters.role_label(domain.Role(role)), t.text_muted, SIZE_SMALL)
+			label(role < 0 ? "No part of the body" : presenters.role_label(domain.Role(role)), t.text_muted, SIZE_SMALL)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if s.side == .Target && !adjusting_bones() && link("retarget-adjust-selected", "Adjust", size = SIZE_SMALL) {
 				adjust_open(i)
@@ -285,7 +281,7 @@ retarget_tree_row :: proc(rig: ^Retarget_Rig, name: string, i: int, list: clay.E
 		if clay.UI(arrow)({layout = {sizing = {fixed(16), grow()}, childAlignment = {x = .Center, y = .Center}}}) {
 			if node.span > 1 && !filtered {
 				if node.closed {
-					label("+", t.text_muted, SIZE_BODY, .Mono, .None)
+					label("+", t.text_muted, SIZE_BODY, .Regular, .None)
 				} else {
 					chevron()
 				}
@@ -299,7 +295,7 @@ retarget_tree_row :: proc(rig: ^Retarget_Rig, name: string, i: int, list: clay.E
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 			font: Font = selected ? .Semibold : .Regular
-			width := work_dock_width() - indent - 56
+			width := (retarget_tree_docked() ? f32(LIST_WIDTH) : work_dock_width()) - indent - 60
 			label(elide(name, font, pxu(SIZE_SMALL), px(width), from_start = true), selected || role >= 0 ? t.text : t.text_muted, SIZE_SMALL, font, .None)
 		}
 		if in_tree && hovered(id) {

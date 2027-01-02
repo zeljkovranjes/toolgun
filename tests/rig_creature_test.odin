@@ -12,13 +12,18 @@ import "../src/presenters"
 // between the legs and trunk. A far-side hoof must not follow a bent knee.
 @(private)
 hoofed_character :: proc() -> ^domain.Rig_Character {
-	verts := make([dynamic][3]f32)
-	indices := make([dynamic]i32)
-	body := [][2][3]f32{
+	return character_of({
 		{{0, 60, 0}, {20, 19, 52}}, {{0, 81, 39}, {13, 25, 12}}, {{0, 101, 53}, {14, 16, 24}},
 		{{13, 27, 35}, {6, 28, 6}}, {{-13, 27, 35}, {6, 28, 6}},
 		{{13, 27, -35}, {6, 28, 6}}, {{-13, 27, -35}, {6, 28, 6}},
-	}
+	})
+}
+
+// A mesh of ellipsoids: the middle and the half sizes of each.
+@(private)
+character_of :: proc(body: [][2][3]f32) -> ^domain.Rig_Character {
+	verts := make([dynamic][3]f32)
+	indices := make([dynamic]i32)
 	for part in body {
 		start := i32(len(verts))
 		for y in 0 ..= 12 {
@@ -43,6 +48,92 @@ hoofed_character :: proc() -> ^domain.Rig_Character {
 	c.meshes = make([]domain.Rig_Mesh_Part, 1)
 	c.meshes[0] = {name = "mesh", vertices = verts[:], triangles = indices[:]}
 	return c
+}
+
+// Six legs under a narrow body with a long neck and a tail: its high end is the
+// front. Six legs out to the sides and a heavy abdomen: the heavy end is the rear.
+@(test)
+creature_with_six_legs_faces_its_head :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	grazer := [][2][3]f32{
+		{{0, 86, 0}, {18, 17, 75}}, {{0, 118, 90}, {9, 38, 12}}, {{0, 150, 112}, {9, 9, 22}},
+		{{0, 75, -115}, {7, 8, 60}},
+		{{19, 40, 48}, {6, 41, 6}}, {{-19, 40, 48}, {6, 41, 6}}, {{19, 40, 0}, {6, 41, 6}}, {{-19, 40, 0}, {6, 41, 6}},
+		{{19, 40, -48}, {6, 41, 6}}, {{-19, 40, -48}, {6, 41, 6}},
+	}
+	insect := [][2][3]f32{
+		{{0, 26, 10}, {11, 10, 22}}, {{0, 24, 42}, {9, 8, 12}}, {{0, 34, -66}, {38, 27, 52}},
+		{{44, 9, 12}, {38, 9, 2.5}}, {{-44, 9, 12}, {38, 9, 2.5}}, {{44, 9, -6}, {38, 9, 2.5}}, {{-44, 9, -6}, {38, 9, 2.5}},
+		{{44, 9, -24}, {38, 9, 2.5}}, {{-44, 9, -24}, {38, 9, 2.5}},
+	}
+	for shape, which in ([2][][2][3]f32{grazer, insect}) {
+		for back in ([2]bool{false, true}) {
+			c := character_of(shape)
+			if back {
+				for &v in c.meshes[0].vertices {
+					v.x, v.z = -v.x, -v.z
+				}
+			}
+			front := c.meshes[0].vertices[13*16*(which == 0 ? 2 : 1)]
+			domain.rig_creature_orient(c, .Auto, .Auto)
+			now := c.meshes[0].vertices[13*16*(which == 0 ? 2 : 1)]
+			testing.expectf(t, now.z > 0, "shape %d, turned %v: its head went from %v to %v", which, back, front, now)
+			w := domain.rig_wizard_make(nil)
+			if !testing.expect_value(t, domain.rig_creature_detect(w, c, .Insect), "") {
+				continue
+			}
+			tail := domain.rig_anatomy_get(w.anatomy, which == 0 ? "tail_01" : "abdomen")
+			testing.expectf(t, tail.z < -30, "shape %d: its rear is at %v", which, tail)
+			if which != 0 {
+				continue
+			}
+			// The joints go up its neck, and the head's is at the skull.
+			low, high, head := domain.rig_anatomy_get(w.anatomy, "neck_01"), domain.rig_anatomy_get(w.anatomy, "neck_02"), domain.rig_anatomy_get(w.anatomy, "head")
+			testing.expectf(t, low.y > 90 && high.y > low.y + 10 && head.y > high.y + 10 && head.y > 138 && head.z > 78 && head.z < 118, "neck %v %v, head %v", low, high, head)
+		}
+	}
+}
+
+// A tall bird with its weight in a tail of feathers: which end is its head is not
+// plain from its shape, so it faces as its file has it.
+@(test)
+creature_faces_as_its_file_says_when_in_doubt :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := character_of({
+		{{0, 120, 0}, {28, 30, 42}}, {{0, 165, 48}, {8, 42, 9}}, {{0, 208, 60}, {10, 10, 16}}, {{0, 204, 92}, {3, 4, 28}},
+		{{0, 128, -72}, {26, 6, 48}}, {{32, 122, -6}, {5, 16, 26}}, {{-32, 122, -6}, {5, 16, 26}},
+		{{14, 48, 2}, {5, 50, 5}}, {{-14, 48, 2}, {5, 50, 5}}, {{14, 3, 10}, {7, 4, 18}}, {{-14, 3, 10}, {7, 4, 18}},
+	})
+	domain.rig_creature_orient(c, .Bird, .Auto)
+	testing.expectf(t, c.meshes[0].vertices[13*16*3].z > 0, "its beak is at %v", c.meshes[0].vertices[13*16*3])
+}
+
+// In flight a head is round and a tail is flat, whichever way the file has it.
+@(test)
+creature_in_flight_faces_its_round_end :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for back in ([2]bool{false, true}) {
+		c := character_of({
+			{{0, 40, 0}, {12, 11, 30}}, {{0, 42, 42}, {8, 8, 16}}, {{0, 38, -46}, {22, 2, 24}},
+			{{62, 44, 4}, {58, 3, 14}}, {{-62, 44, 4}, {58, 3, 14}}, {{7, 26, -18}, {2, 8, 3}}, {{-7, 26, -18}, {2, 8, 3}},
+		})
+		if back {
+			for &v in c.meshes[0].vertices {
+				v.x, v.z = -v.x, -v.z
+			}
+		}
+		domain.rig_creature_orient(c, .Bird, .Auto)
+		testing.expectf(t, c.meshes[0].vertices[13*16].z > 0, "turned %v: its head is at %v", back, c.meshes[0].vertices[13*16])
+	}
 }
 
 @(test)

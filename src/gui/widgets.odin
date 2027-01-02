@@ -1,10 +1,17 @@
 package main
 
+import "core:fmt"
+import "core:math"
+import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:unicode/utf8"
 
 import sdl "vendor:sdl3"
 
+import "../presenters"
+import "../usecases"
 import clay "../vendor/clay"
 
 grow :: proc() -> clay.SizingAxis {
@@ -61,7 +68,7 @@ glyph :: proc(g: Glyph, size: f32 = SIZE_BODY) {
 		color = ui.theme.success
 	case .Spinner:
 		color = ui.theme.text_muted
-	case .Info, .None, .Check, .Chevron:
+	case .Info, .None, .Check, .Cross, .Chevron:
 	}
 	glyph_colored(g, color, size)
 }
@@ -88,15 +95,6 @@ Button :: enum {
 	Primary,
 }
 
-// Selection uses fill. A complete outline identifies keyboard focus, even
-// on an already selected tab, without adding a separate edge indicator.
-action_focus :: proc(focused: bool) -> clay.BorderElementConfig {
-	if focused {
-		return {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
-	}
-	return {}
-}
-
 // A button: a verb and its object (rule WD3). Activates on click, and on Enter
 // or Space while focused (rule KM5).
 button :: proc(id: string, text: string, kind := Button.Normal, enabled := true, index: u32 = 0) -> (activated: bool) {
@@ -114,22 +112,62 @@ button :: proc(id: string, text: string, kind := Button.Normal, enabled := true,
 	}
 
 	t := ui.theme
+	ui.explains = eid
 	primary := kind == .Primary
-	foreground := !enabled ? t.disabled : primary || over && ui.down ? t.on_accent : t.text
-	// Leave more of a narrow inspector row for the labels themselves.
-	inset := ui.width < px(WIDE_LAYOUT) ? f32(GAP) : f32(SPACE_2)
+	foreground := !enabled ? t.disabled : primary ? t.on_accent : t.text
+	// Leave more of a narrow row for the labels themselves.
+	inset := ui.width < px(WIDE_LAYOUT) ? f32(SPACE_2) : f32(SPACE_3)
+	edge := widget_edge(focused, over)
+	if primary && edge.color != t.focus {
+		edge = {}
+	}
 	if clay.UI(eid)({
 		layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = pad(inset, 0), childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = action_fill(eid, primary, t.widget, enabled),
+		backgroundColor = action_fill(eid, primary && enabled, t.widget, enabled),
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = widget_edge(focused, over),
+		border = edge,
 	}) {
 		label(text, foreground, font = primary ? .Semibold : .Regular, wrap = .None)
 	}
 	return
 }
 
-// Links stay text-only. Indicate focus with ink, without changing the layout.
+// The one button a tool is for, as wide as its panel. Ctrl+Enter presses it,
+// too.
+main_button :: proc(id: string, text: string, enabled := true) -> (activated: bool) {
+	eid := clay.ID(id)
+	focused := enabled && focusable(eid)
+	if enabled {
+		if clicked(eid) {
+			activated = true
+			focus_on(eid)
+		}
+		if act(.Main) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
+			activated = true
+		}
+	}
+	if !enabled {
+		ui.work.off = eid.id
+		layout_name_keep(eid)
+	}
+	ui.explains = eid
+	t := ui.theme
+	if clay.UI(eid)({
+		layout = {sizing = {grow(), fixed(MAIN_BUTTON_HEIGHT)}, padding = pad(SPACE_3, 0), childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = action_fill(eid, enabled, t.widget, enabled),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = action_focus(focused),
+	}) {
+		label(text, enabled ? t.on_accent : t.disabled, font = .Semibold, wrap = .None)
+	}
+	if enabled {
+		act_tip(eid, .Main)
+	}
+	return
+}
+
+// A small action in a line of text. It stays text: the focus shows in its
+// ink, and the whole height of a row takes the click.
 link :: proc(id: string, text: string, index: u32 = 0, size: f32 = SIZE_BODY, font := Font.Regular, plain := false) -> (activated: bool) {
 	eid := clay.ID(id, index)
 	focused := focusable(eid)
@@ -140,10 +178,14 @@ link :: proc(id: string, text: string, index: u32 = 0, size: f32 = SIZE_BODY, fo
 	if focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
 		activated = true
 	}
+	ui.explains = eid
 	t := ui.theme
 	v := control_motion(eid, hovered(eid), false)
-	ink := focused ? t.focus : ux_blend(plain ? t.text : t.accent_text, plain ? t.focus : t.text, v.x)
-	if clay.UI(eid)({layout = {sizing = {fit(), fit()}}}) {
+	ink := focused && ui.keyed ? t.focus : ux_blend(plain ? t.text : t.accent_text, plain ? t.focus : t.text, v.x)
+	if hovered(eid) {
+		pointer_shape(.POINTER)
+	}
+	if clay.UI(eid)({layout = {sizing = {fit(), clay.SizingFit({min = px(line_height(SIZE_BODY))})}, childAlignment = {y = .Center}}}) {
 		label(text, ink, size, font, .None)
 	}
 	return
@@ -153,35 +195,110 @@ link :: proc(id: string, text: string, index: u32 = 0, size: f32 = SIZE_BODY, fo
 // another frame is asked for so what depends on it settles.
 element_width :: proc(id: clay.ElementId) -> f32 {
 	data := clay.GetElementData(id)
-	if !data.found {
+	// Asked for from inside the element in its first frame it is known, without
+	// a place yet.
+	if !data.found || data.boundingBox == {} {
 		ui.again = true
 		return 0
 	}
 	return data.boundingBox.width
 }
 
-// A value cut short, whole, beside the pointer (rule LN9): a path is broken
-// after its separators to fit.
+// More about the control just drawn, for who rests the pointer on it: what
+// only some need to know does not stand in the panel.
+tip :: proc(text: string) {
+	if text != "" && hovered(ui.explains) {
+		tooltip(text, .Regular)
+	}
+}
+
+// How long the pointer rests on something before it is explained. From one
+// explained thing to the next there is no wait.
+@(private = "file")
+TIP_AFTER_MS :: 450
+
+// A value cut short, whole, or what something is, beside the pointer once it
+// rests there (rule LN9): a path is broken after its separators to fit.
 tooltip :: proc(text: string, font := Font.Mono) {
 	t := ui.theme
+	// One at a time: the first that is asked for.
+	if ui.tip_asked {
+		return
+	}
+	ui.tip_asked = true
+	if ui.tip_hushed {
+		return
+	}
+	if ui.tip_since == 0 {
+		ui.tip_since = ui.last_frame
+	}
+	if shot.path == "" && ui.last_frame - ui.tip_since < TIP_AFTER_MS {
+		ui.again = true
+		return
+	}
 	margin, inset := px(SPACE_1), px(SPACE_2)
 	room := max(px(1), min(px(440), ui.width - 2 * (inset + margin)))
 	width := min(room, text_width(text, font, pxu(SIZE_SMALL))) + 2 * inset
-	x := max(margin, min(ui.pointer.x + px(12), ui.width - width - margin))
-	y := ui.pointer.y + px(16)
-	anchor := clay.FloatingAttachPointType.LeftTop
-	if ui.pointer.y > ui.height * 0.5 {
-		anchor, y = .LeftBottom, ui.pointer.y - px(8)
+	words := break_long_words(text, font, pxu(SIZE_SMALL), room)
+	height := 2 * px(SPACE_1)
+	for line in strings.split_lines_iterator(&words) {
+		// A line that wraps may leave a word's room at the end of each row.
+		rows := math.ceil(text_width(line, font, pxu(SIZE_SMALL)) * 1.08 / room)
+		height += max(rows, 1) * math.ceil(px(SIZE_SMALL) * 1.5)
 	}
-	if clay.UI()({
+	at := tooltip_place({width, height}, margin)
+	if clay.UI(clay.ID("tooltip"))({
 		layout = {sizing = {clay.SizingFit({max = room + 2 * inset}), fit()}, padding = pad(SPACE_2, SPACE_1)},
-		floating = {attachTo = .Root, attachment = {element = anchor}, offset = {x, y}, zIndex = 40, pointerCaptureMode = .Passthrough},
-		backgroundColor = t.surface,
-		cornerRadius = clay.CornerRadiusAll(px(5)),
-		border = {color = t.window_border, width = clay.BorderOutside(1)},
+		floating = {attachTo = .Root, offset = at, zIndex = 40, pointerCaptureMode = .Passthrough},
+		backgroundColor = t.raised,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = {color = t.border_strong, width = clay.BorderOutside(1)},
 	}) {
 		label(break_long_words(text, font, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, font)
 	}
+}
+
+// Where a tooltip lies: under or over what it is about, or beside it, at the
+// first place where it covers no control.
+@(private = "file")
+tooltip_place :: proc(size: [2]f32, margin: f32) -> (at: [2]f32) {
+	of := clay.GetElementData({id = ui.over}).boundingBox
+	gap := px(SPACE_1)
+	left, top := of.x, of.y + of.height / 2 - size.y / 2
+	places := [?][2]f32 {
+		{left, of.y + of.height + gap}, {left, of.y - size.y - gap}, {of.x + of.width - size.x, of.y + of.height + gap}, {of.x + of.width - size.x, of.y - size.y - gap},
+		{of.x + of.width + gap, top}, {of.x - size.x - gap, top},
+		// Past the panel it is in.
+		{ui.width - work_dock_width() * ui.scale - size.x - 2 * gap, top}, {px(LIST_WIDTH) + 2 * gap, top},
+	}
+	least := max(f32)
+	for place in places {
+		p := [2]f32{clamp(place.x, margin, max(ui.width - size.x - margin, margin)), clamp(place.y, margin, max(ui.height - size.y - margin, margin))}
+		covered: f32
+		box := clay.BoundingBox{p.x, p.y, size.x, size.y}
+		if over := overlap(box, of); over > 0 {
+			covered += over * 100
+		}
+		for ids in ([2][]u32{ui.last_order[:], ui.last_rows[:]}) {
+			for id in ids {
+				if id != ui.over {
+					covered += overlap(box, clay.GetElementData({id = id}).boundingBox)
+				}
+			}
+		}
+		if covered < least {
+			least, at = covered, p
+		}
+		if covered == 0 {
+			break
+		}
+	}
+	return
+}
+
+@(private = "file")
+overlap :: proc(a, b: clay.BoundingBox) -> f32 {
+	return max(min(a.x + a.width, b.x + b.width) - max(a.x, b.x), 0) * max(min(a.y + a.height, b.y + b.height) - max(a.y, b.y), 0)
 }
 
 // A path on one line, cut at the start so its last part stays when it does
@@ -272,6 +389,108 @@ command_line :: proc(id: string, command: string) {
 	}
 }
 
+// Notes of a run that are drawn at once; the log has them all.
+@(private = "file")
+NOTES_SHOWN :: 200
+
+// A message in three lines at most; the rest is in its tooltip and its copy.
+three_lines :: proc(text: string, room: f32) -> string {
+	if room <= 0 {
+		return ""
+	}
+	broken := break_long_words(text, .Regular, pxu(SIZE_BODY), room)
+	if text_width(broken, .Regular, pxu(SIZE_BODY)) <= room * 2.7 && strings.count(broken, "\n") < 3 {
+		return broken
+	}
+	return break_long_words(elide(strings.join(strings.fields(text, context.temp_allocator), " ", context.temp_allocator), .Regular, pxu(SIZE_BODY), room * 2.6), .Regular, pxu(SIZE_BODY), room)
+}
+
+// What the last run came to, over the button that made it: said in one line
+// with its mark and an X, what it noted, and the ways on. file is what was
+// made; next are the tools that can go on with it; saved what this save changed.
+result_notice :: proc(id: string, ok: bool, text: string, file := "", notes: []string = nil, next: []presenters.Tool_Part = nil, saved: ^usecases.Saved = nil) -> (closed: bool) {
+	if column(SPACE_1) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2)}}) {
+			if clay.UI()({layout = {padding = {top = pxu(SPACE_1)}}}) {
+				glyph(ok ? .Success : .Error, 16)
+			}
+			said := clay.ID(id, 9)
+			room := element_width(said)
+			if clay.UI(said)({layout = {sizing = {grow(), fit()}, padding = {top = pxu(3)}}, clip = {horizontal = true}}) {
+				if clay.UI()({layout = {sizing = {room > 0 ? clay.SizingFixed(room) : grow(), fit()}}}) {
+					body(three_lines(text, room))
+				}
+			}
+			if text != "" && three_lines(text, room) != break_long_words(text, .Regular, pxu(SIZE_BODY), room) && hovered(said) {
+				tooltip(text, .Regular)
+			}
+			closed = close_button(id)
+		}
+		details := len(notes) > 0 && (len(notes) > 1 || len(notes[0]) > 90)
+		for note in details ? nil : notes {
+			muted(note, SIZE_SMALL)
+		}
+		shown := ui.work.details == clay.ID(id).id
+		if details && shown {
+			if clay.UI(clay.ID(id, 7))({
+				layout = {sizing = {grow(), clay.SizingFit({max = px(120)})}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				for note in notes[:min(len(notes), NOTES_SHOWN)] {
+					muted(break_long_words(note, .Regular, pxu(SIZE_SMALL), px(work_dock_width() - 2 * SPACE_3)), SIZE_SMALL)
+				}
+				if len(notes) > NOTES_SHOWN {
+					muted(fmt.tprintf("And %d more.", len(notes) - NOTES_SHOWN), SIZE_SMALL)
+				}
+			}
+		}
+		if row(SPACE_3) {
+			if details && link(id, shown ? "Hide details" : fmt.tprintf("Details (%d)", len(notes)), 4, SIZE_SMALL) {
+				ui.work.details = shown ? 0 : clay.ID(id).id
+			}
+			if !ok && link(id, "Copy details", 1, SIZE_SMALL) {
+				copy_text(text)
+			}
+			if ok && file != "" {
+				if link(id, show_in_file_manager_label(), 2, SIZE_SMALL) {
+					open_path(filepath.dir(file))
+				}
+				if link(id, "Copy path", 3, SIZE_SMALL) {
+					copy_text(file)
+				}
+			}
+			// One that failed halfway has written over some of them, too.
+			if saved != nil && usecases.saved_over(saved) && link(id, "Put the old one back", 5, SIZE_SMALL) {
+				closed ||= usecases.save_put_back(app.services, saved)
+				sync.atomic_store(&app.project.index.wrote, true)
+			}
+		}
+		if saved != nil && saved.problem != "" {
+			if row(SPACE_2) {
+				glyph(.Error, SIZE_SMALL)
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					label(break_long_words(saved.problem, .Regular, pxu(SIZE_SMALL), px(work_dock_width() - 2 * SPACE_3 - SIZE_SMALL - SPACE_2)), ui.theme.text, SIZE_SMALL)
+				}
+			}
+		}
+		if ok && file != "" && len(next) > 0 {
+			if row(SPACE_3) {
+				muted("Go on with", SIZE_SMALL)
+				for part, i in next {
+					info := presenters.TOOL_PARTS[part]
+					name := info.choice != "" ? info.choice : presenters.TOOLS[info.tool].name
+					if link(id, name, u32(10 + i), SIZE_SMALL) {
+						made := strings.clone(file, context.temp_allocator)
+						tool_open(part)
+						tool_drops_give(&windows[TOOL_WINDOW[part]], {made})
+					}
+				}
+			}
+		}
+	}
+	return
+}
+
 // A banner: a tinted line that states something about the whole screen.
 @(deferred_none = clay._CloseElement)
 banner :: proc(g: Glyph) -> bool {
@@ -284,7 +503,7 @@ banner :: proc(g: Glyph) -> bool {
 		fill = t.warning_surface
 	case .Success:
 		fill = t.success_surface
-	case .Info, .None, .Check, .Chevron, .Spinner:
+	case .Info, .None, .Check, .Cross, .Chevron, .Spinner:
 	}
 	clay._OpenElement()
 	clay.ConfigureOpenElement({
@@ -319,23 +538,25 @@ list_keys :: proc(id: clay.ElementId, selected: ^int, count: int) -> (focused, c
 // A list row: the selection fill, the hover fill under the pointer.
 list_row :: proc(id: clay.ElementId, selected: bool, direction := clay.LayoutDirection.LeftToRight) -> clay.ElementDeclaration {
 	t := ui.theme
+	append(&ui.rows, id.id)
 	v := control_motion(id, hovered(id), selected)
 	return {
 		layout = {sizing = {grow(), clay.SizingFit({min = px(ROW_HEIGHT)})}, padding = pad(SPACE_2, 2), childGap = pxu(direction == .TopToBottom ? SPACE_1 : GAP), childAlignment = {y = .Center}, layoutDirection = direction},
-		backgroundColor = ux_blend(ux_blend({}, t.raised, v.x), t.selection, v.y),
+		backgroundColor = ux_blend(ux_blend({}, t.widget, v.x), t.selection, v.y),
 	}
 }
 
 // The outline of a list: the focus ring while the list has the focus.
 list_frame :: proc(focused: bool) -> clay.BorderElementConfig {
-	if focused {
+	if focused && ui.keyed {
 		return {color = ui.theme.focus, width = clay.BorderOutside(pxu(FOCUS_RING))}
 	}
 	return {color = ui.theme.border, width = clay.BorderOutside(1)}
 }
 
-// A box that is ticked or not; Space or a click turns it. Reports a change.
-checkbox :: proc(id: string, checked: ^bool, enabled := true, index: u32 = 0) -> (changed: bool) {
+// Something that is on or off: a box and what it turns on, which takes the
+// click too; Space turns it. Reports a change.
+check :: proc(id, text: string, checked: ^bool, enabled := true, index: u32 = 0, hint := "") -> (changed: bool) {
 	t := ui.theme
 	eid := clay.ID(id, index)
 	focused := enabled && focusable(eid)
@@ -344,26 +565,147 @@ checkbox :: proc(id: string, checked: ^bool, enabled := true, index: u32 = 0) ->
 		checked^ = !checked^
 		changed = true
 	}
-	size: f32 = 16
 	if clay.UI(eid)({
-		layout = {sizing = {fixed(size), fixed(size)}, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = action_fill(eid, checked^, t.field, enabled),
-		cornerRadius = clay.CornerRadiusAll(px(3)),
-		border = widget_edge(focused, enabled && hovered(eid)),
+		layout = {sizing = {fit(), clay.SizingFit({min = px(CONTROL_HEIGHT)})}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 	}) {
-		if checked^ {
-			glyph_colored(.Check, enabled ? t.on_accent : t.disabled, size - 4)
+		check_box(eid, checked^, enabled, focused)
+		if text != "" {
+			label(text, enabled ? t.text : t.disabled, SIZE_SMALL)
+		}
+	}
+	ui.explains = eid
+	if hint != "" {
+		tip(hint)
+	}
+	return
+}
+
+// The box of a check, or of a row that is one.
+check_box :: proc(id: clay.ElementId, checked, enabled, focused: bool) {
+	t := ui.theme
+	edge := focused && ui.keyed ? t.focus : !enabled ? t.widget_border : hovered(id) ? t.text_muted : t.border_strong
+	if clay.UI()({
+		layout = {sizing = {fixed(16), fixed(16)}, childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = t.field,
+		cornerRadius = clay.CornerRadiusAll(px(3)),
+		border = {color = edge, width = clay.BorderOutside(1)},
+	}) {
+		if checked {
+			glyph_colored(.Check, enabled ? t.accent_text : t.disabled, 12)
+		}
+	}
+}
+
+// One of a few: the choices in one box, the chosen one lighter. Each is never
+// narrower than its name in the chosen weight, so choosing does not shift the
+// rest. Reports a change.
+segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true) -> (changed: bool) {
+	frame := clay.ID(id, CHOICE_FRAME)
+	ui.explains = frame
+	if clay.UI(frame)(choice_frame({fit(), fixed(CONTROL_HEIGHT)})) {
+		for choice, i in choices {
+			changed |= choice_cell(id, choice, i, selected, {clay.SizingFit({min = segment_width(choice)}), grow()}, enabled)
 		}
 	}
 	return
 }
 
+// More exclusive choices than this are a drop-down: a grid of buttons has to be
+// read in two directions.
+CHOICES_SEEN :: 5
+
+// The same over the width of a panel, in rows of equal cells when there are
+// more than per_row; a drop-down with more than CHOICES_SEEN that don't fit one
+// row, unless they are tiles that are compared by looking.
+choices :: proc(id: string, names: []string, selected: ^int, per_row := 4, enabled := true, tiles := false, notes: []string = nil, groups: []string = nil, icons: []Maybe(Rail_Icon) = nil) -> (changed: bool) {
+	if len(names) > CHOICES_SEEN && len(names) > per_row && !tiles {
+		eid := clay.ID(id)
+		ui.explains = eid
+		open := ui.choosing == eid.id
+		width := element_width(eid)
+		if width <= 0 {
+			// Its name fits in where it was never seen before; the room is known next.
+			width = px(120)
+			ui.again = true
+		}
+		changed = choice_menu(&ui.choosing_menu, id, &open, names, selected, width / ui.scale, notes, "Choose", groups = groups, icons = icons, enabled = enabled, at_least = 180, fill = true)
+		if open {
+			ui.choosing = eid.id
+		} else if ui.choosing == eid.id {
+			ui.choosing = 0
+		}
+		return
+	}
+	frame := choice_frame({grow(), fit()})
+	frame.layout.layoutDirection = .TopToBottom
+	across := min(per_row, len(names))
+	frame_id := clay.ID(id, CHOICE_FRAME)
+	ui.explains = frame_id
+	if clay.UI(frame_id)(frame) {
+		for first := 0; first < len(names); first += across {
+			if clay.UI()({layout = {sizing = {grow(), fixed(CONTROL_HEIGHT - 4)}, childGap = pxu(2)}}) {
+				for at in first ..< first + across {
+					// An empty cell keeps the last row's as wide as the others.
+					if at >= len(names) {
+						if clay.UI()({layout = {sizing = {grow(), grow()}}}) {}
+						continue
+					}
+					share := clay.SizingPercent(1 / f32(across))
+					changed |= choice_cell(id, names[at], at, selected, {share, grow()}, enabled)
+				}
+			}
+		}
+	}
+	return
+}
+
+@(private = "file")
+CHOICE_FRAME :: 1 << 16
+
+@(private = "file")
+choice_frame :: proc(sizing: clay.Sizing) -> clay.ElementDeclaration {
+	t := ui.theme
+	return {
+		layout = {sizing = sizing, padding = {pxu(2), pxu(2), pxu(2), pxu(2)}, childGap = pxu(2)},
+		backgroundColor = t.choice,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}
+}
+
+@(private = "file")
+choice_cell :: proc(id, text: string, at: int, selected: ^int, sizing: clay.Sizing, enabled: bool) -> (changed: bool) {
+	t := ui.theme
+	eid := clay.ID(id, u32(at))
+	focused := enabled && focusable(eid)
+	if enabled && (clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE))) && selected^ != at {
+		focus_on(eid)
+		selected^ = at
+		changed = true
+	}
+	on := selected^ == at
+	if clay.UI(eid)({
+		layout = {sizing = sizing, padding = pad(SPACE_1, 0), childAlignment = {x = .Center, y = .Center}},
+		backgroundColor = choice_fill(eid, on, enabled),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER - 1)),
+		border = on && !focused ? clay.BorderElementConfig{color = t.choice_edge, width = clay.BorderOutside(1)} : action_focus(focused),
+	}) {
+		label(text, !enabled ? t.disabled : on ? t.text : t.text_muted, SIZE_SMALL, on ? .Semibold : .Regular, .None)
+	}
+	return
+}
+
+// One choice's width in a segmented control.
+@(private = "file")
+segment_width :: proc(choice: string) -> f32 {
+	return math.ceil(text_width(choice, .Semibold, pxu(SIZE_SMALL))) + 2 * px(SPACE_2)
+}
+
 // How far something is, from 0 to 1000; a still bar when that is unknown.
 progress_bar :: proc(permille: int) {
 	t := ui.theme
-	if clay.UI()({layout = {sizing = {grow(), fixed(6)}}, backgroundColor = t.field, cornerRadius = clay.CornerRadiusAll(px(3))}) {
+	if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.field, cornerRadius = clay.CornerRadiusAll(px(2))}) {
 		if permille >= 0 {
-			if clay.UI()({layout = {sizing = {clay.SizingPercent(f32(clamp(permille, 0, 1000)) / 1000), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(3))}) {}
+			if clay.UI()({layout = {sizing = {clay.SizingPercent(f32(clamp(permille, 0, 1000)) / 1000), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
 		}
 	}
 }
@@ -373,6 +715,14 @@ Field :: struct {
 	text:   [dynamic]u8,
 	cursor: int,
 	anchor: int,
+}
+
+// For a field that outlives the window it is first typed in, as a part of the
+// bar in every window does: that window's memory goes with it.
+field_shared :: proc(f: ^Field) {
+	if f.text == nil {
+		f.text.allocator = windows[.Main].ctx.allocator
+	}
 }
 
 field_text :: proc(f: ^Field) -> string {
@@ -390,11 +740,19 @@ field_set :: proc(f: ^Field, s: string) {
 field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width: f32 = 0, path := false) -> (changed: bool) {
 	eid := clay.ID(id)
 	focused := focusable(eid)
-	if clicked(eid) {
+	if ui.pressed && hovered(eid) {
 		f.cursor = field_offset_at(eid, f, ui.pointer.x, focused, width > 0 || path)
 		f.anchor = f.cursor
+		if ui.double {
+			field_word(f)
+		}
+		ui.selecting, ui.select_from = eid.id, ui.pointer.x
 		focus_on(eid)
 		focused = true
+	} else if focused && ui.selecting == eid.id && ui.down && !ui.double && abs(ui.pointer.x - ui.select_from) > px(3) {
+		// What is dragged over is picked.
+		ui.select_from = -1e6
+		f.cursor = field_offset_at(eid, f, ui.pointer.x, true, width > 0 || path)
 	}
 	if focused {
 		ui.text_field = true
@@ -403,11 +761,11 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width:
 
 	t := ui.theme
 	over := hovered(eid)
-	v := control_motion(eid, over, false)
-	edge := widget_edge(focused, over)
-	if invalid {
-		edge.color = t.error
+	if over {
+		pointer_shape(.TEXT)
 	}
+	ui.explains = eid
+	edge := field_edge(focused, over, invalid)
 	s := field_text(f)
 	full := s
 	sizing := width > 0 ? fixed(width) : grow()
@@ -418,13 +776,13 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width:
 			if focused {
 				offset = caret_scroll(s, f.cursor, .Regular, room)
 			} else {
-				s = elide(s, .Regular, pxu(SIZE_BODY), room, from_start = true)
+				s = path ? elide_middle(s, .Regular, pxu(SIZE_BODY), room) : elide(s, .Regular, pxu(SIZE_BODY), room, from_start = true)
 			}
 		}
 	}
 	if clay.UI(eid)({
 		layout = {sizing = {sizing, fixed(CONTROL_HEIGHT)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
-		backgroundColor = ux_blend(t.field, t.surface, v.x),
+		backgroundColor = t.field,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = edge,
 		clip = {horizontal = true, childOffset = {offset, 0}},
@@ -439,6 +797,13 @@ field :: proc(id: string, f: ^Field, placeholder := "", invalid := false, width:
 		field_run(f, s, focused, .Regular)
 	}
 	return
+}
+
+// A field's outline shows that it takes the keys however it got them.
+field_edge :: proc(focused, over, invalid: bool) -> clay.BorderElementConfig {
+	t := ui.theme
+	color := invalid ? t.error : focused ? t.accent_text : over ? t.border_strong : t.widget_border
+	return {color = color, width = clay.BorderOutside(1)}
 }
 
 field_run :: proc(f: ^Field, s: string, focused: bool, font: Font) {
@@ -469,6 +834,20 @@ field_cursor :: proc() {
 
 caret_scroll :: proc(s: string, cursor: int, font: Font, room: f32) -> f32 {
 	return min(0, room - text_width(s[:cursor], font, pxu(SIZE_BODY)) - px(1))
+}
+
+// Picks the word the cursor is in, up to what parts words in names and paths.
+@(private = "file")
+field_word :: proc(f: ^Field) {
+	parts :: " /\\._-:|"
+	from, to := f.cursor, f.cursor
+	for from > 0 && strings.index_byte(parts, f.text[from - 1]) < 0 {
+		from -= 1
+	}
+	for to < len(f.text) && strings.index_byte(parts, f.text[to]) < 0 {
+		to += 1
+	}
+	f.anchor, f.cursor = from, to
 }
 
 // Translate through the same scroll or ellipsis as the visible field.
@@ -597,4 +976,102 @@ field_edit :: proc(f: ^Field) -> (changed: bool) {
 		ui.again = true
 	}
 	return
+}
+
+@(private = "file")
+KNOB :: 12
+
+// A horizontal slider from 0 to 1: drag or click on it, or the arrow keys
+// while it has the focus. Reports a changed value.
+slider :: proc(id: string, fraction: f32) -> (value: f32, changed: bool) {
+	t := ui.theme
+	eid := clay.ID(id)
+	focused := focusable(eid)
+	if ui.pressed && hovered(eid) {
+		ui.slider_drag = eid.id
+		focus_on(eid)
+	}
+	if !ui.down {
+		ui.slider_drag = 0
+	}
+	value = clamp(fraction, 0, 1)
+	if ui.slider_drag == eid.id {
+		if data := clay.GetElementData(eid); data.found && data.boundingBox.width > px(KNOB) {
+			value = clamp((ui.pointer.x - data.boundingBox.x - px(KNOB) / 2) / (data.boundingBox.width - px(KNOB)), 0, 1)
+			changed = true
+		}
+	}
+	if focused {
+		if key_pressed(sdl.K_RIGHT) {
+			value, changed = min(value + 0.05, 1), true
+		}
+		if key_pressed(sdl.K_LEFT) {
+			value, changed = max(value - 0.05, 0), true
+		}
+	}
+	if clay.UI(eid)({
+		layout = {sizing = {grow(), fixed(CONTROL_HEIGHT)}, childAlignment = {y = .Center}},
+		border = action_focus(focused),
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+	}) {
+		// The knob lies between the two parts of the bar, so that it is cut off
+		// with them in a list that scrolls.
+		width := max(element_width(eid) - px(KNOB), 0)
+		if clay.UI()({layout = {sizing = {clay.SizingFixed(math.round(value * width)), fixed(4)}}, backgroundColor = t.accent, cornerRadius = {px(2), 0, px(2), 0}}) {}
+		if clay.UI()({
+			layout = {sizing = {fixed(KNOB), fixed(KNOB)}},
+			backgroundColor = ui.slider_drag == eid.id || hovered(eid) ? t.text : t.text_muted,
+			cornerRadius = clay.CornerRadiusAll(px(KNOB / 2)),
+		}) {}
+		if clay.UI()({layout = {sizing = {grow(), fixed(4)}}, backgroundColor = t.chosen, cornerRadius = {0, px(2), 0, px(2)}}) {}
+	}
+	return
+}
+
+mesh_row :: proc(id: clay.ElementId, selected: bool) -> clay.ElementDeclaration {
+	d := list_row(id, selected)
+	d.layout.childGap = pxu(SPACE_2)
+	d.layout.sizing.height = fixed(ROW_HEIGHT)
+	return d
+}
+
+mesh_reveal :: proc(list, id: clay.ElementId) -> bool {
+	box := clay.GetElementData(list)
+	item := clay.GetElementData(id)
+	data := clay.GetScrollContainerData(list)
+	if !data.found || !box.found || !item.found {
+		return false
+	}
+	top := item.boundingBox.y - box.boundingBox.y
+	if top < 0 || top + item.boundingBox.height > box.boundingBox.height {
+		data.scrollPosition.y -= top - box.boundingBox.height * 0.3
+		ui.again = true
+	}
+	return true
+}
+
+// Keep the command fields as the source of truth. Invalid imported values
+// need a plain text editor until they are back in range.
+mesh_number :: proc(id, name: string, f: ^Field, fallback, step, low, high: f32) -> bool {
+	text := strings.trim_space(field_text(f))
+	v, ok := strconv.parse_f32(text)
+	invalid := text != "" && (!ok || v < low || v > high)
+	if invalid {
+		changed: bool
+		if row(SPACE_2) {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				label(name, ui.theme.text, SIZE_SMALL, wrap = .None)
+			}
+			changed = field(id, f, fmt.tprintf("%g", fallback), invalid = true, width = NUMBER_WIDTH)
+		}
+		return changed
+	}
+	if text == "" {
+		v = fallback
+	}
+	if scrub(id, name, &v, step, low, high) {
+		field_set(f, step >= 1 ? fmt.tprintf("%.0f", v) : fmt.tprintf("%g", v))
+		return true
+	}
+	return false
 }

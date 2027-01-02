@@ -80,6 +80,11 @@ public static class HoldList
 			Said( request, HoldMovies.Add( words[0] ), sent: false );
 			return;
 		}
+		if ( words.Length > 2 && words[2] == "apply" )
+		{
+			_ = HoldItemTool.Apply( words[0], why => Said( request, why, sent: false ) );
+			return;
+		}
 		var sent = words.Length > 2 && words[2] == "send";
 		Said( request, sent ? HoldSend.Show( words[0] ) : HoldItemTool.OpenFor( words[0] ), sent );
 	}

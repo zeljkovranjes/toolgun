@@ -187,6 +187,8 @@ test-updater) odin test src/updater -out:build/updater-tests $flags ;;
 test)
 	odin test src/updater -out:build/updater-tests $flags
 	odin test tests -out:build/tests $flags
+	gui_root
+	odin test src/gui -out:build/gui-tests $flags -define:ODIN_TEST_THREADS=1
 	;;
 *)
 	echo "usage: $0 [build|cli|gui|hook|unreal|mocap|test|test-updater]" >&2

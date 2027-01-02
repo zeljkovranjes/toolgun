@@ -25,7 +25,7 @@ read_weapon :: proc(data: []byte, source_path: string, loader: Loader, allocator
 	w.scene.clips = make([]model.Clip_Info, len(d.animations))
 	w.clips = make([]model.Clip, len(d.animations))
 	for a, i in d.animations {
-		w.clips[i] = sample(&d, a)
+		w.clips[i] = sample(&d, a, fps = key_rate(&d, a))
 		name := string_of(a, "name")
 		if name == "" {
 			name = "animation"

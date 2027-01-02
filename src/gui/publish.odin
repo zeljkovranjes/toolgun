@@ -106,6 +106,11 @@ Publish_State :: struct {
 	note:         Field,
 	licence:      int,
 	licence_menu: bool,
+	// What the button was pressed for once, and when: an update goes to everyone,
+	// so it is pressed twice, and a question may come first. Anything else said
+	// since drops it.
+	said:         string,
+	said_at:      u64,
 	// What the address holds: the lookup under way, its address, the last done.
 	lookup:       ^Job,
 	lookup_key:   string,
@@ -156,6 +161,9 @@ PICTURE_BACKGROUND :: [3]u8{0x34, 0x37, 0x3D}
 // The column's widest.
 @(private = "file")
 PUBLISH_COLUMN :: 560
+// Its two menus, beside their labels.
+@(private = "file")
+PUBLISH_MENU :: PANEL_WIDTH - 2 * SPACE_3 - LABEL_WIDTH - GAP
 
 publish_open_window :: proc() {
 	s := &app.publish
@@ -163,7 +171,7 @@ publish_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Publish, "toolgun · Publish", size, {560, 480}) {
+	if !window_open(.Publish, "toolgun · Publish", size, {860, 560}) {
 		return
 	}
 	if windows[.Publish].focus == 0 {
@@ -180,19 +188,6 @@ publish_open_window :: proc() {
 	s.camera.show_bones = false
 	if publish_connected() {
 		publish_team_pick()
-	}
-}
-
-// Opens the window on a model, as the Rigger hands one over.
-publish_open_model :: proc(path: string) {
-	publish_open_window()
-	if windows[.Publish].window == nil {
-		return
-	}
-	app.publish.pending = strings.clone(path, windows[.Publish].ctx.allocator)
-	windows[.Publish].again = true
-	if shot.path != "" && shot.window == .Rigger {
-		shot.window = .Publish
 	}
 }
 
@@ -260,7 +255,6 @@ publish_open_file :: proc(path: string) {
 	job_drop(&s.opening)
 	s.path = publish_text(path)
 	s.error = ""
-	s.asking = .None
 	job := job_new(.Publish_Open)
 	job.path = job_text(job, path)
 	job.again = again
@@ -431,12 +425,13 @@ publish_team_ident :: proc() -> string {
 	return team >= 0 && team < len(orgs) ? orgs[team].ident : ""
 }
 
-// The team last used, or the first.
+// The team last used, or the only one.
 @(private = "file")
 publish_team_pick :: proc() {
 	s := &app.publish
 	orgs := publish_orgs()
-	s.team = len(orgs) > 0 ? 0 : -1
+	// With several and none used before, whose it is has to be said.
+	s.team = len(orgs) == 1 ? 0 : -1
 	saved := gui_setting(PUBLISH_TEAM_SETTING)
 	for o, i in orgs {
 		if o.ident == saved {
@@ -691,6 +686,16 @@ publish_found :: proc() -> ^Job {
 	return job
 }
 
+// What the button does, as the address was found.
+publish_says :: proc() -> (text: string, told: usecases.Publish_Told, blocked: string) {
+	s := &app.publish
+	looked, found := presenters.Publish_Looked.Looking, usecases.Publish_Package{}
+	if job := publish_found(); job != nil {
+		looked, found = job.ok ? .Known : .Failed, job.publish.found
+	}
+	return presenters.publish_button(looked, found, strings.trim_space(field_text(&s.title)), strings.trim_space(field_text(&s.ident)))
+}
+
 // Why Publish cannot be pressed; "" when it can.
 publish_blocked :: proc() -> string {
 	s := &app.publish
@@ -713,10 +718,11 @@ publish_blocked :: proc() -> string {
 	if problem := usecases.publish_ident_problem(strings.trim_space(field_text(&s.ident))); problem != "" {
 		return problem
 	}
-	if job := publish_found(); job != nil && job.ok {
-		if text, problem := presenters.publish_package_text(job.publish.found, publish_team_ident(), job.publish.ident); problem {
-			return text
-		}
+	if _, _, blocked := publish_says(); blocked != "" {
+		return blocked
+	}
+	if text, problem := presenters.publish_package_text(publish_found().publish.found, publish_team_ident(), strings.trim_space(field_text(&s.ident))); problem {
+		return text
 	}
 	if s.picture != "" && job_done(s.picture_job) && !s.picture_job.ok {
 		return s.picture_job.error
@@ -724,11 +730,46 @@ publish_blocked :: proc() -> string {
 	return ""
 }
 
-// Publish pressed: the ragdoll question first when it applies.
+// What a press is for: the model, the address and what the button says.
+@(private = "file")
+publish_asks :: proc() -> string {
+	s := &app.publish
+	text, _, _ := publish_says()
+	return fmt.tprintf("%s\n%s\n%s\n%s", s.path, publish_team_ident(), strings.trim_space(field_text(&s.ident)), text)
+}
+
+// The press is taken, and waits for another or for an answer.
+@(private = "file")
+publish_ask :: proc(question := Publish_Question.None) {
+	s := &app.publish
+	s.said, s.said_at, s.asking = publish_text(publish_asks()), ui.last_frame, question
+}
+
+// Lets go of a press that was for something else than there is now.
+@(private = "file")
+publish_said_check :: proc() {
+	s := &app.publish
+	if s.said != "" && (publish_blocked() != "" || s.said != publish_asks()) {
+		s.said, s.asking = "", .None
+	}
+}
+
+// Publish pressed: once more for an update, then the ragdoll question when it
+// applies.
 publish_press :: proc() {
 	s := &app.publish
+	publish_said_check()
 	if s.sending != nil || publish_blocked() != "" {
 		return
+	}
+	if _, told, _ := publish_says(); told == .Updates {
+		if s.said == "" {
+			publish_ask()
+			return
+		}
+		if !answer_counts(s.said_at) {
+			return
+		}
 	}
 	check := publish_check()
 	question := Publish_Question.None
@@ -742,13 +783,17 @@ publish_press :: proc() {
 		publish_start(question, add)
 		return
 	}
-	s.asking = question
+	publish_ask(question)
 }
 
 // The question answered: kept for the model, then on to publish.
 publish_answer :: proc(add: bool) {
 	s := &app.publish
+	publish_said_check()
 	question := s.asking
+	if question == .None || !answer_counts(s.said_at) {
+		return
+	}
 	context.allocator = windows[.Main].ctx.allocator
 	if s.path not_in publish_answers {
 		publish_answers[strings.clone(s.path)] = add
@@ -761,7 +806,7 @@ publish_answer :: proc(add: bool) {
 @(private = "file")
 publish_start :: proc(question: Publish_Question, add: bool) {
 	s := &app.publish
-	s.asking = .None
+	s.said, s.asking = "", .None
 	check := publish_check()
 	team := publish_team_ident()
 	job := job_new(.Publish_Send)
@@ -778,6 +823,7 @@ publish_start :: proc(question: Publish_Question, add: bool) {
 		note      = job_text(job, strings.trim_space(field_text(&s.note))),
 		license   = presenters.PUBLISH_LICENCES[s.licence].value,
 	}
+	_, j.request.told, _ = publish_says()
 	if s.picture == "" {
 		j.pixels, j.side = publish_picture_pixels(job_allocator(job)), PICTURE_SIDE
 		if j.pixels == nil {
@@ -882,44 +928,70 @@ publish_frame :: proc() {
 		clear(&ui.drops)
 		ui.dropped = ""
 	}
+	publish_said_check()
 	switch {
-	case key_pressed(sdl.K_O, CTRL):
+	case act(.Open):
 		dialog_open_file(.Publish_Model)
-	case key_pressed(sdl.K_RETURN, CTRL):
-		publish_press()
+	case act(.Main):
+		// It goes to everyone: the first press only points at the button.
+		if ui.focus == clay.ID("publish-go").id {
+			publish_press()
+		} else {
+			focus_on(clay.ID("publish-go"))
+		}
 	case s.asking != .None && key_pressed(sdl.K_ESCAPE):
-		s.asking = .None
+		s.said, s.asking = "", .None
 	}
 	t := ui.theme
-	if clay.UI(clay.ID("publish-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
-		if workbar(s.path) {
-			if button("publish-open", "Open…") {
-				dialog_open_file(.Publish_Model)
-			}
+	if clay.UI(clay.ID("publish-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = ui.dragging ? t.selection : t.background}) {
+		if workbar() {
+			open_button("publish-open", .Publish_Model)
+			model_list_button(.Publish)
+			work_file(s.path)
 		}
 		blocked := publish_blocked()
 		work_status(s.sending != nil ? "Publishing…" : blocked)
-		if clay.UI(clay.ID("publish-scroll"))({
-			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childAlignment = {x = .Center}},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-			backgroundColor = ui.dragging ? t.selection : t.background,
-		}) {
-			if clay.UI(clay.ID("publish-column"))({
-				layout = {sizing = {clay.SizingGrow({max = px(PUBLISH_COLUMN)}), fit()}, childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+		if s.sent != nil && s.sent.ok {
+			if clay.UI(clay.ID("publish-scroll"))({
+				layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childAlignment = {x = .Center}},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
-				if s.sent != nil && s.sent.ok {
+				if clay.UI(clay.ID("publish-column"))({
+					layout = {sizing = {clay.SizingGrow({max = px(PUBLISH_COLUMN)}), fit()}, childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
+				}) {
 					publish_done_screen(s.sent)
+				}
+			}
+			return
+		}
+		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
+			if row, shown := model_list_dock(.Publish, s.path, s.path == ""); shown && row != nil {
+				publish_open_file(row.path)
+			}
+			if s.path == "" {
+				if row, shown := model_list_main(.Publish, s.path, true); shown {
+					if row != nil {
+						publish_open_file(row.path)
+					}
 				} else {
-					publish_model_section()
-					publish_account_strip()
-					if publish_check() != nil {
-						publish_team_section()
-						publish_name_section()
-						publish_picture_section()
-						publish_extras_section()
+					empty_view("publish-drop", "Drop a model", "An s&box model (.vmdl) from a project's Assets folder", .Publish_Model)
+				}
+			} else {
+				publish_picture_section()
+				if side_panel("publish-side") {
+					if side_scroll("publish-settings") {
+						publish_model_section()
+						if publish_check() != nil {
+							publish_name_section()
+							publish_team_section()
+							publish_extras_section()
+							publish_picasso("publish-picasso")
+						}
+					}
+					if side_foot() {
+						publish_account_strip()
 						publish_action(blocked)
 					}
-					publish_picasso("publish-picasso")
 				}
 			}
 		}
@@ -930,7 +1002,7 @@ publish_frame :: proc() {
 publish_picasso :: proc(id: string) {
 	t := ui.theme
 	if clay.UI()({layout = {sizing = {fit(), fit()}, childAlignment = {y = .Center}}}) {
-		label("If you would like to use this in game, use ", t.text_muted, SIZE_SMALL, wrap = .None)
+		label("To spawn published models in your game, get ", t.text_muted, SIZE_SMALL, wrap = .None)
 		if link(id, "PICASSO", size = SIZE_SMALL) {
 			open_url(presenters.PUBLISH_PICASSO_PAGE)
 		}
@@ -939,12 +1011,6 @@ publish_picasso :: proc(id: string) {
 	if hovered(clay.ID(id)) {
 		tooltip(presenters.PUBLISH_PICASSO_PAGE)
 	}
-}
-
-// A caption over a field.
-@(private = "file")
-publish_caption :: proc(text: string) {
-	label(text, ui.theme.text_muted, SIZE_SMALL, wrap = .None)
 }
 
 // A problem under the thing at fault, in one sentence (rule NP5).
@@ -967,145 +1033,6 @@ publish_working :: proc(text: string) {
 	}
 }
 
-// The longest a drop-down's list grows before it scrolls.
-@(private = "file")
-MENU_HEIGHT :: 264
-
-Choice_Menu :: struct {
-	menu_reveal: bool,
-	menu_drag: struct {
-		on, moved: bool,
-		press, from: f32,
-	},
-}
-
-// Over the dialogs, which are at 50: some have a drop-down in them.
-@(private = "file")
-MENU_LAYER :: 60
-
-// A drop-down: the choice on a button, the choices in a list under it while
-// open, each with a note beside it (a team's ident) when notes has one. A
-// long list scrolls with the wheel or by dragging it. Reports a new choice.
-// The list is as wide as the button, or at_least when that is more.
-choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string, selected: ^int, width: f32, notes: []string = nil, face := "", at_least: f32 = 0) -> (changed: bool) {
-	t := ui.theme
-	opener := clay.ID(id)
-	list_width := max(width, at_least)
-	shown := selected^ >= 0 && selected^ < len(choices) ? choices[selected^] : face
-	if dropdown_button(opener, elide(shown, .Regular, pxu(SIZE_SMALL), px(width - 36)), width) {
-		open^ = !open^
-		s.menu_reveal = open^
-		s.menu_drag = {}
-	}
-	if !open^ {
-		return
-	}
-	list := clay.ID(id, 1)
-	if ui.released && !s.menu_drag.moved && !clay.PointerOver(list) && !clay.PointerOver(opener) || key_pressed(sdl.K_ESCAPE) {
-		open^ = false
-		return
-	}
-	// Dragging moves the list as a finger would; a drag is not a choice.
-	drag := &s.menu_drag
-	data := clay.GetScrollContainerData(list)
-	if data.found {
-		room := data.contentDimensions.height - data.scrollContainerDimensions.height
-		if s.menu_reveal {
-			// The choice in the middle of the list as it opens.
-			s.menu_reveal = false
-			at := f32(max(selected^, 0)) * px(ROW_HEIGHT) - data.scrollContainerDimensions.height / 2
-			data.scrollPosition.y = -clamp(at, 0, max(room, 0))
-		}
-		if ui.pressed && hovered(list) {
-			drag^ = {on = true, press = ui.pointer.y, from = data.scrollPosition.y}
-		}
-		if drag.on && ui.down {
-			if abs(ui.pointer.y - drag.press) > px(4) {
-				drag.moved = true
-			}
-			if drag.moved {
-				data.scrollPosition.y = clamp(drag.from + ui.pointer.y - drag.press, -max(room, 0), 0)
-				ui.again = true
-			}
-		}
-	}
-	dragged := drag.moved
-	if !ui.down {
-		drag^ = {}
-	}
-	// Under the button's other end where it would leave the window, and over it
-	// where there is no room below and more above.
-	face_box := clay.GetElementData(opener).boundingBox
-	tall := px(min(f32(len(choices)) * ROW_HEIGHT, MENU_HEIGHT) + 2 * SPACE_1 + 2)
-	below := ui.height - face_box.y - face_box.height
-	above := tall > below && face_box.y > below
-	right := face_box.x + px(list_width) > ui.width
-	attachment := clay.FloatingAttachPoints{element = .LeftTop, parent = .LeftBottom}
-	switch {
-	case above && right:
-		attachment = {element = .RightBottom, parent = .RightTop}
-	case above:
-		attachment = {element = .LeftBottom, parent = .LeftTop}
-	case right:
-		attachment = {element = .RightTop, parent = .RightBottom}
-	}
-	if clay.UI()({
-		layout = {sizing = {fixed(list_width), fit()}, padding = pad(0, SPACE_1)},
-		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = attachment, offset = {0, above ? -px(2) : px(2)}, zIndex = MENU_LAYER},
-		backgroundColor = t.raised,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = {color = t.border_strong, width = clay.BorderOutside(1)},
-	}) {
-		if clay.UI(list)({
-			layout = {sizing = {grow(), clay.SizingFit({max = px(MENU_HEIGHT)})}, layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-		}) {
-			for choice, i in choices {
-				item := clay.ID(id, u32(i) + 2)
-				if clicked(item) && !dragged {
-					selected^ = i
-					open^ = false
-					changed = true
-				}
-				note := i < len(notes) ? notes[i] : ""
-				if clay.UI(item)(list_row(item, i == selected^)) {
-					// Shortened, not clipped: a clipped part takes the wheel from the
-					// list.
-					room := px(list_width - 2 * SPACE_2 - 12)
-					if note == choice {
-						note = ""
-					}
-					if note != "" {
-						note = elide(note, .Mono, pxu(SIZE_SMALL), px(list_width * 0.4))
-						room -= text_width(note, .Mono, pxu(SIZE_SMALL)) + px(GAP)
-					}
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-						label(elide(choice, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
-					}
-					if note != "" {
-						label(note, t.text_muted, SIZE_SMALL, .Mono, .None)
-					}
-				}
-			}
-		}
-		// Where the list is, when it scrolls: a thumb in a track beside it.
-		if data.found && data.contentDimensions.height > data.scrollContainerDimensions.height + 1 {
-			view := data.scrollContainerDimensions.height
-			whole := data.contentDimensions.height
-			thumb := max(px(16), view * view / whole)
-			top := -data.scrollPosition.y / (whole - view) * (view - thumb)
-			if clay.UI()({layout = {sizing = {fixed(7), grow()}, padding = {0, pxu(4), u16(max(top, 0)), 0}}}) {
-				if clay.UI()({
-					layout = {sizing = {grow(), clay.SizingFixed(thumb)}},
-					backgroundColor = t.text_muted,
-					cornerRadius = clay.CornerRadiusAll(px(1.5)),
-				}) {}
-			}
-		}
-	}
-	return
-}
-
 // What another model would lose, for the project's list: what was typed for
 // this one. The licence and the picture stay as they are chosen.
 publish_list_changes :: proc() -> string {
@@ -1117,61 +1044,22 @@ publish_list_jobs :: proc() -> domain.Hand_Edits_At {
 	return model_list_at(app.publish.opened, app.publish.sending, app.publish.sent)
 }
 
+// What is wrong with the model, or to know about it.
 @(private = "file")
 publish_model_section :: proc() {
 	s := &app.publish
-	t := ui.theme
-	if s.path == "" {
-		if clay.UI(clay.ID("publish-drop"))({
-			layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_6), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
-			backgroundColor = t.faint,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = {color = t.border_strong, width = clay.BorderOutside(1)},
-		}) {
-			heading("Drop a model")
-			muted("An s&box model, .vmdl, inside a project's Assets folder", SIZE_SMALL)
-			if button("publish-drop-open", "Open model…") {
-				dialog_open_file(.Publish_Model)
-			}
+	if s.error != "" {
+		publish_problem(s.error)
+		if s.opened != nil {
+			line_passes(&s.error)
 		}
-		if row := model_list_box(.Publish, s.path); row != nil {
-			publish_open_file(row.path)
-		}
-		if s.error != "" {
-			publish_problem(s.error)
-		}
-		return
 	}
-	if column(SPACE_1) {
-		if row() {
-			if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-				label(filepath.base(s.path), t.text, SIZE_TITLE, .Semibold, .None)
-			}
-			model_list_button(.Publish)
-			if link("publish-change", "Change…", size = SIZE_SMALL) {
-				dialog_open_file(.Publish_Model)
-			}
+	if check := publish_check(); check != nil {
+		for p in check.problems {
+			publish_problem(p)
 		}
-		label(elide(filepath.dir(s.path), .Mono, pxu(SIZE_SMALL), max(px(80), element_width(clay.ID("publish-column"))), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
-		if model_lists[.Publish].open {
-			if row := model_list_box(.Publish, s.path); row != nil {
-				publish_open_file(row.path)
-				model_lists[.Publish].open = false
-			}
-		}
-		if s.opening != nil && job_slow(s.opening, 300) {
-			publish_working("Reading the model…")
-		}
-		if s.error != "" {
-			publish_problem(s.error)
-		}
-		if check := publish_check(); check != nil {
-			for p in check.problems {
-				publish_problem(p)
-			}
-			for n in check.notes {
-				muted(n, SIZE_SMALL)
-			}
+		for n in check.notes {
+			muted(n, SIZE_SMALL)
 		}
 	}
 }
@@ -1183,11 +1071,7 @@ publish_account_strip :: proc() {
 	t := ui.theme
 	account := publish_account()
 	open, looked := s.steam_open.?
-	if clay.UI(clay.ID("publish-account"))({
-		layout = {sizing = {grow(), clay.SizingFit({min = px(40)})}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = t.faint,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-	}) {
+	if clay.UI(clay.ID("publish-account"))({layout = {sizing = {grow(), clay.SizingFit({min = px(ROW_HEIGHT)})}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
 		switch {
 		case account != nil && account.state == .Connected:
 			glyph(.Success)
@@ -1200,7 +1084,7 @@ publish_account_strip :: proc() {
 			glyph(.Info)
 			label("Steam is not open", t.text, wrap = .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if button("publish-connect", "Connect", .Primary) {
+			if button("publish-connect", "Connect") {
 				s.starting = true
 				s.steam_error = ""
 				job_drop(&s.steam)
@@ -1233,17 +1117,16 @@ publish_team_section :: proc() {
 	if !publish_connected() {
 		return
 	}
-	if column(SPACE_1) {
-		publish_caption("Team")
+	if property_row("Team") {
 		orgs := publish_orgs()
 		if len(orgs) == 0 {
 			// One entry: the page where a team is made. The list is read
 			// again by itself until a team shows.
 			make_team := -1
-			if choice_menu(&s.menu, "publish-team", &s.team_menu, {"Make a team on sbox.game"}, &make_team, 320, face = "No team yet") {
+			if choice_menu(&s.menu, "publish-team", &s.team_menu, {"Make a team on sbox.game"}, &make_team, PUBLISH_MENU, face = "No team yet") {
 				open_url(presenters.PUBLISH_TEAM_PAGE)
 			}
-			muted("Models go out under a team. Make one on sbox.game and it shows here by itself.", SIZE_SMALL)
+			tip("Models go out under a team. Make one on sbox.game and it shows here by itself.")
 			return
 		}
 		names := make([]string, len(orgs), context.temp_allocator)
@@ -1252,10 +1135,7 @@ publish_team_section :: proc() {
 			names[i] = o.title != "" ? o.title : o.ident
 			idents[i] = o.ident
 		}
-		if choice_menu(&s.menu, "publish-team", &s.team_menu, names, &s.team, 320, idents) {
-			s.licence_menu = false
-		}
-		if s.team_menu {
+		if choice_menu(&s.menu, "publish-team", &s.team_menu, names, &s.team, PUBLISH_MENU, idents, "Choose a team") || s.team_menu {
 			s.licence_menu = false
 		}
 	}
@@ -1265,26 +1145,26 @@ publish_team_section :: proc() {
 publish_name_section :: proc() {
 	s := &app.publish
 	t := ui.theme
-	if column(SPACE_1) {
-		publish_caption("Name")
-		title := strings.trim_space(field_text(&s.title))
-		problem := usecases.publish_title_problem(title)
+	title := strings.trim_space(field_text(&s.title))
+	problem := usecases.publish_title_problem(title)
+	if property_row("Name") {
 		_ = field("publish-title", &s.title, "What it is called", invalid = problem != "")
-		if problem != "" && title != "" {
-			publish_problem(problem)
-		}
+	}
+	if problem != "" && title != "" {
+		publish_problem(problem)
 	}
 	if column(SPACE_1) {
-		publish_caption("Address")
 		ident := strings.trim_space(field_text(&s.ident))
-		problem := usecases.publish_ident_problem(ident)
-		_ = field("publish-ident", &s.ident, "crate", invalid = problem != "" && ident != "")
-		if problem != "" && ident != "" {
-			publish_problem(problem)
+		wrong := usecases.publish_ident_problem(ident)
+		if property_row("Address") {
+			_ = field("publish-ident", &s.ident, "crate", invalid = wrong != "" && ident != "")
+		}
+		if wrong != "" && ident != "" {
+			publish_problem(wrong)
 			return
 		}
 		team := publish_team_ident()
-		label(presenters.publish_address(team, ident), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(presenters.publish_address(team, ident), t.text_muted, SIZE_SMALL, .Regular, .None)
 		if team == "" || ident == "" {
 			return
 		}
@@ -1308,7 +1188,7 @@ publish_name_section :: proc() {
 }
 
 // The picture, square: the chosen picture or the model as it will be taken.
-publish_picture_square :: proc(id: clay.ElementId) {
+publish_picture_square :: proc(id: clay.ElementId, side: f32 = PICTURE_VIEW) {
 	s := &app.publish
 	draw := new(Custom_Draw, context.temp_allocator)
 	draw^ = Publish_Draw{}
@@ -1316,7 +1196,7 @@ publish_picture_square :: proc(id: clay.ElementId) {
 	// The backdrop, and the picture drawn in a child: Clay draws an
 	// element's own fill over its custom drawing.
 	if clay.UI(id)({
-		layout = {sizing = {fixed(PICTURE_VIEW), fixed(PICTURE_VIEW)}},
+		layout = {sizing = {fixed(side), fixed(side)}},
 		backgroundColor = {f32(back.r), f32(back.g), f32(back.b), 255},
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		clip = {horizontal = true, vertical = true},
@@ -1332,34 +1212,34 @@ publish_picture_square :: proc(id: clay.ElementId) {
 	}
 }
 
+// The picture people see it by: the model as it is turned here, or a file.
 @(private = "file")
 publish_picture_section :: proc() {
 	s := &app.publish
 	t := ui.theme
-	if column(SPACE_1) {
-		publish_caption("Picture")
-		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_3)}}) {
-			square := clay.ID("publish-picture")
-			viewing := s.picture == "" && s.view.source != nil
-			if viewing {
-				camera_input(&s.camera, hovered(square))
-				if ui.released && s.camera.dragging {
-					s.camera.dragging, s.camera.moved = false, false
-				}
+	if clay.UI()({layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_3), layoutDirection = .TopToBottom, childAlignment = {x = .Center, y = .Center}}, backgroundColor = t.viewport}) {
+		if s.opening != nil && publish_check() == nil {
+			if job_slow(s.opening, 300) {
+				publish_working("Reading the model…")
 			}
-			publish_picture_square(square)
-			if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-				if button("publish-choose-picture", "Choose picture…") {
-					dialog_open_file(.Publish_Picture)
-				}
-				if s.picture != "" {
-					if link("publish-model-view", "Use the model view", size = SIZE_SMALL) {
-						publish_picture_set("")
-					}
-					label(filepath.base(s.picture), t.text_muted, SIZE_SMALL, .Mono, .None)
-				} else if viewing {
-					muted("Drag to turn the model. The picture is taken as shown.", SIZE_SMALL)
-				}
+			return
+		}
+		square := clay.ID("publish-picture")
+		viewing := s.picture == "" && s.view.source != nil
+		if viewing {
+			camera_input(&s.camera, hovered(square))
+			if ui.released && s.camera.dragging {
+				s.camera.dragging, s.camera.moved = false, false
+			}
+		}
+		publish_picture_square(square, clamp(min(workspace_width() - work_dock_width(), ui.height / ui.scale - WORKBAR_HEIGHT) - 120, PICTURE_VIEW, 560))
+		if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
+			muted(viewing ? "The picture, as you turn it" : "The picture", SIZE_SMALL)
+			if button("publish-choose-picture", "Another picture…") {
+				dialog_open_file(.Publish_Picture)
+			}
+			if s.picture != "" && button("publish-model-view", "Back to the model") {
+				publish_picture_set("")
 			}
 		}
 		if s.picture != "" && job_done(s.picture_job) && !s.picture_job.ok {
@@ -1371,20 +1251,15 @@ publish_picture_section :: proc() {
 @(private = "file")
 publish_extras_section :: proc() {
 	s := &app.publish
-	if column(SPACE_1) {
-		publish_caption("What changed (optional)")
-		_ = field("publish-note", &s.note, "First version")
+	if property_row("What is new") {
+		_ = field("publish-note", &s.note, "Optional")
 	}
-	if column(SPACE_1) {
-		publish_caption("Licence (optional)")
+	if property_row("Licence") {
 		names := make([]string, len(presenters.PUBLISH_LICENCES), context.temp_allocator)
 		for l, i in presenters.PUBLISH_LICENCES {
 			names[i] = l.name
 		}
-		if choice_menu(&s.menu, "publish-licence", &s.licence_menu, names, &s.licence, 320) {
-			s.team_menu = false
-		}
-		if s.licence_menu {
+		if choice_menu(&s.menu, "publish-licence", &s.licence_menu, names, &s.licence, PUBLISH_MENU) || s.licence_menu {
 			s.team_menu = false
 		}
 	}
@@ -1400,17 +1275,9 @@ publish_action :: proc(blocked: string) {
 	if title == "" {
 		title = filepath.stem(s.path)
 	}
-	if job := s.sent; job != nil {
-		if !job.ok {
-			if banner(.Error) {
-				glyph(.Error)
-				if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-					banner_body("publish-error", job.error)
-					if button("publish-error-dismiss", "Dismiss") {
-						job_drop(&s.sent)
-					}
-				}
-			}
+	if job := s.sent; job != nil && !job.ok {
+		if result_notice("publish-error", false, job.error) {
+			job_drop(&s.sent)
 		}
 	}
 	if s.asking != .None {
@@ -1430,7 +1297,7 @@ publish_action :: proc(blocked: string) {
 						publish_answer(false)
 					}
 					if button("publish-ask-cancel", "Cancel") {
-						s.asking = .None
+						s.said, s.asking = "", .None
 					}
 				}
 			}
@@ -1470,17 +1337,16 @@ publish_action :: proc(blocked: string) {
 		}
 		return
 	}
-	if row(SPACE_3) {
-		if button("publish-go", "Publish", .Primary, enabled = blocked == "") {
-			publish_press()
-		}
-		if hovered(clay.ID("publish-go")) {
-			tooltip(blocked != "" ? blocked : "Publish · Ctrl+Enter", .Regular)
-		}
-		if blocked != "" {
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(blocked, t.text_muted, SIZE_SMALL)
-			}
-		}
+	foot_state(busy = false)
+	text, _, _ := publish_says()
+	if s.said != "" {
+		severity(.Warning, "Everyone who uses it gets this one. Press again to send it.", SIZE_SMALL)
+	}
+	if job := publish_found(); job != nil && !job.ok && link("publish-look-again", "Try again", size = SIZE_SMALL) {
+		job_drop(&s.looked)
+		s.lookup_key = ""
+	}
+	if main_button("publish-go", elide_middle(text, .Semibold, pxu(SIZE_BODY), px(work_dock_width() - 4 * SPACE_3)), enabled = blocked == "") {
+		publish_press()
 	}
 }

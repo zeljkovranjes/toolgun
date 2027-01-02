@@ -1,96 +1,148 @@
 package main
 
 import "core:fmt"
+import "core:hash"
+import "core:mem/virtual"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 
 import "../domain"
 import "../usecases"
 import clay "../vendor/clay"
 
-// The stock AnimGraph2 animation picker, in the retargeter's left column:
-// every animation the install's .ag graphs play (`retarget stock` lists the
-// same), with a search, filters by graph and folder, loop and additive, and
-// the duplicate check's badges. A click previews a clip: its graph's model
-// opens as the source and the clip plays on the target beside the stock
-// character, retargeted live, on the scrubbable timeline. Ticked clips are
-// what Convert takes from that model and what Smart Port adds (its --only
-// list); Remove takes a row off the list.
+// Stock clips: the animations that come with s&box, put on the user's own
+// character. On the left what they do, in plain words, one row for the eight
+// directions of a walk; a click plays it on the character, ticks are what the
+// button adds. What it comes from is the model of an animation graph of the
+// install (usecases.stock_animations), opened as the Retargeter's source, so
+// the preview, the saving and the result are the Retargeter's own.
 
 Stock_Picker :: struct {
-	open:            bool,
-	job:             ^Job,
-	engine_for:      string,
-	search:          Field,
-	graph:           Field,
-	folder:          Field,
-	// 0 any; loop: 1 loops, 2 plays once; kind: 1 additive, 2 full poses.
-	loop:            int,
-	kind:            int,
-	hide_duplicates: bool,
-	ticked:          [dynamic]bool,
-	removed:         [dynamic]bool,
-	visible:         [dynamic]int,
-	refilter:        bool,
-	duplicates:      int,
-	tick_count:      int,
-	port_count:      int,
-	port_graph:      string, // Borrowed from the current catalog.
-	recount:         bool,
-	// The picker owns this source's picks until the last tick is cleared.
-	synced:          bool,
-	selected:        int,
-	// The clip to preview once its model is open as the source.
-	pending:         string,
+	open:       bool,
+	job:        ^Job,
+	engine_for: string,
+	list:       List,
+	rows:       []domain.Stock_Row,
+	arena:      virtual.Arena,
+	// Of a row: whether it is ticked, and how many of its clips the character
+	// has; of a clip of the catalog: whether it is ticked.
+	on:         [dynamic]bool,
+	have:       [dynamic]int,
+	ticked:     [dynamic]bool,
+	// What the rows were made of, to make them again when it is another.
+	made:       Stock_Made,
+	version:    int,
+	count:      int,
+	// The models the clips come from, and the one shown.
+	sources:    [dynamic]Stock_Source,
+	source:     int,
+	source_set: bool,
+	loops:      bool,
+	parts:      bool,
+	once:       bool,
+	fine_shut:  bool,
+	selected:   int,
+	variant:    int,
+	// The clip to play once its model is open.
+	pending:    string,
+	// What was open before, for closing without having taken anything, and what
+	// was set for it.
+	before:     string,
+	aside:      Stock_Aside,
+}
+
+// What was set for an animation while stock clips are shown in its place. It
+// gets it back when it is opened again.
+Stock_Aside :: struct {
+	path:    string,
+	// Of its clips' and bones' names: a file that changed is another.
+	names:   u64,
+	picked:  []bool,
+	clip:    int,
+	time:    f32,
+	edits:   []Clip_Edits,
+	splits:  []Clip_Split,
+	mapping: domain.Bone_Mapping,
+	preset:  string,
+	edited:  bool,
+}
+
+@(private = "file")
+Stock_Source :: struct {
+	name, graph, model, file: string,
+}
+
+@(private = "file")
+Stock_Made :: struct {
+	job, target:        ^Job,
+	source:             int,
+	loops, parts, once: bool,
 }
 
 stock_picker: Stock_Picker
-
-// Fixed stride lets a large catalog scroll without laying out offscreen clips.
-@(private = "file")
-STOCK_HEIGHT :: 56
-
-@(private = "file")
-STOCK_LOOP_CHOICES := [?]string{"Any", "Loops", "Once"}
-@(private = "file")
-STOCK_KIND_CHOICES := [?]string{"Any", "Additive", "Full pose"}
 
 stock_picker_shown :: proc() -> bool {
 	return stock_picker.open
 }
 
-// Opens the picker, listing the install's stock animations once.
 stock_picker_start :: proc() {
 	p := &stock_picker
-	p.open = true
-	p.selected = -1
+	s := &app.retarget
+	p.open, p.selected, p.fine_shut = true, -1, true
+	for name, group in domain.STOCK_GROUP_NAMES {
+		list_fold(&p.list, name, group != .Walk)
+	}
+	delete(p.before, ui.ctx.allocator)
+	p.before = strings.clone(s.rigs[.Source].path, ui.ctx.allocator)
+	// Onto a model of the user's own they go into that model.
+	if target := s.rigs[.Target].path; s.output_path == "" && s.target_index < 0 && !s.protected_target && !s.rigger_target && strings.equal_fold(filepath.ext(target), ".vmdl") {
+		s.output_mode = .Existing
+		retarget_dialog_answer(.Retarget_Output, target)
+	}
 	stock_picker_load()
 	windows[.Retarget].again = true
 }
 
+stock_picker_close :: proc() {
+	p := &stock_picker
+	p.open = false
+	ui.again = true
+	// Nothing was taken: what was open is open again.
+	if p.count == 0 && p.before != "" && p.before != app.retarget.rigs[.Source].path {
+		retarget_open_source(p.before)
+	}
+}
+
+// Everything it holds, with the window.
+stock_picker_drop :: proc() {
+	job_drop(&stock_picker.job)
+	virtual.arena_destroy(&stock_picker.arena)
+	stock_picker = {}
+}
+
 @(private = "file")
-stock_picker_load :: proc() {
+stock_picker_load :: proc(again := false) {
 	p := &stock_picker
 	engine_path := ""
 	if engine, ok := app.engine.?; ok {
 		engine_path = engine.path
 	}
-	if p.job != nil && (engine_path == "" || p.engine_for == engine_path) {
+	if !again && p.job != nil && (engine_path == "" || p.engine_for == engine_path) {
 		return
 	}
-	p.port_graph, p.port_count, p.synced = "", 0, false
-	delete(p.pending)
-	p.pending = ""
 	job_drop(&p.job)
-	delete(p.engine_for, ui.ctx.allocator)
-	p.engine_for = strings.clone(engine_path, ui.ctx.allocator)
-	p.selected = -1
-	clear(&p.ticked)
-	clear(&p.removed)
-	clear(&p.visible)
-	p.refilter, p.recount, p.duplicates = true, true, 0
+	p.rows, p.made = nil, {}
+	delete(p.pending, ui.ctx.allocator)
+	p.pending = ""
+	if p.engine_for != engine_path {
+		clear(&p.ticked)
+		delete(p.engine_for, ui.ctx.allocator)
+		p.engine_for = strings.clone(engine_path, ui.ctx.allocator)
+	}
 	job := job_new(.Stock_List)
 	job.engine = app.engine
+	job.stock_once = p.once
 	p.job = job_go(job)
 }
 
@@ -100,372 +152,433 @@ stock_picker_busy :: proc() -> bool {
 	return stock_picker.open && stock_picker.job != nil && !job_done(stock_picker.job)
 }
 
-// The catalog once read, with a tick and a removed mark per animation.
+// The catalog once read.
 @(private = "file")
 stock_catalog :: proc() -> ^usecases.Stock_Catalog {
 	p := &stock_picker
 	if p.job == nil || !job_done(p.job) || !p.job.ok {
 		return nil
 	}
-	c := &p.job.stock
-	if len(p.ticked) != len(c.animations) {
-		resize(&p.ticked, len(c.animations))
-		resize(&p.removed, len(c.animations))
-		for a in c.animations {
-			p.duplicates += a.duplicate >= 0 ? 1 : 0
-		}
-	}
-	return c
+	return &p.job.stock
 }
 
+// The rows, made again when what they show is another.
 @(private = "file")
-stock_filter_now :: proc() -> usecases.Stock_Filter {
+stock_rows_make :: proc(c: ^usecases.Stock_Catalog) {
 	p := &stock_picker
-	f := usecases.Stock_Filter {
-		search = strings.trim_space(field_text(&p.search)),
-		graph  = strings.trim_space(field_text(&p.graph)),
-		folder = strings.trim_space(field_text(&p.folder)),
-		dedupe = p.hide_duplicates,
-		removed = p.removed[:],
-	}
-	if p.loop > 0 {
-		f.looping = p.loop == 1
-	}
-	if p.kind > 0 {
-		f.additive = p.kind == 1
-	}
-	return f
-}
-
-// Previews animation i: its model opens as the source (unless it is open)
-// and the clip plays there and, retargeted, on the target.
-@(private = "file")
-stock_preview :: proc(c: ^usecases.Stock_Catalog, i: int) {
-	p := &stock_picker
-	p.selected = i
-	a := c.animations[i]
-	if a.model_file == "" {
-		return
-	}
 	s := &app.retarget
-	rig := &s.rigs[.Source]
-	s.side = s.rigger_target ? .Target : .Source
-	if rig.shown != nil && rig.shown.source.path == a.model_file {
-		job_drop(&rig.loading)
-		rig.path = rig.shown.source.path
-		rig.wait_for_install = false
-		rig.error = ""
-		delete(p.pending)
-		p.pending = ""
-		stock_play(rig, a.name)
-		return
-	}
-	delete(p.pending)
-	p.pending = strings.clone(a.name)
-	retarget_open_source(a.model_file)
-}
-
-@(private = "file")
-stock_play :: proc(rig: ^Retarget_Rig, name: string) {
-	for clip, k in rig.shown.source.clips {
-		if strings.equal_fold(clip.name, name) {
-			rig_preview_clip(rig, k)
-			rig.playing = true
-			if app.retarget.rigger_target {
-				app.retarget.rigs[.Target].playing = true
-				// A single preview is exportable until explicit ticks take over.
-				if !stock_picker.synced {
-					for &picked, i in rig.picked {
-						picked = i == k
-					}
-				}
+	target := &s.rigs[.Target]
+	if p.made.job != p.job {
+		clear(&p.sources)
+		for a in c.animations {
+			known := a.model_file == ""
+			for source in p.sources {
+				known ||= source.file == a.model_file
 			}
-			break
+			if !known {
+				append(&p.sources, Stock_Source{stock_source_name(a), a.graphs[0], a.model, a.model_file})
+			}
+		}
+		resize(&p.ticked, len(c.animations))
+	}
+	if !p.source_set {
+		// By the body it goes on: the Citizen's for a Citizen, else the human's.
+		citizen := strings.contains(strings.to_lower(target.path, context.temp_allocator), "models/citizen/")
+		p.source = 0
+		for source, i in p.sources {
+			if source.name == (citizen ? "Citizen" : "Human") {
+				p.source = i
+			}
 		}
 	}
-}
-
-// A source model opened: the clip the picker asked for plays, and the clips
-// ticked for that model are its picked ones.
-stock_picker_rig_shown :: proc(rig: ^Retarget_Rig) {
-	p := &stock_picker
-	if rig != &app.retarget.rigs[.Source] || rig.shown == nil {
+	p.source = clamp(p.source, 0, max(len(p.sources) - 1, 0))
+	made := Stock_Made{p.job, target.shown, p.source, p.loops, p.parts, p.once}
+	if made == p.made || len(p.sources) == 0 {
 		return
 	}
-	p.synced = false
-	if p.pending != "" {
-		stock_play(rig, p.pending)
-		delete(p.pending)
-		p.pending = ""
-	}
-	stock_sync_picks()
-}
-
-// The source's picked clips follow the ticks of the animations its model's
-// graphs play.
-@(private = "file")
-stock_sync_picks :: proc() {
-	p := &stock_picker
-	p.recount = true
-	c := stock_catalog()
-	rig := &app.retarget.rigs[.Source]
-	if c == nil || rig.shown == nil {
-		return
-	}
-	picks := make(map[string]bool, 0, context.temp_allocator)
+	p.made = made
+	p.version += 1
+	p.selected = -1
+	names := make([]string, len(c.animations), context.temp_allocator)
+	leave := make([]bool, len(c.animations), context.temp_allocator)
 	for a, i in c.animations {
-		if p.ticked[i] && !p.removed[i] && a.model_file == rig.shown.source.path {
-			picks[strings.to_lower(a.name, context.temp_allocator)] = true
+		names[i] = a.name
+		leave[i] = a.model_file != p.sources[p.source].file || p.loops && !a.looping || !p.parts && (a.additive || domain.stock_is_part(a.name)) || p.once && a.duplicate >= 0
+	}
+	virtual.arena_free_all(&p.arena)
+	p.rows = domain.stock_rows(names, leave, virtual.arena_allocator(&p.arena))
+	resize(&p.on, len(p.rows))
+	resize(&p.have, len(p.rows))
+	there := make(map[string]bool, 0, context.temp_allocator)
+	if source := rig_source(target); source != nil && s.target_index < 0 {
+		for clip in source.clips {
+			there[strings.to_lower(clip.name, context.temp_allocator)] = true
 		}
 	}
-	if len(picks) == 0 && !p.synced {
+	for row, i in p.rows {
+		p.on[i], p.have[i] = true, 0
+		for clip in row.clips {
+			if strings.to_lower(names[clip], context.temp_allocator) in there {
+				p.have[i] += 1
+				p.ticked[clip] = false
+			}
+			p.on[i] &&= p.ticked[clip]
+		}
+	}
+	stock_picks()
+}
+
+// The rows that are ticked and not on the character yet.
+stock_ticked :: proc() -> (n: int) {
+	p := &stock_picker
+	for row, i in p.rows {
+		n += i < len(p.on) && p.on[i] && p.have[i] < len(row.clips) ? 1 : 0
+	}
+	return
+}
+
+// "Human" for the human's own graph, else the graph's name.
+@(private = "file")
+stock_source_name :: proc(a: usecases.Stock_Animation) -> string {
+	model := strings.to_lower(a.model, context.temp_allocator)
+	switch {
+	case strings.contains(model, "citizen_human"):
+		return "Human"
+	case strings.contains(model, "models/citizen/"):
+		return "Citizen"
+	}
+	return filepath.stem(filepath.base(a.graphs[0]))
+}
+
+// The ticked rows as the picked clips of the open source, those the character
+// has left out.
+@(private = "file")
+stock_picks :: proc() {
+	p := &stock_picker
+	c := stock_catalog()
+	if c == nil {
 		return
 	}
-	p.synced = len(picks) > 0
+	p.count = 0
+	rig := &app.retarget.rigs[.Source]
+	picks := make(map[string]bool, 0, context.temp_allocator)
+	for row, i in p.rows {
+		for clip in row.clips {
+			p.ticked[clip] = p.on[i]
+			if p.on[i] && p.have[i] < len(row.clips) {
+				picks[strings.to_lower(c.animations[clip].name, context.temp_allocator)] = true
+			}
+		}
+	}
+	p.count = len(picks)
+	if rig.shown == nil || len(p.sources) == 0 || rig.shown.source.path != p.sources[p.source].file {
+		if p.count > 0 {
+			stock_source_open("")
+		}
+		return
+	}
 	for clip, k in rig.shown.source.clips {
 		rig.picked[k] = strings.to_lower(clip.name, context.temp_allocator) in picks
 	}
 }
 
-// The ticked animations' asset paths (Smart Port's --only list) of the graph
-// the first ticked one is played by, and that graph and its model.
 @(private = "file")
-stock_ticked :: proc(c: ^usecases.Stock_Catalog) -> (paths: []string, graph, model: string) {
-	p := &stock_picker
-	out := make([dynamic]string, context.temp_allocator)
-	for a, i in c.animations {
-		if !p.ticked[i] || p.removed[i] {
-			continue
-		}
-		if graph == "" {
-			graph, model = a.graphs[0], a.model
-		}
-		played := false
-		for g in a.graphs {
-			played ||= g == graph
-		}
-		if played {
-			append(&out, a.path)
-		}
+stock_names :: proc(source: ^usecases.Retarget_Source) -> (key: u64) {
+	key = 1
+	for clip in source.clips {
+		key = hash.fnv64a(transmute([]u8)clip.name, (key ~ 1) * 1099511628211)
 	}
-	return out[:], graph, model
+	for bone in source.skeleton.bones {
+		key = hash.fnv64a(transmute([]u8)bone.name, (key ~ 2) * 1099511628211)
+	}
+	return
 }
 
-// Smart Port opened to add the ticked clips of one graph to the target.
+// Keeps what is set for the open animation, which makes way for stock clips.
 @(private = "file")
-stock_to_smartport :: proc(c: ^usecases.Stock_Catalog) {
-	paths, graph, model := stock_ticked(c)
-	if len(paths) == 0 {
+stock_set_aside :: proc(rig: ^Retarget_Rig) {
+	p := &stock_picker
+	s := &app.retarget
+	if rig.shown == nil || rig.shown.path != p.before {
 		return
 	}
-	sp := &smart_port
-	smartport_clear_picks()
-	for path in paths {
-		append(&sp.only, strings.clone(path))
+	for source in p.sources {
+		if source.file == rig.shown.path {
+			return
+		}
 	}
-	field_set(&sp.fields[.Source], model)
-	field_set(&sp.fields[.Graph], graph)
-	sp.mode = 1
-	smartport_start()
+	context.allocator = ui.ctx.allocator
+	a := Stock_Aside {
+		path = strings.clone(p.before), names = stock_names(&rig.shown.source), picked = slice.clone(rig.picked[:]), clip = rig.clip, time = rig.time,
+		mapping = rig.mapping, preset = strings.clone(rig.preset), edited = rig.edited,
+	}
+	if s.edits_for == rig.shown {
+		a.edits = slice.clone(s.edits[:])
+		for &e in a.edits {
+			e.done = slice.clone_to_dynamic(e.done[:])
+		}
+	}
+	if s.extras.splits_for == rig.shown {
+		a.splits = slice.clone(s.extras.splits[:])
+		for &split in a.splits {
+			split.markers = slice.clone_to_dynamic(split.markers[:])
+			split.names = slice.clone_to_dynamic(split.names[:])
+			for &name in split.names {
+				name.text = slice.clone_to_dynamic(name.text[:])
+			}
+		}
+	}
+	p.aside = a
 }
 
-// The picker's column.
-stock_picker_panel :: proc() {
+// An animation opened: when it is the one that made way, what was set for it
+// is set again. Gives the clip that was played and where, or -1.
+stock_bring_back :: proc(rig: ^Retarget_Rig) -> (clip: int, time: f32) {
+	p := &stock_picker
+	s := &app.retarget
+	a := p.aside
+	clip = -1
+	if p.open || a.path == "" {
+		return
+	}
+	p.aside = {}
+	if rig.shown.path != a.path || stock_names(&rig.shown.source) != a.names {
+		return
+	}
+	copy(rig.picked[:], a.picked)
+	rig.mapping, rig.preset, rig.edited = a.mapping, a.preset, a.edited
+	clear(&s.edits)
+	append(&s.edits, ..a.edits)
+	clear(&s.extras.splits)
+	append(&s.extras.splits, ..a.splits)
+	s.edits_for, s.extras.splits_for = rig.shown, rig.shown
+	return a.clip, a.time
+}
+
+// The model the clips are of, as the source; clip plays once it is open.
+@(private = "file")
+stock_source_open :: proc(clip: string) {
+	p := &stock_picker
+	rig := &app.retarget.rigs[.Source]
+	file := p.sources[p.source].file
+	if clip != "" {
+		delete(p.pending, ui.ctx.allocator)
+		p.pending = strings.clone(clip, ui.ctx.allocator)
+	}
+	switch {
+	case rig.shown != nil && rig.shown.source.path == file && rig.loading == nil:
+		stock_play(rig)
+	case rig.path != file || rig.loading == nil && !rig.wait_for_install:
+		stock_set_aside(rig)
+		retarget_open_source(file)
+	}
+}
+
+@(private = "file")
+stock_play :: proc(rig: ^Retarget_Rig) {
+	p := &stock_picker
+	for clip, k in rig.shown.source.clips {
+		if p.pending != "" && strings.equal_fold(clip.name, p.pending) {
+			rig_preview_clip(rig, k)
+			rig.time, rig.playing = 0, true
+			onto := &app.retarget.rigs[.Target]
+			onto.time, onto.playing = 0, true
+			break
+		}
+	}
+	delete(p.pending, ui.ctx.allocator)
+	p.pending = ""
+}
+
+// A source model opened: the clip asked for plays, and the ticked ones are its
+// picked clips.
+stock_picker_rig_shown :: proc(rig: ^Retarget_Rig) {
+	p := &stock_picker
+	if !p.open || rig != &app.retarget.rigs[.Source] || rig.shown == nil || len(p.sources) == 0 || rig.shown.source.path != p.sources[p.source].file {
+		return
+	}
+	stock_play(rig)
+	stock_picks()
+}
+
+// Whether there is a character of the user's to put them on.
+stock_has_character :: proc() -> bool {
+	s := &app.retarget
+	return rig_source(&s.rigs[.Target]) != nil && !s.target_default
+}
+
+// The character, once any clip was put on it: it goes on with that one while the
+// next is being made. Only before the first the clip is seen on the body it
+// comes from.
+stock_view :: proc() {
+	s := &app.retarget
+	onto := rig_source(&s.rigs[.Target]) != nil && (preview_clip() != nil || rig_source(&s.rigs[.Source]) == nil)
+	s.side = onto ? .Target : .Source
+}
+
+// The list: on the left, or in the settings where there is no room for both.
+stock_list :: proc() {
 	p := &stock_picker
 	stock_picker_load()
-	t := ui.theme
 	if row() {
-		section_label("Stock animations")
+		heading("Stock clips")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("stock-close", "Close", size = SIZE_SMALL) {
-			p.open = false
-			ui.again = true
+		if close_button("stock-close") {
+			stock_picker_close()
+			return
 		}
 	}
-	if p.job != nil && !job_done(p.job) {
-		muted("Reading the install's AnimGraph2 graphs and clips…")
+	muted("Free animations that come with s&box. Pick some and put them on your character.", SIZE_SMALL)
+	c := stock_catalog()
+	switch {
+	case app.engine == nil && app.install.lookup == nil:
+		work_status("They come with s&box, and it was not found. Choose its folder on the page s&box install.", .Warning)
+		return
+	case p.job != nil && !job_done(p.job):
+		muted("Reading them…", SIZE_SMALL)
 		progress_bar(-1)
 		return
-	}
-	if p.job != nil && !p.job.ok {
-		if banner(.Error) {
-			glyph(.Error)
-			body(p.job.error)
-		}
+	case p.job != nil && !p.job.ok:
+		work_status(p.job.error, .Error)
+		return
+	case c == nil:
 		return
 	}
-	c := stock_catalog()
-	if c == nil {
+	stock_rows_make(c)
+	if len(p.rows) == 0 {
+		muted(p.loops ? "None of them loops." : "There are none in this install.", SIZE_SMALL)
 		return
 	}
-	changed := field("stock-search", &p.search, "Search names and paths")
-	if row(SPACE_2) {
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			changed |= field("stock-graph", &p.graph, "Graph (human.ag, m4a1…)")
+	starter := true
+	for r, i in p.rows {
+		starter &&= !r.starter || p.on[i] || p.have[i] == len(r.clips)
+	}
+	if !starter {
+		if link("stock-starter", "Tick a starter set", size = SIZE_SMALL) {
+			for r, i in p.rows {
+				p.on[i] ||= r.starter && p.have[i] < len(r.clips)
+			}
+			stock_picks()
 		}
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			changed |= field("stock-folder", &p.folder, "Folder")
+		if hovered(clay.ID("stock-starter")) {
+			tooltip("Standing, walking, running, a jump and crouching, in every direction there is.", .Regular)
 		}
 	}
-	if row(SPACE_2) {
-		muted("Loop", SIZE_SMALL)
-		changed |= segmented("stock-loop", STOCK_LOOP_CHOICES[:], &p.loop)
+	of := List_Of {
+		count = len(p.rows), version = u64(p.version),
+		name = proc(_: rawptr, i: int) -> string {return stock_picker.rows[i].title},
+		words = proc(_: rawptr, i: int) -> string {return stock_picker.rows[i].words},
+		group = proc(_: rawptr, i: int) -> string {return domain.STOCK_GROUP_NAMES[stock_picker.rows[i].group]},
+		tick = proc(_: rawptr, i: int) -> ^bool {return &stock_picker.on[i]},
+		one = "animation", many = "animations",
 	}
-	if row(SPACE_2) {
-		muted("Kind", SIZE_SMALL)
-		changed |= segmented("stock-kind", STOCK_KIND_CHOICES[:], &p.kind)
+	v, open := list_open("stock-clip", &p.list, of, &p.selected)
+	if !open {
+		return
 	}
-	if row(SPACE_2) {
-		changed |= toggle("stock-hide-duplicates", &p.hide_duplicates)
-		muted("Hide duplicates", SIZE_SMALL)
+	for i in v.rows {
+		if list_entry(&v, i) {
+			r := &p.rows[i]
+			note := domain.stock_row_count(r^, context.temp_allocator)
+			if p.have[i] == len(r.clips) {
+				note = "In it already"
+			}
+			list_name(&v, i, r.title, note)
+			if hovered(clay.ID("stock-clip", u32(i) + 1)) {
+				tooltip(stock_row_tip(c, r^), .Regular)
+			}
+		}
 	}
+	list_shut(&v)
+	if list_chosen(&v, &p.selected) && p.selected >= 0 && !v.ticks {
+		p.variant = 0
+		stock_source_open(c.animations[p.rows[p.selected].clips[0]].name)
+	}
+	if v.ticks {
+		stock_picks()
+	}
+}
 
-	if changed {
-		if data := clay.GetScrollContainerData(clay.ID("stock-list")); data.found {
-			data.scrollPosition.y = 0
+@(private = "file")
+stock_row_tip :: proc(c: ^usecases.Stock_Catalog, r: domain.Stock_Row) -> string {
+	first := c.animations[r.clips[0]]
+	more := len(r.clips) > 1 ? fmt.tprintf(" and %d more", len(r.clips) - 1) : ""
+	length := first.error == "" ? fmt.tprintf(", %.1f s", first.seconds) : ""
+	return fmt_tprint(first.name, more, length, first.looping ? ", loops" : "")
+}
+
+// What is chosen, whom it goes on, and the few choices there are.
+stock_side :: proc() {
+	p := &stock_picker
+	s := &app.retarget
+	c := stock_catalog()
+	if property_row("Character") {
+		if button("stock-character", stock_has_character() ? elide_middle(filepath.stem(s.rigs[.Target].path), .Regular, pxu(SIZE_BODY), px(150)) : "Open…") {
+			dialog_open_file(.Retarget_Target)
+		}
+		tip("The model they are put on. Drop another one on the window to change it.")
+	}
+	if c != nil && p.selected >= 0 && p.selected < len(p.rows) {
+		r := &p.rows[p.selected]
+		if len(r.clips) > 1 {
+			if property_row("Show") {
+				names := make([]string, len(r.clips), context.temp_allocator)
+				for v, i in r.variants {
+					names[i] = v == "" ? "1" : v
+				}
+				at := clamp(p.variant, 0, len(r.clips) - 1)
+				if choices("stock-variant", names, &at, 3) {
+					p.variant = at
+					stock_source_open(c.animations[r.clips[at]].name)
+				}
+			}
 		}
 	}
-	if changed || p.refilter {
-		clear(&p.visible)
-		append(&p.visible, ..usecases.stock_filter(c^, stock_filter_now(), context.temp_allocator))
-		p.refilter = false
-	}
-	if p.recount {
-		p.tick_count = 0
-		for on, i in p.ticked {
-			p.tick_count += on && !p.removed[i] ? 1 : 0
+	if c != nil && disclosure("stock-fine", "Fine-tune", &p.fine_shut) {
+		if property_row("Made for") {
+			names := make([]string, len(p.sources), context.temp_allocator)
+			for source, i in p.sources {
+				names[i] = source.name
+			}
+			if choices("stock-source", names, &p.source, 2) {
+				p.source_set = true
+			}
+			tip("The body they were made on. Chosen by itself: the one most like your character.")
 		}
-		p.port_count, p.port_graph = 0, ""
-		if p.tick_count > 0 {
-			paths, graph, _ := stock_ticked(c)
-			p.port_count, p.port_graph = len(paths), graph
+		_ = check("stock-loops", "Only ones that repeat", &p.loops)
+		_ = check("stock-parts", "Also parts that go on top of others", &p.parts)
+		if check("stock-once", "Leave out doubles", &p.once) {
+			stock_picker_load(again = true)
 		}
-		p.recount = false
-	}
-	visible := p.visible[:]
-	muted(fmt.tprintf("%d of %d clips · %d graphs · %d duplicates", len(visible), len(c.animations), len(c.graphs), p.duplicates), SIZE_SMALL)
-	if row(SPACE_2) {
-		label(fmt.tprintf("%d selected", p.tick_count), t.text, SIZE_SMALL, .Mono, .None)
-		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("stock-all", "All", size = SIZE_SMALL) {
-			for i in visible {
-				p.ticked[i] = true
-			}
-			stock_sync_picks()
-		}
-		if link("stock-none", "None", size = SIZE_SMALL) {
-			for i in visible {
-				p.ticked[i] = false
-			}
-			stock_sync_picks()
-		}
-		if link("stock-keep-one", "Keep one of each", size = SIZE_SMALL) {
-			// Do not replace a chosen clip with an unticked clip from a
-			// different graph (or a row the user explicitly removed).
-			excluded := make([]bool, len(p.ticked), context.temp_allocator)
-			for on, i in p.ticked {
-				excluded[i] = !on || p.removed[i]
-				p.ticked[i] = false
-			}
-			for i in usecases.stock_filter(c^, {dedupe = true, removed = excluded}, context.temp_allocator) {
-				p.ticked[i] = true
-			}
-			stock_sync_picks()
-		}
-	}
-	stock_list(c, visible)
-	if row(SPACE_2) {
-		if app.retarget.rigger_target {
-			if button("stock-export", "Export clips…", .Primary, enabled = len(app.retarget.rigs[.Source].picked) > 0) {
-				app.retarget.tab = .Export
-				p.open = false
-			}
-			if button("stock-smart-port", "Smart Port…") {
-				smartport_start()
-			}
-		} else if button("stock-smart-port", "Smart Port…", .Primary, enabled = p.port_count > 0) {
+		tip("Compares every clip with the others, which takes a while.")
+		if p.count > 0 && link("stock-smart-port", "Add them to its animation graph too…", size = SIZE_SMALL) {
 			stock_to_smartport(c)
-		}
-		if p.port_count > 0 && !app.retarget.rigger_target {
-			muted(fmt.tprintf("%d of %s", p.port_count, filepath.base(p.port_graph)), SIZE_SMALL)
 		}
 	}
 }
 
-// The rows: tick, name, length, loop and additive, graph and file, the clip
-// it duplicates with Keep, and Remove.
+// The ticked clips' asset paths, for Smart Port.
 @(private = "file")
-stock_list :: proc(c: ^usecases.Stock_Catalog, visible: []int) {
+stock_to_smartport :: proc(c: ^usecases.Stock_Catalog) {
 	p := &stock_picker
-	t := ui.theme
-	list_id := clay.ID("stock-list")
-	if clay.UI(list_id)({
-		layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
-		border = list_frame(false),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		first, height := 0, ui.height
-		if data := clay.GetScrollContainerData(list_id); data.found && data.scrollContainerDimensions.height > 0 {
-			height = data.scrollContainerDimensions.height
-			first = clamp(int(-data.scrollPosition.y / px(STOCK_HEIGHT)) - 1, 0, max(0, len(visible) - int(height / px(STOCK_HEIGHT)) - 2))
+	sp := &smart_port
+	source := p.sources[p.source]
+	smartport_clear_picks()
+	for a, i in c.animations {
+		if !p.ticked[i] || a.model_file != source.file {
+			continue
 		}
-		last := min(len(visible), first + int(height / px(STOCK_HEIGHT)) + 4)
-		if first > 0 {
-			if clay.UI()({layout = {sizing = {grow(), fixed(f32(first) * STOCK_HEIGHT)}}}) {}
-		}
-		for i in visible[first:last] {
-			a := c.animations[i]
-			id := clay.ID("stock-row", u32(i))
-			on_control := hovered(clay.ID("stock-tick", u32(i))) || hovered(clay.ID("stock-remove", u32(i))) || hovered(clay.ID("stock-keep", u32(i)))
-			if clicked(id) && !on_control {
-				stock_preview(c, i)
+		for g in a.graphs {
+			if g == source.graph {
+				append(&sp.only, strings.clone(a.path))
+				break
 			}
-			decl := list_row(id, i == p.selected)
-			decl.layout.sizing.height = fixed(STOCK_HEIGHT)
-			if clay.UI(id)(decl) {
-				if checkbox("stock-tick", &p.ticked[i], index = u32(i)) {
-					if p.ticked[i] && app.retarget.rigger_target {
-						stock_preview(c, i)
-					}
-					stock_sync_picks()
-				}
-				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
-					label(elide(a.name, .Regular, pxu(SIZE_SMALL), px(196)), t.text, SIZE_SMALL, .Regular, .None)
-					length := a.error != "" ? "length unknown" : fmt.tprintf("%.2f s · %d frames", a.seconds, a.frames)
-					flags := fmt.tprintf("%s%s%s · %s", length, a.looping ? " · loop" : "", a.additive ? " · additive" : "", filepath.base(a.graphs[0]))
-					label(elide(flags, .Regular, pxu(SIZE_SMALL), px(208)), t.text_muted, SIZE_SMALL, .Regular, .None)
-					path := a.source != "" ? a.source : a.path
-					if a.duplicate < 0 {
-						label(elide(path, .Mono, pxu(SIZE_SMALL), px(208), from_start = true), t.text_muted, SIZE_SMALL, .Mono, .None)
-					}
-					if hovered(id) && !on_control {
-						tooltip(fmt.tprintf("%s\n%s\n%s", a.name, strings.join(a.graphs[:], ", ", context.temp_allocator), path))
-					}
-					if a.duplicate >= 0 {
-						kept := c.animations[a.duplicate]
-						if row(SPACE_2) {
-							glyph(.Warning, SIZE_SMALL)
-							label(domain.DUP_KIND_TEXT[a.same_as], t.warning, SIZE_SMALL)
-							if !p.removed[a.duplicate] && link("stock-keep", elide(fmt.tprintf("Keep %s", kept.name), .Regular, pxu(SIZE_SMALL), px(100)), index = u32(i), size = SIZE_SMALL) {
-								p.ticked[i] = false
-								p.ticked[a.duplicate] = true
-								stock_sync_picks()
-							}
-						}
-					}
-				}
-				if link("stock-remove", "Remove", index = u32(i), size = SIZE_SMALL) {
-					p.removed[i], p.refilter = true, true
-					p.ticked[i] = false
-					stock_sync_picks()
-				}
-			}
-		}
-		if last < len(visible) {
-			if clay.UI()({layout = {sizing = {grow(), fixed(f32(len(visible) - last) * STOCK_HEIGHT)}}}) {}
 		}
 	}
+	field_set(&sp.fields[.Source], source.model)
+	field_set(&sp.fields[.Graph], source.graph)
+	sp.mode = 1
+	smartport_start()
 }
 
 // ---- shots ---------------------------------------------------------------------
@@ -499,7 +612,7 @@ stock_shot_start :: proc() {
 		return
 	}
 	if stock_shot.search != "" {
-		field_set(&stock_picker.search, stock_shot.search)
+		field_set(&stock_picker.list.filter, stock_shot.search)
 	}
 	stock_picker_start()
 }
@@ -514,19 +627,22 @@ stock_shot_step :: proc() {
 	if c == nil {
 		return
 	}
+	p := &stock_picker
+	if len(p.rows) == 0 {
+		return
+	}
 	stock_shot.done = true
-	for name in strings.split(stock_shot.tick, ",", context.temp_allocator) {
-		for a, i in c.animations {
-			if name != "" && strings.equal_fold(a.name, strings.trim_space(name)) {
-				stock_picker.ticked[i] = true
-				stock_picker.recount = true
+	for r, i in p.rows {
+		for clip in r.clips {
+			name := c.animations[clip].name
+			for wanted in strings.split(stock_shot.tick, ",", context.temp_allocator) {
+				p.on[i] ||= wanted != "" && strings.equal_fold(name, strings.trim_space(wanted))
+			}
+			if stock_shot.preview != "" && strings.equal_fold(name, stock_shot.preview) {
+				p.selected = i
+				stock_source_open(name)
 			}
 		}
 	}
-	for a, i in c.animations {
-		if stock_shot.preview != "" && strings.equal_fold(a.name, stock_shot.preview) {
-			stock_preview(c, i)
-			break
-		}
-	}
+	stock_picks()
 }

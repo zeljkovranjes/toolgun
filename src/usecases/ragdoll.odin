@@ -42,6 +42,10 @@ Ragdoll_Session :: struct {
 	node_scale:  f32,
 	// The bones Sway has bodies on in the model.
 	swayed:      []int,
+	// Its limbs by name, and the kilograms the user gives it in NAME.anim.json
+	// (0 for none): what it weighs, whichever tool asks.
+	limbs:       []domain.Named_Limb,
+	weight:      f32,
 	// The rest pose of each bone, and the character's forward, left and up.
 	rig:          domain.Rig,
 	axes:         domain.Ragdoll_Axes,
@@ -94,7 +98,7 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	unit := source.kind == .VMDL ? domain.INCH_METERS : source.skeleton.unit_meters
 	if unit <= 0 {
 		extent := domain.model_extent(source.skeleton, source.meshes)
-		unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z))
+		unit = domain.body_unit(source.skeleton, max(extent.x, extent.y, extent.z), s.unit)
 	}
 	session.unit_meters = unit
 	session.node_scale = source.kind == .VMDL ? source.model_scale : 1
@@ -104,7 +108,12 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	session.rig = domain.analyze(source.skeleton)
 	session.axes = {session.rig.forward, session.rig.left, session.rig.up}
 	ragdoll_read_swayed(s, &session)
-	session.surfaces = ragdoll_surfaces(s, {path}, engine_path)
+	// What is wrong in the user's file is told by the tools that are about it.
+	if said, said_error := body_said(s, source); said_error == "" {
+		session.weight = said.kilos
+		session.limbs, _ = body_limbs_said(source, session.mapping, said)
+	}
+	session.surfaces = ragdoll_surfaces(s, {source.path}, engine_path)
 	if source.kind == .VMDL {
 		if data, ok := s.files.read_file(source.path, context.temp_allocator); ok {
 			content := Content{s, source.roots}
@@ -115,6 +124,9 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 				append(&notes, fmt.aprintf("%d of the model's hitboxes are on bones it does not have: they are left out", missed))
 			}
 		}
+	}
+	if note := ragdoll_drag_note(session); note != "" {
+		append(&notes, note)
 	}
 	surfaces := make([dynamic]Ragdoll_Surface)
 	for shape in source.physics.shapes {
@@ -130,6 +142,35 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	}
 	session.notes = notes[:]
 	return session, ""
+}
+
+// What to know of bodies the model already has, its prefabs' among them, that a
+// linear_damping holds back; "" without any. Sway's need theirs.
+@(private = "file")
+ragdoll_drag_note :: proc(session: Ragdoll_Session) -> string {
+	names := make([dynamic]string, context.temp_allocator)
+	count := 0
+	next: for m in session.source.physics.markups {
+		if m.drag <= vmdl.BODY_DRAG_LIMIT {
+			continue
+		}
+		for b in session.swayed {
+			if vmdl.bone_name(session.source.skeleton.bones[b].name, context.temp_allocator) == m.body {
+				continue next
+			}
+		}
+		count += 1
+		if count <= 3 {
+			append(&names, fmt.tprintf("%s %g", m.body != "" ? m.body : "the whole model", m.drag))
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	if count > len(names) {
+		append(&names, fmt.tprintf("%d more", count - len(names)))
+	}
+	return fmt.aprintf("the model's bodies have a high linear_damping (%s), which slows them against the world: thrown they stop in the air, and lying on a moving platform they stay behind. s&box's own ragdolls have none. Masses written here bring none, and toolgun check --fix damping takes it out of the model", strings.join(names[:], ", ", context.temp_allocator))
 }
 
 // Reads again which bones Sway has bodies on: another window may have written or
@@ -213,6 +254,17 @@ ragdoll_fit :: proc(session: Ragdoll_Session, options: domain.Ragdoll_Options, e
 ragdoll_fit_bodies :: proc(session: Ragdoll_Session, options: domain.Ragdoll_Options, allocator := context.allocator) -> (ragdoll: domain.Ragdoll, error: string) {
 	options := options
 	options.swayed = session.swayed
+	if options.total_mass <= 0 && options.density <= 0 {
+		options.total_mass = session.weight
+	}
+	if options.total_mass <= 0 && len(options.limbs) == 0 && len(session.limbs) > 0 {
+		// However its bodies lie, it weighs what toolgun body gives it.
+		whole := options
+		whole.limbs, whole.no_hitboxes, whole.own_hitboxes = session.limbs, true, false
+		if weighed, problem := domain.ragdoll_build(session.source.skeleton, session.source.meshes, session.mapping, session.reference, whole, session.unit_meters, context.temp_allocator); problem == "" && !weighed.humanoid {
+			options.total_mass = weighed.total_mass
+		}
+	}
 	if options.own_hitboxes && !options.no_hitboxes && len(session.own_hitboxes) == 0 {
 		return {}, fmt.aprintf("%s has no hitboxes of its own to keep", filepath.base(session.source.path), allocator = allocator)
 	}

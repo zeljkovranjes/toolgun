@@ -803,6 +803,14 @@ element_id :: proc(name: string, parts: ..string) -> (id: Id) {
 	return
 }
 
+// Whether a file is a model write_model wrote under this name: no other program
+// gives its elements these ids.
+is_own_model :: proc(data: []byte, name: string) -> bool {
+	id := element_id(name, "model")
+	bytes := id_bytes(id)
+	return strings.contains(string(data), string(id[:])) || strings.contains(string(data), string(bytes[:]))
+}
+
 // Attribute types, by their text names; binary encoding 9 numbers them in
 // this order from 1 (arrays from 33).
 @(private = "file")
@@ -1436,6 +1444,11 @@ guid :: proc(d: ^Doc, n: ^Node) -> (bytes: [16]byte) {
 		buffer: [24]byte
 		id = element_id(d.name, "element:", strconv.write_int(buffer[:], i64(n.index), 10))
 	}
+	return id_bytes(id)
+}
+
+@(private = "file")
+id_bytes :: proc(id: Id) -> (bytes: [16]byte) {
 	k := 0
 	for c in id {
 		if c == '-' {

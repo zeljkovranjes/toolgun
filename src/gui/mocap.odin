@@ -265,7 +265,13 @@ mocap_frame :: proc() {
 			backgroundColor = t.background,
 			border = {color = t.window_border, width = {left = 1}},
 		}) {
-			heading("Third-person motion capture")
+			if row() {
+				heading("A video, by motion capture")
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if !running && close_button("mocap-close") {
+					mocap_close()
+				}
+			}
 			if running {
 				if clay.UI(clay.ID("mocap-progress"))({
 					layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
@@ -274,10 +280,10 @@ mocap_frame :: proc() {
 					if p.sending != nil {
 						body("Adding the clip to the model and checking playback…")
 					} else {
-						body(p.job.mocap.cuda ? "Setting up NVIDIA CUDA…" : p.job.mocap.install ? "Installing models…" : "Processing motion…")
+						body(p.job.mocap.cuda ? "Setting up NVIDIA CUDA…" : p.job.mocap.install ? "Getting the models…" : "Reading the motion from the video…")
 						sync.mutex_lock(&p.job.log_lock)
 						for line in p.job.log[max(0, len(p.job.log) - 8):] {
-							label(break_long_words(line.text, .Mono, pxu(SIZE_SMALL), px(396)), t.text_muted, SIZE_SMALL, .Mono)
+							label(break_long_words(line.text, .Regular, pxu(SIZE_SMALL), px(396)), t.text_muted, SIZE_SMALL, .Regular)
 						}
 						sync.mutex_unlock(&p.job.log_lock)
 					}
@@ -316,10 +322,6 @@ mocap_frame :: proc() {
 						usecases.progress_cancel(&p.job.progress)
 					}
 				} else {
-					if button("mocap-close", "Close") || ui.work.editing == 0 && key_pressed(sdl.K_ESCAPE) {
-						mocap_close()
-					}
-					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 					if mocap_can_send() {
 						if button("mocap-preview", "Open in Retargeter") {
 							retarget_open_source(p.job.mocap.output)
@@ -358,21 +360,21 @@ mocap_controls :: proc() {
 		} else if job.mocap.cuda {
 			p.cuda_probe.on = true
 		} else if job.mocap.install {
-			label(job.mocap.prepared_weights ? "Prepared weights verified" : "Body and finger models verified", ui.theme.success)
+			label(job.mocap.prepared_weights ? "The faster files are ready" : "Body and finger models are ready", ui.theme.success)
 		} else {
-			label(fmt.tprintf("Saved %s and editable motion", filepath.base(job.mocap.output)), ui.theme.success)
+			label(fmt.tprintf("Saved %s, and a .hmotion to change it later", filepath.base(job.mocap.output)), ui.theme.success)
 			if row() {
 				if button("mocap-folder-open", show_in_file_manager_label()) {
 					open_path(filepath.dir(job.mocap.output))
 				}
-				if button("mocap-send", "Send to VMDL…", .Primary) {
+				if button("mocap-send", "Add to a model…", .Primary) {
 					dialog_open_file(.Mocap_Target)
 				}
 				if model := model_list_menu(.Retarget_Model, "mocap-models", "In this project", 128); model != nil {
 					mocap_dialog_answer(.Mocap_Target, model.path)
 				}
 			}
-			muted("Choose or drop a project VMDL. Toolgun backs it up and adds the exported clip.", SIZE_SMALL)
+			tip("Choose or drop a .vmdl of your project. It is backed up, and the clip is added to it.")
 			if send := p.sending; send != nil && job_done(send) {
 				if !send.ok {
 					if banner(.Error) {
@@ -397,28 +399,28 @@ mocap_controls :: proc() {
 		}
 	}
 	if !strings.equal_fold(filepath.ext(field_text(&p.input)), ".hmotion") {
-		muted("One person in full view. Missing FFmpeg installs automatically on first video use (up to 30 MB).", SIZE_SMALL)
+		muted("One person, with the whole body in sight. The first video may fetch FFmpeg, up to 30 MB.", SIZE_SMALL)
 		section_label("Camera")
-		_ = segmented("mocap-camera", {"Auto", "Stationary", "Moving", "Raw"}, &p.camera)
+		_ = segmented("mocap-camera", {"Auto", "Still", "Moving", "As seen"}, &p.camera)
 		notes := [?]string{
-			"Follow tracked rotation when available, otherwise assume a still camera.",
-			"Refine foot contacts for a fixed camera.",
-			"Require a measured camera track for the world-space solve.",
-			"Keep camera-relative motion without contact refinement.",
+			"Follows the camera where it can, and takes it to stand still otherwise.",
+			"The camera did not move. Feet stand more firmly.",
+			"The camera moved. Its way has to be found in the video.",
+			"Keeps the motion as the camera saw it, and leaves the feet as they are.",
 		}
 		muted(notes[p.camera], SIZE_SMALL)
 		divider()
 		if probe := p.cuda_probe; job_done(probe) && probe.ok {
 			if probe.on {
-				label(ODIN_OS == .Windows ? "CUDA installed · automatic GPU selection" : "NVIDIA CUDA ready", ui.theme.success)
+				label(ODIN_OS == .Windows ? "CUDA is there. The faster graphics card way is used" : "NVIDIA CUDA is ready", ui.theme.success)
 			} else if !p.cuda_later {
-				section_label("NVIDIA GPU detected")
+				section_label("NVIDIA graphics card found")
 				when ODIN_OS == .Windows {
-					body("Compare CUDA with DirectML?")
-					muted("Download 2.03 GB for this user. On first capture, Toolgun tests both and keeps DirectML unless CUDA wins. No driver changes.", SIZE_SMALL)
+					body("It may be faster with CUDA.")
+					muted("A download of 2.03 GB, only for you. The first capture tries it and DirectML and keeps the faster one. Your driver stays as it is.", SIZE_SMALL)
 				} else {
-					body("Enable CUDA for faster capture?")
-					muted("Download 1.7 GB of NVIDIA libraries for this user. No driver changes. You can also capture without CUDA.", SIZE_SMALL)
+					body("It is faster with CUDA.")
+					muted("A download of 1.7 GB, only for you. Your driver stays as it is. It works without, too.", SIZE_SMALL)
 				}
 				if row() {
 					if button("mocap-cuda", "Download CUDA", .Primary) {
@@ -429,30 +431,30 @@ mocap_controls :: proc() {
 					}
 				}
 				divider()
-			} else if button("mocap-cuda-review", "Review NVIDIA CUDA setup…") {
+			} else if button("mocap-cuda-review", "Make it faster with CUDA…") {
 				p.cuda_later = false
 			}
 		}
 		section_label("Body and finger models")
-		mocap_picker("mocap-cache", &p.models, "Model directory", .Mocap_Models)
-		muted("Research use only (GVHMR, SMPL-X and WiLoR). Existing files are reused. Finger tracking adds 2.6 GB to older installs.", SIZE_SMALL)
-		if button("mocap-models", "Download / verify models · 8.25 GB", enabled = field_text(&p.models) != "") {
+		mocap_picker("mocap-cache", &p.models, "The folder they are in", .Mocap_Models)
+		muted("For research only (GVHMR, SMPL-X and WiLoR). Files that are there stay. Fingers add 2.6 GB to an older download.", SIZE_SMALL)
+		if button("mocap-models", "Download or check models · 8.25 GB", enabled = field_text(&p.models) != "") {
 			mocap_start({install = true, models = field_text(&p.models)})
 		}
-		if button("mocap-weights", "Download / verify prepared weights", enabled = field_text(&p.models) != "") {
+		if button("mocap-weights", "Download faster files", enabled = field_text(&p.models) != "") {
 			mocap_start({install = true, prepared_weights = true, models = field_text(&p.models)})
 		}
-		muted("Optional · 34 MB, or 1.3 GB with Radeon OpenCL. Requires the original models.", SIZE_SMALL)
+		tip("Not needed, but it starts sooner. 34 MB, or 1.3 GB for a Radeon. It needs the models as well.")
 	} else {
-		muted("Reprocess a saved capture locally. No video or model download required.", SIZE_SMALL)
+		muted("A capture you saved. It needs no video and no models.", SIZE_SMALL)
 	}
 	divider()
-	section_label("Motion cleanup")
-	_ = scrub("mocap-smooth", "Stabilization", &p.smooth, 0.01, 0, 1)
-	muted("0 keeps the original. Higher values filter jitter and repair short tracking glitches.", SIZE_SMALL)
-	section_label("Output · FBX and .hmotion")
-	mocap_picker("mocap-folder", &p.folder, "Output directory", .Mocap_Folder)
-	_ = field("mocap-name", &p.name, "New capture name")
+	section_label("Clean up")
+	_ = scrub("mocap-smooth", "Steadier, 0 to 1", &p.smooth, 0.01, 0, 1)
+	tip("0 keeps it as it was seen. More takes out trembling and short jumps.")
+	section_label("Save")
+	mocap_picker("mocap-folder", &p.folder, "Folder", .Mocap_Folder)
+	_ = field("mocap-name", &p.name, "Name")
 }
 
 @(private = "file")
@@ -486,7 +488,7 @@ mocap_export :: proc() {
 		}
 		return
 	}
-	if button("mocap-run", "Export FBX", .Primary, enabled = valid && !mocap_busy()) {
+	if main_button("mocap-run", "Save FBX", enabled = valid && !mocap_busy()) {
 		if mocap_long(r.input) && gui_setting(MOCAP_LONG_SETTING) != "off" {
 			p.long_ask, p.long_quiet = true, false
 			ui.again = true
@@ -516,8 +518,7 @@ mocap_long_warning :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
 			banner_body("mocap-long", fmt.tprintf("This clip is %s long. Capturing it takes much longer than a short clip and needs more memory and disk space. You can cancel at any time: what is done is kept for the next try.", mocap_length(c.times[c.after] - c.times[c.first])))
 			if row() {
-				_ = checkbox("mocap-long-quiet", &p.long_quiet)
-				label("Do not show again", ui.theme.text, SIZE_SMALL)
+				_ = check("mocap-long-quiet", "Do not show again", &p.long_quiet)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				if button("mocap-long-back", "Back") {
 					p.long_ask = false

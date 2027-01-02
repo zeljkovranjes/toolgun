@@ -103,7 +103,7 @@ finish_report :: proc(character: ^Rig_Character, out, rig: ^Rig_Generated, repor
 		}
 	}
 	if remaining > 0 {
-		add_issue(report, "joint-deformation", fmt.aprintf("%d joint motions still have unsafe deformation: %s.", remaining, join_strings(roles[:], ", ")), true, roles[0])
+		add_issue(report, "joint-deformation", fmt.aprintf("%d joints still stretch or fold the skin when they bend: %s.", remaining, join_strings(roles[:], ", ")), true, roles[0])
 	}
 	for issue in rig.report.issues {
 		if issue.code == "weight-bleeding" && !rig_trunk_region_has_bleeding(rig_trunk_region_make(character, out), character, out) {
@@ -114,7 +114,7 @@ finish_report :: proc(character: ^Rig_Character, out, rig: ^Rig_Generated, repor
 		}
 	}
 	if authored {
-		add_issue(report, "source-head", "Kept the imported head and neck skin boundary.", false, "Head")
+		add_issue(report, "source-head", "Kept the file's own skin where head and neck meet.", false, "Head")
 	}
 	report.repairs += rig.report.repairs
 	report.repair_passes += rig.report.repair_passes

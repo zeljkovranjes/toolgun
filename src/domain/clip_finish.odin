@@ -94,11 +94,16 @@ Finish_Options :: struct {
 	extract_turn:    f32,
 	// Lifts or lowers the clip so its feet stand where the rig's feet stand
 	// at rest (a clip that floats or sinks); moves under ground_least are left.
+	// A clip copied onto its own body stands where it was made to, unless
+	// ground_own.
 	ground:          bool,
+	ground_own:      bool,
 	ground_least:    f32,
 	loop:            Loop_Mode,
 	// Auto loops a clip whose last pose is within these of its first: every
-	// bone's turn (degrees) and the hips' place (its travel aside).
+	// bone's turn (degrees) and the hips' place (its travel aside). One that
+	// plays once (clip_plays_once) does not, and one copied onto its own body
+	// must end in its first pose (LOOP_DEGREES) and is not blended.
 	loop_degrees:    f32,
 	loop_distance:   f32,
 	// Seconds over which the end blends into the start.
@@ -196,16 +201,17 @@ finish_clip :: proc(skeleton: Skeleton, profile: Body_Profile, hips: int, clip: 
 	}
 	report.extract_turn = report.root_motion == .Extract && abs(report.turn) > options.extract_turn
 
-	if options.ground {
+	if options.ground && (!clip.copied || options.ground_own) {
 		report.ground_shift = ground_clip(skeleton, profile, &out, options.ground_least, standing)
 	}
 
 	in_place := report.root_motion == .In_Place
 	report.seam_degrees_before, report.seam_distance_before = loop_seam(skeleton, out, hips, up, in_place)
 	report.seam_degrees, report.seam_distance = report.seam_degrees_before, report.seam_distance_before
-	report.loopable = out.frames >= 3 && report.seam_degrees_before <= options.loop_degrees && report.seam_distance_before <= options.loop_distance * profile.height
+	degrees := clip.copied ? min(options.loop_degrees, LOOP_DEGREES) : options.loop_degrees
+	report.loopable = out.frames >= 3 && !clip_plays_once(clip) && report.seam_degrees_before <= degrees && report.seam_distance_before <= options.loop_distance * profile.height
 	report.looping = options.loop == .On || options.loop == .Auto && report.loopable
-	if report.looping && out.frames >= 3 {
+	if report.looping && out.frames >= 3 && (!clip.copied || options.loop == .On) {
 		blend := clamp(int(math.round(options.loop_blend * out.fps)), 1, out.frames / 2)
 		make_seamless(skeleton, &out, hips, up, in_place, blend)
 		report.seam_degrees, report.seam_distance = loop_seam(skeleton, out, hips, up, in_place)
@@ -225,6 +231,13 @@ reverse_clip :: proc(clip: Clip, allocator := context.allocator) -> Clip {
 		copy(out.translations[f * n:][:n], clip.translations[g * n:][:n])
 		copy(out.rotations[f * n:][:n], clip.rotations[g * n:][:n])
 		copy(out.scales[f * n:][:n], clip.scales[g * n:][:n])
+	}
+	if len(clip.morphs) > 0 {
+		out.morphs = slice.clone(clip.morphs, allocator)
+		for &track in out.morphs {
+			track.weights = slice.clone(track.weights, allocator)
+			slice.reverse(track.weights)
+		}
 	}
 	return out
 }

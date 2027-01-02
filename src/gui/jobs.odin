@@ -28,6 +28,8 @@ Job_Kind :: enum {
 	// The open project's models for every tool's list; pictures of some.
 	Project_Models,
 	Model_Thumbs,
+	// The names fields suggest.
+	Suggest_Names,
 	Recent_Projects,
 	Create_Project,
 	Open_In_Editor,
@@ -117,6 +119,16 @@ Job_Kind :: enum {
 	// Its preview: the s&box Human read for its clips; one clip read.
 	Sway_Stock,
 	Sway_Clip,
+	// Animation check: a model read with its clips; its body again after the user
+	// said what its limbs do; every clip checked; one clip read to play.
+	Anim_Open,
+	Anim_Body,
+	Anim_Check,
+	Anim_Clip,
+	Anim_Film,
+	Anim_Sounds,
+	Anim_Mend,
+	Anim_Keep,
 	// LODs and collision: a model read; levels and collision made; written.
 	Lod_Open,
 	Lod_Build,
@@ -258,6 +270,8 @@ Job :: struct {
 	smartport:         usecases.Smartport_Progress,
 	smartport_result:  usecases.Smartport_Result,
 	stock:             usecases.Stock_Catalog,
+	// Look for the ones that are the same.
+	stock_once: bool,
 	mocap:             usecases.Mocap_Request,
 	mocap_stream:      ^Mocap_Stream,
 	actionmesh:        usecases.Actionmesh_Request,
@@ -266,9 +280,11 @@ Job :: struct {
 	// The Weapon Importer's inputs and results.
 	weapon:            Weapon_Job,
 	hold:              Hold_Job,
+	suggest:           Suggest_Files,
 	send:              Send_Job,
 	ragdoll:           Ragdoll_Job,
 	sway:              Sway_Job,
+	anim:              Anim_Job,
 	lod:               Lod_Job,
 	gibs:         Gibs_Job,
 	converter:         Converter_Job,
@@ -304,6 +320,8 @@ Job :: struct {
 	// How long reading and mapping took, in milliseconds.
 	read_ms:   f64,
 	map_ms:    f64,
+	// What a save changed on the disk (JOBS_PUT_BACK).
+	saved:     usecases.Saved,
 	// What an export or append wrote, and what reading the model back found.
 	written:   usecases.Export_Result,
 	check:     usecases.Output_Check,
@@ -346,8 +364,13 @@ Project_Row :: struct {
 JOBS_THAT_WRITE :: bit_set[Job_Kind] {
 	.Retarget_Export, .Retarget_Append, .Retarget_Convert, .Retarget_Duo, .Rig_Save, .Rig_Gmod, .Smart_Port, .Mocap, .Actionmesh, .Arm_Convert, .Weapon_Bake, .Weapon_Stock,
 	.Hold_Save, .Ragdoll_Write, .Sway_Write, .Lod_Write, .Gibs_Write, .Converter_Write, .Material_Convert, .Unity_Import, .Unreal_Import, .Godot_Import,
-	.Asset_Check_Fix, .Asset_Check_Undo, .Shader_Write, .Face_Write, .Publish_Send,
+	.Asset_Check_Fix, .Asset_Check_Undo, .Shader_Write, .Face_Write, .Publish_Send, .Anim_Sounds, .Anim_Keep,
 }
+
+// Saves that can write over what is there: all of it can be put back, from the
+// notice that says what was saved.
+@(private = "file")
+JOBS_PUT_BACK :: bit_set[Job_Kind]{.Retarget_Append, .Retarget_Convert, .Retarget_Duo, .Ragdoll_Write, .Sway_Write, .Lod_Write, .Gibs_Write, .Converter_Write}
 
 @(private = "file")
 retired: [dynamic]^Job
@@ -495,6 +518,12 @@ job_run :: proc(job: ^Job) {
 	context.temp_allocator = virtual.arena_allocator(&scratch)
 	context.allocator = virtual.arena_allocator(&job.arena)
 	s := app.services
+	if job.kind in JOBS_PUT_BACK {
+		s = usecases.save_note(s, &job.saved)
+	}
+	defer if job.kind in JOBS_PUT_BACK {
+		usecases.save_noted(&job.saved)
+	}
 
 	switch job.kind {
 	case .Toolgun_Check:
@@ -527,6 +556,8 @@ job_run :: proc(job: ^Job) {
 		if load_error == "" {
 			usecases.remember_project(s, sbproj)
 		}
+	case .Suggest_Names:
+		suggest_job_run(job, s)
 	case .Project_Models, .Model_Thumbs:
 		model_job_run(job, s)
 	case .Recent_Projects:
@@ -594,6 +625,10 @@ job_run :: proc(job: ^Job) {
 		ragdoll_job_run(job, s)
 	case .Sway_Open, .Sway_Write, .Sway_Stock, .Sway_Clip:
 		sway_job_run(job, s)
+	case .Anim_Open, .Anim_Body, .Anim_Check, .Anim_Clip:
+		anim_check_job_run(job, s)
+	case .Anim_Film, .Anim_Sounds, .Anim_Mend, .Anim_Keep:
+		anim_act_run(job, s)
 	case .Lod_Open, .Lod_Build, .Lod_Write:
 		lod_job_run(job, s)
 	case .Gibs_Open, .Gibs_Build, .Gibs_Write:
@@ -634,7 +669,7 @@ job_run :: proc(job: ^Job) {
 		job.ok = job.error == ""
 	case .Stock_List:
 		engine := job.engine.? or_else {}
-		job.stock, job.error = usecases.stock_animations(s, {engine = engine.path, duplicates = true}, job_allocator(job))
+		job.stock, job.error = usecases.stock_animations(s, {engine = engine.path, duplicates = job.stock_once}, job_allocator(job))
 		job.ok = job.error == ""
 	case .Move_Plan:
 		job.move_plan = usecases.move_plan(s, job.move)

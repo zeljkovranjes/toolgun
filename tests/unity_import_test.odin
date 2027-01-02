@@ -1,5 +1,6 @@
 package tests
 
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
@@ -9,6 +10,7 @@ import "core:testing"
 
 import "../src/adapters"
 import ui "../src/domain/unityimport"
+import "../src/formats/texture"
 import uf "../src/formats/unity"
 import "../src/usecases"
 
@@ -66,6 +68,62 @@ Material:
 	failed, fail_error := usecases.unity_import(s, &pack, {to = project})
 	testing.expect_value(t, fail_error, "")
 	testing.expect(t, len(failed.errors) > 0 && strings.contains(read_text(failed.report), "Empty.mat"))
+}
+
+// A texture by itself is what its import settings say, else what its name does:
+// a normal map taken for a colour made a blue wall.
+@(test)
+unity_loose_textures_are_what_they_are :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	dir := temp_folder(t)
+	defer os.remove_all(dir)
+	s := adapters.os_services()
+	pixels := make([]u8, 8 * 8 * 4)
+	for i in 0 ..< len(pixels) / 4 {
+		copy(pixels[4 * i:], []u8{u8(120 + i % 16), u8(120 + i / 8), 250, 255})
+	}
+	png := string(texture.encode_png({width = 8, height = 8, pixels = pixels}))
+	cases := [?]struct {
+		name, settings: string,
+		slot:           string,
+	} {
+		{"wall_albedo", "", "TextureColor"},
+		{"wall_normal", "", "TextureNormal"},
+		{"stones", "  textureType: 1\n", "TextureNormal"},
+		{"icon_normal", "  textureType: 8\n", "TextureColor"},
+		{"door_metal", "  textureType: 0\n  sRGBTexture: 1\n", "TextureColor"},
+		{"letter_n", "  textureType: 0\n  sRGBTexture: 1\n", "TextureColor"},
+		{"wall_n", "  textureType: 0\n  sRGBTexture: 0\n", "TextureNormal"},
+		{"wall_roughness", "  textureType: 0\n  sRGBTexture: 0\n", "TextureRoughness"},
+	}
+	for c, i in cases {
+		put_file(t, join(dir, "town", "Assets", strings.concatenate({c.name, ".png"})), png)
+		put_file(t, join(dir, "town", "Assets", strings.concatenate({c.name, ".png.meta"})), fmt.tprintf("fileFormatVersion: 2\nguid: %032x\nTextureImporter:\n%s", i + 1, c.settings))
+	}
+	project := join(dir, "out", "game.sbproj")
+	put_file(t, project, "{}")
+	src, open_error := usecases.unity_open(s, join(dir, "town"))
+	testing.expect_value(t, open_error, "")
+	// Ticked, as all in sight leaves loose textures out.
+	ids := make([dynamic]string)
+	for a in src.catalog.assets {
+		append(&ids, a.id)
+	}
+	testing.expect_value(t, len(ids), len(cases))
+	result, error := usecases.unity_import(s, &src, {to = project, assets = ids[:]})
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, len(result.errors), 0)
+	for c in cases {
+		text := read_text(join(result.folder, strings.concatenate({c.name, ".vmat"})))
+		for slot in ([?]string{"TextureColor", "TextureNormal", "TextureRoughness"}) {
+			at := strings.index(text, strings.concatenate({slot, " "}))
+			line := at < 0 ? "" : strings.split_lines(text[at:])[0]
+			testing.expectf(t, strings.contains(line, ".png") == (slot == c.slot), "%s: %s", c.name, line)
+		}
+	}
 }
 
 // Documents, headers, nested maps and sequences, flow references and quoted

@@ -35,7 +35,7 @@ maintenance_width :: proc(width: f32) -> f32 {
 }
 
 @(deferred_none = close_two)
-maintenance_dialog :: proc(overlay, name, caption: string, width: f32) -> bool {
+maintenance_dialog :: proc(overlay, name, caption: string, width: f32, open: ^bool) -> bool {
 	t := ui.theme
 	clay._OpenElementWithId(clay.ID(overlay))
 	clay.ConfigureOpenElement({
@@ -50,11 +50,18 @@ maintenance_dialog :: proc(overlay, name, caption: string, width: f32) -> bool {
 		border = {color = t.border_strong, width = clay.BorderOutside(1)},
 	})
 	if clay.UI()({
-		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_4, SPACE_3)},
+		layout = {sizing = {grow(), fit()}, padding = {pxu(SPACE_4), pxu(SPACE_3), pxu(SPACE_2), pxu(SPACE_2)}, childAlignment = {y = .Center}},
 		backgroundColor = t.raised,
 		border = {color = t.divider, width = {bottom = 1}},
 	}) {
 		title(caption)
+		if open != nil {
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+			if close_button(fmt_tprint(name, "-close")) {
+				open^ = false
+				ui.again = true
+			}
+		}
 	}
 	return true
 }
@@ -165,11 +172,6 @@ setup_modal :: proc() {
 		return
 	}
 	running := m.running != nil && !job_done(m.running)
-	if key_pressed(sdl.K_ESCAPE) && !running {
-		m.open = false
-		ui.again = true
-		return
-	}
 	ready := job_done(m.plan_job)
 	caption := presenters.setup_route_text(m.route)
 	if m.running != nil {
@@ -177,7 +179,7 @@ setup_modal :: proc() {
 	} else if ready {
 		caption = m.plan_job.plan.title
 	}
-	if maintenance_dialog("setup-overlay", "setup-card", caption, SETUP_WIDTH) {
+	if maintenance_dialog("setup-overlay", "setup-card", caption, SETUP_WIDTH, running ? nil : &m.open) {
 		switch {
 		case m.running != nil:
 			setup_progress_view()
@@ -187,12 +189,13 @@ setup_modal :: proc() {
 			if maintenance_body("setup-reading") {
 				muted("Checking this machine…")
 			}
-			if maintenance_actions() {
-				if button("setup-cancel", "Cancel") {
-					job_drop(&m.plan_job)
-					m.open = false
-				}
-			}
+		}
+	}
+	if !m.open {
+		// Closed: what it was doing is over.
+		job_drop(&m.running)
+		if !job_done(m.plan_job) {
+			job_drop(&m.plan_job)
 		}
 	}
 }
@@ -269,22 +272,17 @@ setup_plan_view :: proc() {
 		if has_dotnet {
 			if row() {
 				use_hook := !m.no_hook
-				if toggle("setup-hook", &use_hook) {
+				if check("setup-hook", "Use the toolgun hook to clear .NET variables instead of env -u", &use_hook) {
 					m.no_hook = !use_hook
 					setup_replan()
 					return
 				}
-				body("Use the toolgun hook to clear .NET variables instead of env -u")
 			}
 		}
 		setup_steps(plan)
 	}
 	if maintenance_actions() {
 		can_start := needed && !blocked
-		if button("setup-close", "Close") {
-			m.open = false
-			return
-		}
 		if button("setup-check", "Check again", can_start ? .Normal : .Primary) {
 			setup_replan()
 			return
@@ -350,10 +348,6 @@ setup_progress_view :: proc() {
 			if !job.ok && button("setup-again", "Check again") {
 				job_drop(&m.running)
 				setup_replan()
-			}
-			if button("setup-done", "Close", .Primary) {
-				m.open = false
-				job_drop(&m.running)
 			}
 		} else {
 			label("Steam continues downloads already started.", t.text_muted, SIZE_SMALL)

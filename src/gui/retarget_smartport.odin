@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
-import sdl "vendor:sdl3"
 
 import "../domain"
 import "../presenters"
@@ -61,22 +60,18 @@ SMARTPORT_WIDTH :: 464
 SMARTPORT_LABELS :: 80
 
 @(private = "file")
-SMARTPORT_MODES := [?]string{"Use source setup", "Add clips to target setup"}
+SMARTPORT_MODES := [?]string{"Use its whole setup", "Only add its clips"}
 
 @(private = "file")
 SMARTPORT_MODE_TEXT := [?]string {
-	"Use the source animations, events, rig settings and graph with the target mesh, materials and collision.",
-	"Keep the target's graph and original animations. Select added clips with hr_smartport_clip.",
+	"The character gets the other model's animations, events and graph, and keeps its mesh, materials and collision.",
+	"The character keeps its graph and animations. Your game plays the new clips with the number hr_smartport_clip.",
 }
 
 smart_port: Smart_Port
 
 smartport_shown :: proc() -> bool {
 	return smart_port.open
-}
-
-smartport_running :: proc() -> ^Job {
-	return smart_port.job
 }
 
 smartport_busy :: proc() -> bool {
@@ -268,30 +263,33 @@ smartport_frame :: proc() {
 			backgroundColor = t.surface,
 			border = {color = t.border, width = {left = 1}},
 		}) {
-			heading("Smart Port")
+			if row() {
+				heading("Smart Port")
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+				if !running && close_button("smart-port-close") {
+					smartport_close()
+				}
+			}
 			if clay.UI(clay.ID("smart-port-body"))({
-				layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+				layout = {sizing = {grow(), grow()}, padding = {right = pxu(SPACE_2)}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
 				smartport_outcome()
 				smartport_models(running)
 				divider()
-				section_label("Transfer")
+				section_label("What it gets")
 				mode := p.mode
 				if segmented("smart-port-mode", SMARTPORT_MODES[:], &mode, enabled = !running) {
 					p.mode = mode
 				}
 				muted(SMARTPORT_MODE_TEXT[p.mode], SIZE_SMALL)
 				divider()
-				section_label("Output")
+				section_label("Save")
 				smartport_output(running)
 			}
 			divider()
 			smartport_actions(running)
 		}
-	}
-	if !running && key_pressed(sdl.K_ESCAPE) {
-		smartport_close()
 	}
 }
 
@@ -319,16 +317,16 @@ smartport_outcome :: proc() {
 	if job.error != "" {
 		if banner(.Error) {
 			glyph(.Error)
-			banner_body("smart-port-error", fmt.tprintf("Smart Port did not finish: %s", job.error))
+			banner_body("smart-port-error", fmt.tprintf("It did not finish: %s", job.error))
 		}
 		return
 	}
 	r := &job.smartport_result
 	if banner(.Success) {
 		glyph(.Success)
-		banner_body("smart-port-created", fmt.tprintf("Created %s", r.model_path))
+		banner_body("smart-port-created", fmt.tprintf("Saved %s", r.model_path))
 	}
-	if button("smart-port-open", "Open VMDL") {
+	if button("smart-port-open", "Open it here") {
 		retarget_open_source(r.model_file)
 		app.retarget.side, app.retarget.tab = .Source, .Files
 		stock_picker.open = false
@@ -343,12 +341,12 @@ smartport_outcome :: proc() {
 	if r.graph2_path != "" {
 		append(&rows, []string{"AnimGraph2", r.graph2_path})
 	}
-	clips_text := "copied (the skeletons match)"
+	clips_text := "copied, as the skeletons are the same"
 	switch {
 	case r.retargeted:
-		clips_text = fmt.tprintf("retargeted, motion scaled by %.3f", r.motion_scale)
+		clips_text = fmt.tprintf("moved over, travel × %.3f", r.motion_scale)
 	case r.referenced > 0:
-		clips_text = fmt.tprintf("%d referenced through the proportions layer, none copied", r.referenced)
+		clips_text = fmt.tprintf("%d linked, none copied", r.referenced)
 	}
 	append(&rows, []string{"Clips", clips_text})
 	if r.proportions != "" {
@@ -360,7 +358,7 @@ smartport_outcome :: proc() {
 	append(&rows, []string{"Sequences", fmt.tprintf("%d", len(r.sequences))})
 	append(&rows, []string{"Files", fmt.tprintf("%d", len(r.files))})
 	if job.smartport_request.mode == .Add {
-		append(&rows, []string{"Added clips", fmt.tprintf("%s, chosen with %s (0 plays the target's own)", presenters.plural(len(r.clips), "clip", "clips"), r.parameter)})
+		append(&rows, []string{"Added clips", fmt.tprintf("%s, chosen with %s (0 plays its own)", presenters.plural(len(r.clips), "clip", "clips"), r.parameter)})
 	}
 	// A path is one word: whole, it would widen the panel past the window.
 	for &pair in rows {
@@ -421,12 +419,12 @@ smartport_models :: proc(running: bool) {
 			}
 		}
 	}
-	tile :: proc(p: ^Smart_Port, which: Smartport_Field, role, hint: string, dialog: Dialog, system: string, running: bool) {
+	tile :: proc(p: ^Smart_Port, which: Smartport_Field, role: string, dialog: Dialog, system: string, running: bool) {
 		t := ui.theme
 		if column(SPACE_1) {
 			divider()
-			section_label(fmt.tprintf("%s · %s", role, hint))
-			picker(p, which, which == .Source ? "models/citizen/citizen.vmdl" : "Character VMDL or skinned file", dialog, running)
+			section_label(role)
+			picker(p, which, which == .Source ? "models/citizen/citizen.vmdl" : "A model with bones", dialog, running)
 			if which == .Source {
 				label("Graph (.vanmgrph or .ag)", t.text_muted, SIZE_SMALL, .Semibold, .None)
 				picker(p, .Graph, "the graph its model names", .Smartport_Graph, running)
@@ -448,8 +446,8 @@ smartport_models :: proc(running: bool) {
 			}
 		}
 	}
-	tile(p, .Source, "Source", "Animation model", .Smartport_Source, p.systems[0], running)
-	tile(p, .Target, "Target", "Character", .Smartport_Target, p.systems[1], running)
+	tile(p, .Source, "Take it from", .Smartport_Source, p.systems[0], running)
+	tile(p, .Target, "Character", .Smartport_Target, p.systems[1], running)
 }
 
 @(private = "file")
@@ -475,13 +473,11 @@ smartport_output :: proc(running: bool) {
 		}
 	}
 	if row(SPACE_3) {
-		_ = checkbox("smart-port-trick", &p.trick)
-		muted("Reference the source's clips when the skeletons match (the proportion trick)", SIZE_SMALL)
+		_ = check("smart-port-trick", "Link the clips when the skeletons are the same, without a copy", &p.trick)
 	}
 	if p.mode == 1 {
 		if row(SPACE_3) {
-			_ = checkbox("smart-port-dedupe", &p.dedupe)
-			muted(len(p.only) > 0 ? fmt.tprintf("Keep one of each duplicate clip · %d clips ticked in the stock picker", len(p.only)) : "Keep one of each duplicate clip", SIZE_SMALL)
+			_ = check("smart-port-dedupe", len(p.only) > 0 ? fmt.tprintf("Leave out doubles · %d clips ticked in Stock clips", len(p.only)) : "Leave out doubles", &p.dedupe)
 			if len(p.only) > 0 && !running && link("smart-port-clear-picks", "Use all", size = SIZE_SMALL) {
 				smartport_clear_picks()
 			}
@@ -494,9 +490,9 @@ smartport_output :: proc(running: bool) {
 		folder, _ = filepath.join({assets, folder})
 	}
 	if filepath.is_abs(folder) && r.name != "" {
-		muted(break_long_words(fmt.tprintf("Creates %s/%s.vmdl with its data in %s_smart_port beside it. Originals are never overwritten.", folder, r.name, strings.to_lower(r.name)), .Regular, pxu(SIZE_SMALL), px(SMARTPORT_WIDTH - 2 * SPACE_3)), SIZE_SMALL)
+		muted(break_long_words(fmt.tprintf("Makes %s/%s.vmdl, with its data in %s_smart_port beside it. Nothing you have is changed.", folder, r.name, strings.to_lower(r.name)), .Regular, pxu(SIZE_SMALL), px(SMARTPORT_WIDTH - 2 * SPACE_3)), SIZE_SMALL)
 	} else {
-		muted("Choose a folder inside your project's Assets. Smart Port imports the character automatically.", SIZE_SMALL)
+		muted("Choose a folder in your project's Assets. The character is brought there too.", SIZE_SMALL)
 	}
 	args := make([dynamic]string, context.temp_allocator)
 	append(&args, "retarget", "smart-port", "--source", r.source)
@@ -523,23 +519,19 @@ smartport_actions :: proc(running: bool) {
 	if !running && p.job != nil && p.job.ok {
 		current, last := smartport_request(), &p.job.smartport_request
 		if current.target == last.target && current.folder == last.folder && current.name == last.name {
-			problem = "Exported. Choose a new name for another copy."
+			problem = "Saved. Choose a new name for another copy."
 		}
 	}
-	if row() {
-		enabled := !running && problem == ""
-		if button("smart-port-go", "Export new VMDL", .Primary, enabled = enabled) || enabled && key_pressed(sdl.K_RETURN, CTRL) {
-			smartport_go()
+	if problem != "" {
+		muted(break_long_words(problem, .Regular, pxu(SIZE_SMALL), px(SMARTPORT_WIDTH - 2 * SPACE_3)), SIZE_SMALL)
+	}
+	if running {
+		if button("smart-port-cancel", "Cancel") {
+			job_drop(&p.job)
 		}
-		if running {
-			if button("smart-port-cancel", "Cancel") {
-				job_drop(&p.job)
-			}
-		} else if button("smart-port-close", "Close") {
-			smartport_close()
-		}
-		if problem != "" {
-			muted(problem, SIZE_SMALL)
-		}
+		return
+	}
+	if main_button("smart-port-go", "Save new model", enabled = problem == "") {
+		smartport_go()
 	}
 }

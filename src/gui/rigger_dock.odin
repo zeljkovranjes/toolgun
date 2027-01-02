@@ -15,7 +15,6 @@ Rigger_Dock :: struct {
 	width:       f32,
 	properties:  bool,
 	picker:      bool,
-	menu:        bool,
 	search:      Field,
 	focus_search: bool,
 	invalid_line: bool,
@@ -88,7 +87,7 @@ rigger_show_bones :: proc() -> bool {
 }
 
 rigger_tree_title :: proc() -> string {
-	return rigger_show_bones() ? "Bones" : "Landmarks"
+	return rigger_show_bones() ? "Bones" : "Points"
 }
 
 // Build sibling links once for each result accepted from the wizard. The
@@ -124,7 +123,22 @@ rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 			}
 		}
 	}
-	for i := count; i > 0; i -= 1 {
+	// What moves the skin, or holds what does. The rest are s&box's own helpers.
+	moves := make([]bool, count + 1, context.temp_allocator)
+	if rig != nil {
+		for i := count; i > 0; i -= 1 {
+			moves[i] ||= rig.bones[i - 1].deform
+			if moves[i] {
+				moves[rig.bones[i - 1].parent + 1] = true
+			}
+		}
+	}
+	// The first ones put in stand last: the helpers, folded away.
+	for k in 0 ..< 2 * count {
+		i := count - k % count
+		if rig != nil && moves[i] == (k < count) || rig == nil && k < count {
+			continue
+		}
 		n := &nodes[i]
 		name := ""
 		if rig != nil {
@@ -146,6 +160,7 @@ rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 			n.text = strings.clone(presenters.rig_role_label(n.role))
 			n.search = strings.to_lower(fmt.tprintf("%s %s %s %s", n.text, n.role, name, presenters.ROLE_GROUP_NAMES[n.group]))
 		}
+		n.closed = rig != nil && !moves[i]
 		n.next = nodes[n.parent].first
 		nodes[n.parent].first = i
 	}
@@ -219,7 +234,7 @@ rigger_tree_select :: proc(tree: ^Rigger_Tree, i: int, accept: bool) {
 	}
 	if tree.rig != nil {
 		s.selected_bone = n.role
-		s.open = .Test
+		s.open, s.closed.bone = .Test, false
 	} else {
 		rigger_select_point(n.role)
 	}
@@ -233,29 +248,22 @@ rigger_tree_select :: proc(tree: ^Rigger_Tree, i: int, accept: bool) {
 	ui.again = true
 }
 
-// A short window can use the whole dock to pick a joint. Both layouts
-// keep the same query, folded branches, selection and scroll containers.
-rigger_tree :: proc(picker: bool) {
+// On the left by itself, over the settings it is used with, or in a short
+// window in their place to pick one joint. All keep the same query, folded
+// branches, selection and scroll containers.
+Rigger_Tree_Place :: enum {
+	Full,
+	Short,
+	Picker,
+}
+
+rigger_tree :: proc(place: Rigger_Tree_Place) {
 	s := &app.rigger
-	t := ui.theme
 	width := s.dock.width
-	tree_height := picker ? grow() : clay.SizingPercent(0.36)
-	if s.wizard == nil {
-		tree_height = fixed(84)
-	}
+	picker := place == .Picker
 	if clay.UI(clay.ID("rigger-tree"))({
-		layout = {sizing = {grow(), tree_height}, layoutDirection = .TopToBottom},
-		backgroundColor = t.faint,
+		layout = {sizing = {grow(), place == .Short ? clay.SizingPercent(.32) : grow()}, layoutDirection = .TopToBottom},
 	}) {
-		if s.wizard == nil {
-			if clay.UI()({layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}}, backgroundColor = t.header}) {
-				heading("Landmarks")
-			}
-			if clay.UI()({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}}}) {
-				muted(s.loading != nil ? "Detecting landmarks…" : "No character loaded", SIZE_SMALL)
-			}
-			return
-		}
 		tree, selected := &s.dock.points, s.selected_point
 		rig: ^domain.Rig_Generated
 		if rigger_show_bones() {
@@ -272,33 +280,14 @@ rigger_tree :: proc(picker: bool) {
 			s.dock.focus_search = false
 			focus_on(clay.ID("rigger-search"))
 		}
-		if clay.UI()({
-			layout = {sizing = {grow(), fixed(32)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-			backgroundColor = t.header, border = {color = t.divider, width = {bottom = 1}},
-		}) {
-			if clay.UI()({layout = {sizing = {fixed(84), fit()}}}) {
-				heading(rigger_tree_title())
-			}
-			room := width - 84 - 3 * SPACE_2
-			clearable := field_text(search) != ""
-			if clearable {
-				room -= 40
-			}
-			if picker {
-				room -= 64
-			}
-			if field("rigger-search", search, "Search", width = room) {
+		if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}}}) {
+			if field("rigger-search", search, rig != nil ? "Search bones" : "Search points") {
 				tree.reveal = field_text(search) == ""
 				if scroll := clay.GetScrollContainerData(list); scroll.found {
 					scroll.scrollPosition.y = 0
 				}
 			}
-			if clearable && link("rigger-clear-search", "Clear", size = SIZE_SMALL) {
-				field_set(search, "")
-				focus_on(clay.ID("rigger-search"))
-				tree.reveal = true
-			}
-			if picker && link("rigger-back", "Inspector", size = SIZE_SMALL) {
+			if picker && close_button("rigger-back") {
 				s.dock.picker = false
 			}
 		}
@@ -364,14 +353,14 @@ rigger_tree :: proc(picker: bool) {
 		}) {
 			if len(rows) == 0 {
 				if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2)}}) {
-					muted(rig != nil ? "No matching bones" : "No matching landmarks", SIZE_SMALL)
+					muted(rig != nil ? "No matching bones" : "No matching points", SIZE_SMALL)
 				}
 			}
 			if begin > 0 {
 				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(begin) * px(ROW_HEIGHT))}}}) {}
 			}
-			for i, offset in rows[begin:end] {
-				rigger_tree_row(tree, i, list, width, focused, query != "", (begin + offset) % 2 == 0)
+			for i in rows[begin:end] {
+				rigger_tree_row(tree, i, list, width, focused, query != "")
 			}
 			if end < len(rows) {
 				if clay.UI()({layout = {sizing = {grow(), clay.SizingFixed(f32(len(rows) - end) * px(ROW_HEIGHT))}}}) {}
@@ -381,7 +370,7 @@ rigger_tree :: proc(picker: bool) {
 }
 
 @(private = "file")
-rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width: f32, focused, filtering, stripe: bool) {
+rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width: f32, focused, filtering: bool) {
 	t := ui.theme
 	n := &tree.nodes[i]
 	id := clay.ID("rigger-tree-row", u32(i))
@@ -399,9 +388,6 @@ rigger_tree_row :: proc(tree: ^Rigger_Tree, i: int, list: clay.ElementId, width:
 	on := n.role != "" && n.role == tree.selected
 	indent := f32(min(n.depth, 12)) * SPACE_2 + SPACE_1
 	decl := list_row(id, on)
-	if stripe && !on && !hovered(id) {
-		decl.backgroundColor = t.background
-	}
 	decl.layout.sizing.height = fixed(ROW_HEIGHT)
 	decl.layout.childGap = pxu(SPACE_1)
 	decl.layout.padding = {left = pxu(indent), right = pxu(SPACE_2)}
@@ -486,7 +472,7 @@ rigger_point_editor :: proc(hands: bool) {
 			}
 		}
 		if !found {
-			muted("No landmarks detected", SIZE_SMALL)
+			muted("No points found", SIZE_SMALL)
 			return
 		}
 		s.selected_point = p.role
@@ -497,7 +483,7 @@ rigger_point_editor :: proc(hands: bool) {
 			swatch(ui.theme.active, 6)
 			heading(presenters.rig_role_label(p.role))
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("rigger-frame-point", "Frame selected", size = SIZE_SMALL) {
+			if link("rigger-frame-point", "Look at it", size = SIZE_SMALL) {
 				rigger_look_at(p.role)
 				if workspace_width() < 540 {
 					s.dock.properties = false
@@ -515,7 +501,7 @@ rigger_point_editor :: proc(hands: bool) {
 		}
 		position := s.view.drag_role == p.role ? s.view.drag_at : p.position
 		if s.working != nil || s.saving != nil {
-			label(fmt.tprintf("%.2f   %.2f   %.2f", position.x, position.y, position.z), ui.theme.text_muted, SIZE_SMALL, .Mono)
+			label(fmt.tprintf("%.2f   %.2f   %.2f", position.x, position.y, position.z), ui.theme.text_muted, SIZE_SMALL, .Regular)
 		} else if rigger_xyz("rigger-position", &position, 0.1, 100_000) {
 			rigger_move_point(p.role, position)
 		}
@@ -586,7 +572,7 @@ rigger_bone_editor :: proc() {
 			index = 0
 		}
 		if index < 0 {
-			muted("No poseable bones", SIZE_SMALL)
+			muted("No bones to bend", SIZE_SMALL)
 			return
 		}
 		s.selected_bone = rig.bones[index].role
@@ -597,7 +583,7 @@ rigger_bone_editor :: proc() {
 		words := presenters.rig_role_label(bone.role)
 		heading(break_long_words(words, .Semibold, pxu(SIZE_BODY), px(rigger_field_width())))
 		if bone.name != words {
-			label(break_long_words(bone.name, .Mono, pxu(SIZE_SMALL), px(rigger_field_width())), ui.theme.text_muted, SIZE_SMALL, .Mono)
+			label(break_long_words(bone.name, .Regular, pxu(SIZE_SMALL), px(rigger_field_width())), ui.theme.text_muted, SIZE_SMALL, .Regular)
 		}
 	}
 	if !domain.rig_geometry_can_pose(rig, index) {

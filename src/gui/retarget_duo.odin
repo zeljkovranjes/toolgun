@@ -45,7 +45,6 @@ Duo_Ui :: struct {
 	playing: bool,
 	options: domain.Duo_Options,
 	closed:  [5]bool,
-	help:    bool,
 	// Where the clips go: a folder of new models, or each target added to.
 	folder:  Field,
 	append:  bool,
@@ -84,15 +83,15 @@ Duo_Number_Spec :: struct {
 
 @(private = "file")
 DUO_NUMBERS := [Duo_Number]Duo_Number_Spec {
-	.World_Scale       = {"Shared scale", "Scales the pair's shared motion; 0 for the mean of both root scales.", 0, 100},
-	.Contact_Near      = {"Contact distance", "Surfaces this close (a fraction of the height) and moving together touch.", 0, 1},
-	.Contact_Speed     = {"Contact speed", "Heights a second the closest points may move against each other.", 0, 100},
-	.Point_Blend       = {"Goal blend", "Seconds a meeting point blends in and out.", 0, 10},
-	.Max_Lean          = {"Spine lean", "Degrees the spine may lean for a goal past the arm's reach.", 0, 90},
-	.Max_Shift         = {"Hips shift", "How far the hips may move along the ground, the last resort.", 0, 10},
-	.Mesh_Acceleration = {"Acceleration", "The interaction mesh's acceleration weight.", 0, 1000},
-	.Mesh_Bones        = {"Bone lengths", "The interaction mesh's bone-length weight.", 0, 1000},
-	.Point_Max_Seconds = {"Point contact", "Auto: contacts up to this many seconds meet at points.", 0, 1000},
+	.World_Scale       = {"Travel ×", "How far the two go and stand apart, against the animation. 0 finds it from both bodies.", 0, 100},
+	.Contact_Near      = {"Touch within", "How near two bodies have to be to touch, as a share of the height.", 0, 1},
+	.Contact_Speed     = {"Touch speed", "They touch only when they move against each other slower than this, in body heights a second.", 0, 100},
+	.Point_Blend       = {"Ease in, out (s)", "How long a hand takes to come to its place, and to leave it.", 0, 10},
+	.Max_Lean          = {"Lean (°)", "How far the back may lean when an arm is too short.", 0, 90},
+	.Max_Shift         = {"Step aside", "How far the hips may move when leaning is not enough, as a share of the height.", 0, 10},
+	.Mesh_Acceleration = {"Smoothness", "How much quick changes are avoided.", 0, 1000},
+	.Mesh_Bones        = {"Bone lengths", "How much the bones keep their length.", 0, 1000},
+	.Point_Max_Seconds = {"Short touch (s)", "Auto takes One point for touches up to this long.", 0, 1000},
 }
 
 @(private = "file")
@@ -122,7 +121,6 @@ duo_value :: proc(o: ^domain.Duo_Options, n: Duo_Number) -> ^f32 {
 
 Duo_Draw :: struct {}
 
-@(private = "file")
 duo_start_ui :: proc() {
 	d := &app.retarget.duo
 	if d.started {
@@ -138,33 +136,24 @@ duo_start_ui :: proc() {
 // One / Two characters, in the header.
 duo_mode_switch :: proc() {
 	d := &app.retarget.duo
-	if button("retarget-duo-mode", d.on ? "Single" : "Duo") {
-		d.on = !d.on
-		duo_start_ui()
+	if button("retarget-duo-back", "Back to one") {
+		d.on = false
 	}
 }
 
-// The header's right side in two-character mode.
-duo_header :: proc() {
+// What two-character mode is doing.
+duo_state :: proc() {
 	d := &app.retarget.duo
 	problem := duo_problem()
-	if button("retarget-duo-run", "Retarget both", .Primary, enabled = problem == "" && (d.run == nil || job_done(d.run))) {
-		duo_run_start()
-	}
-	detail := ""
-	if d.shown != nil {
-		r := &d.shown.duo_result
-		detail = fmt.tprintf("%d frames  ·  %.2f fps  ·  %d contacts", r.frames, r.fps, len(r.report.contacts))
-	}
 	switch {
 	case d.run != nil && !job_done(d.run):
-		work_status("Retargeting both characters…", detail)
+		work_status("Retargeting both characters…")
 	case d.writing != nil && !job_done(d.writing):
-		work_status("Writing both models…", detail)
+		work_status("Writing both models…")
 	case d.run != nil && !d.run.ok:
-		work_status(d.run.error, detail, .Error)
+		work_status(d.run.error, .Error)
 	case:
-		work_status(problem, detail)
+		work_status(problem)
 	}
 }
 
@@ -174,10 +163,10 @@ duo_problem :: proc() -> string {
 	for side in domain.Duo_Side {
 		slot := &d.slots[side]
 		if strings.trim_space(field_text(&slot.source)) == "" {
-			return fmt.tprintf("Slot %s needs a source.", presenters.DUO_SIDE_NAMES[side])
+			return fmt.tprintf("Character %s has no animation yet.", presenters.DUO_SIDE_NAMES[side])
 		}
 		if !slot.self && strings.trim_space(field_text(&slot.target)) == "" {
-			return fmt.tprintf("Slot %s needs a target.", presenters.DUO_SIDE_NAMES[side])
+			return fmt.tprintf("Choose whom %s moves onto.", presenters.DUO_SIDE_NAMES[side])
 		}
 	}
 	return ""
@@ -328,10 +317,11 @@ duo_body :: proc() {
 		d.time += 1.0 / 60
 		windows[.Retarget].again = true
 	}
-	work_viewport()
-	work_tree_toggle()
+	if work_docks() {
+		work_tree_toggle()
+	}
 	if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-		if !ui.hide_tree {
+		if !ui.hide_tree && work_docks() {
 			duo_left()
 		}
 		duo_center()
@@ -341,18 +331,9 @@ duo_body :: proc() {
 
 @(private = "file")
 duo_left :: proc() {
-	t := ui.theme
-	if clay.UI(clay.ID("duo-left"))({
-		layout = {sizing = {fixed(240), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {right = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
+	if clay.UI(clay.ID("duo-left"))(list_panel()) {
 		duo_slot_panel(.A)
-		divider()
 		duo_slot_panel(.B)
-		divider()
-		duo_output_panel()
 	}
 }
 
@@ -368,10 +349,9 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 			swatch(duo_color(side), 10)
 			label(fmt.tprintf("Character %s", name), t.text, SIZE_BODY, .Semibold, .None)
 		}
-		label("Source", t.text_muted, SIZE_SMALL, wrap = .None)
 		if row() {
-			_ = field(fmt.tprintf("duo-source-%s", name), &slot.source, "Animation file", path = true)
-			if button(fmt.tprintf("duo-open-source-%s", name), "Open…", index = index) {
+			_ = suggest_field(fmt.tprintf("duo-source-%s", name), &slot.source, .Animation, "Its animation", needs = false)
+			if button(fmt.tprintf("duo-open-source-%s", name), "…", index = index) {
 				d.asking = &slot.source
 				dialog_open_file(.Retarget_Duo_File)
 			}
@@ -384,9 +364,9 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 			label(job.error, t.error, SIZE_SMALL)
 		case len(d.tracks[side]) > 1:
 			label("Character in the file", t.text_muted, SIZE_SMALL, wrap = .None)
-			choices := d.tracks[side]
-			slot.track = clamp(slot.track, 0, len(choices) - 1)
-			for choice, i in choices {
+			tracks := d.tracks[side]
+			slot.track = clamp(slot.track, 0, len(tracks) - 1)
+			for choice, i in tracks {
 				id := clay.ID(fmt.tprintf("duo-track-%s", name), u32(i))
 				focused := focusable(id)
 				if clicked(id) || focused && (key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_RETURN)) {
@@ -399,17 +379,15 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 				}
 			}
 		case job != nil:
-			muted(fmt.tprintf("%s, %d clip(s)", filepath.base(job.path), len(job.source.clips)), SIZE_SMALL)
+			muted(fmt.tprintf("%s, %s", filepath.base(job.path), presenters.plural(len(job.source.clips), "clip", "clips")), SIZE_SMALL)
 		}
 		if row() {
-			_ = toggle(fmt.tprintf("duo-self-%s", name), &slot.self, index = index)
-			label("Keep original motion", t.text, SIZE_SMALL, wrap = .None)
+			_ = check(fmt.tprintf("duo-self-%s", name), "Keep original motion", &slot.self, index = index)
 		}
 		if !slot.self {
-			label("Target", t.text_muted, SIZE_SMALL, wrap = .None)
 			if row() {
-				_ = field(fmt.tprintf("duo-target-%s", name), &slot.target, "Target VMDL", path = true)
-				if button(fmt.tprintf("duo-open-target-%s", name), "Open…", index = index + 2) {
+				_ = suggest_field(fmt.tprintf("duo-target-%s", name), &slot.target, .Model, "Character", needs = false)
+				if button(fmt.tprintf("duo-open-target-%s", name), "…", index = index + 2) {
 					d.asking = &slot.target
 					dialog_open_file(.Retarget_Duo_File)
 				}
@@ -433,51 +411,61 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 @(private = "file")
 duo_output_panel :: proc() {
 	d := &app.retarget.duo
-	t := ui.theme
-	if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
-		label("Output", t.text, SIZE_BODY, .Semibold, .None)
-		mode := d.append ? 1 : 0
-		if segmented("duo-output", {"New models", "Add to targets"}, &mode) {
-			d.append = mode == 1
-		}
-		if !d.append {
-			label("Output folder", t.text_muted, SIZE_SMALL, wrap = .None)
-			_ = field("duo-folder", &d.folder, "animations/duo", path = true)
-			if folder := strings.trim_space(field_text(&d.folder)); folder != "" && project_folder(folder) != folder {
-				path_line("duo-output-path", project_folder(folder), t.text_muted)
-			}
-		} else {
-			muted("Each clip is added to its target's VMDL (backed up first), under one name free in both.", SIZE_SMALL)
-		}
-		writing := d.writing != nil && !job_done(d.writing)
-		if button("duo-write", writing ? "Writing…" : "Write both", enabled = !writing && duo_problem() == "") {
-			duo_write_start()
-		}
-		if w := d.writing; w != nil && job_done(w) {
-			if !w.ok {
-				label(break_long_words(w.error, .Regular, pxu(SIZE_SMALL), px(224)), t.error, SIZE_SMALL)
-			} else {
-				for side in domain.Duo_Side {
-					r := w.duo_result.slots[side]
-					for c in r.written.clips {
-						muted(fmt.tprintf("%s: %s in %s", presenters.DUO_SIDE_NAMES[side], c.name, filepath.base(r.model)), SIZE_SMALL)
-					}
+	if w := d.writing; w != nil && job_done(w) {
+		notes := make([dynamic]string, context.temp_allocator)
+		if w.ok {
+			for side in domain.Duo_Side {
+				r := w.duo_result.slots[side]
+				for c in r.written.clips {
+					append(&notes, fmt.tprintf("%s: %s in %s", presenters.DUO_SIDE_NAMES[side], c.name, filepath.base(r.model)))
 				}
 			}
+		}
+		if result_notice("duo-saved", w.ok, w.ok ? "Saved both" : w.error, w.ok ? w.duo_result.slots[.A].model : "", notes[:], saved = &w.saved) {
+			job_drop(&d.writing)
+		}
+	}
+	if property_row("Save") {
+		mode := d.append ? 1 : 0
+		if choices("duo-output", {"As new models", "Into theirs"}, &mode) {
+			d.append = mode == 1
+		}
+		tip("Into theirs: each clip goes into the model it is for, which is backed up first, under a name free in both.")
+	}
+	if !d.append {
+		if property_row("Folder") {
+			_ = suggest_field("duo-folder", &d.folder, .Folder, "animations/duo", needs = false)
 		}
 	}
 }
 
 @(private = "file")
 duo_right :: proc() {
-	t := ui.theme
-	if clay.UI(clay.ID("duo-right"))({
-		layout = {sizing = {fixed(280), grow()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
-		backgroundColor = t.surface,
-		border = {color = t.border, width = {left = 1}},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
-	}) {
-		duo_settings()
+	d := &app.retarget.duo
+	if side_panel("duo-right") {
+		if side_scroll("duo-settings") {
+			if ui.hide_tree || !work_docks() {
+				duo_slot_panel(.A)
+				duo_slot_panel(.B)
+			}
+			duo_settings()
+		}
+		if side_foot() {
+			duo_output_panel()
+			running := d.run != nil && !job_done(d.run)
+			writing := d.writing != nil && !job_done(d.writing)
+			foot_state(busy = running || writing)
+			if d.shown != nil {
+				if main_button("duo-write", "Save both", enabled = !writing && !running && duo_problem() == "") {
+					duo_write_start()
+				}
+				if link("retarget-duo-run", "Move them over again", size = SIZE_SMALL) && !running {
+					duo_run_start()
+				}
+			} else if main_button("retarget-duo-run", "Move both over", enabled = duo_problem() == "" && !running) {
+				duo_run_start()
+			}
+		}
 	}
 }
 
@@ -485,31 +473,22 @@ duo_right :: proc() {
 @(private = "file")
 duo_settings :: proc() {
 	d := &app.retarget.duo
-	if row() {
-		option_label("Show help", true)
-		_ = toggle("duo-help", &d.help)
-	}
-	if disclosure("duo-world", "Shared world", &d.closed[0]) {
-		if row() {
-			option_label("Own offsets", true)
-			_ = toggle("duo-own-offsets", &d.options.world.own_offsets)
-		}
+	if disclosure("duo-world", "Where they stand", &d.closed[0]) {
+		_ = check("duo-own-offsets", "Each by its own size", &d.options.world.own_offsets)
 		duo_numbers({.World_Scale})
 	}
-	if disclosure("duo-contacts", "Contacts", &d.closed[1]) {
+	if disclosure("duo-contacts", "Where they touch", &d.closed[1]) {
 		mode := int(d.options.mode)
-		if segmented("duo-mode-choice", {"Auto", "Points", "Mesh"}, &mode) {
+		if choices("duo-mode-choice", {"Auto", "One point", "Whole body"}, &mode) {
 			d.options.mode = domain.Duo_Mode(mode)
 		}
-		if d.help {
-			muted("Auto uses points for a few short contacts and a mesh for long or frequent ones.", SIZE_SMALL)
-		}
+		tip("One point suits a few short touches, such as a handshake. Whole body suits long ones, such as a hug. Auto chooses.")
 		duo_numbers({.Contact_Near, .Contact_Speed, .Point_Max_Seconds})
 	}
-	if disclosure("duo-point", "Point goals", &d.closed[2]) {
+	if disclosure("duo-point", "For One point", &d.closed[2]) {
 		duo_numbers({.Point_Blend, .Max_Lean, .Max_Shift})
 	}
-	if disclosure("duo-mesh", "Interaction mesh", &d.closed[3]) {
+	if disclosure("duo-mesh", "For Whole body", &d.closed[3]) {
 		duo_numbers({.Mesh_Acceleration, .Mesh_Bones})
 	}
 	if disclosure("duo-result", "Result", &d.closed[4]) {
@@ -529,9 +508,7 @@ duo_numbers :: proc(which: bit_set[Duo_Number]) {
 			step: f32 = n == .Contact_Near ? 0.001 : (n == .Max_Lean ? 1 : 0.01)
 			_ = scrub("duo-number", "", value, step, spec.low, spec.high, u32(n))
 		}
-		if d.help {
-			muted(spec.help, SIZE_SMALL)
-		}
+		tip(spec.help)
 	}
 }
 
@@ -541,7 +518,7 @@ duo_report :: proc() {
 	d := &app.retarget.duo
 	t := ui.theme
 	if d.run != nil && !job_done(d.run) {
-		muted("Retargeting both characters…", SIZE_SMALL)
+		muted("Moving both over…", SIZE_SMALL)
 	}
 	if d.run != nil && job_done(d.run) && !d.run.ok {
 		label(d.run.error, t.error, SIZE_SMALL)
@@ -551,36 +528,33 @@ duo_report :: proc() {
 		if d.run != nil {
 			return
 		}
-		muted("Choose both slots and press Retarget both.", SIZE_SMALL)
+		tip("Choose both characters, then press Move both over.")
 		return
 	}
 	r := job.duo_result
 	w := r.report.world
 	rows := [][]string {
 		{"Frames", fmt.tprintf("%d at %.0f fps", r.frames, r.fps)},
-		{"Shared scale", fmt.tprintf("%.3f", w.scale)},
-		{"Root scales", fmt.tprintf("A %.3f, B %.3f", w.root_scales[.A], w.root_scales[.B])},
-		{"Hips moved", fmt.tprintf("A %.2f, B %.2f", w.moved[.A], w.moved[.B])},
-		{"Solve", fmt.tprintf("%.0f ms (setup %.0f ms)", r.solve_seconds * 1000, r.setup_seconds * 1000)},
+		{"Travel", fmt.tprintf("× %.3f", w.scale)},
+		{"Alone", fmt.tprintf("A × %.3f, B × %.3f", w.root_scales[.A], w.root_scales[.B])},
 	}
 	key_values(rows, label_width = 96)
 	m := r.report
-	mode := m.mode == .Mesh ? "Interaction mesh" : "Point contacts"
+	mode := m.mode == .Mesh ? "Whole body" : "One point"
 	key_values([][]string{
-		{"Contacts", fmt.tprint(len(m.contacts))},
-		{"Mode", fmt.tprintf("%s%s", mode, m.chosen ? " (auto)" : "")},
-		{"Contact miss", fmt.tprintf("%.3f -> %.3f", m.point.miss_before, m.point.miss_after)},
-		{"Hands inside", fmt.tprintf("%d -> %d frames", m.check_before.penetrating, m.check.penetrating)},
+		{"Touches", fmt.tprint(len(m.contacts))},
+		{"Done by", fmt.tprintf("%s%s", mode, m.chosen ? " (Auto)" : "")},
+		{"Hands inside", fmt.tprintf("%d frames before, %d now", m.check_before.penetrating, m.check.penetrating)},
 	}, label_width = 96)
 	for side in domain.Duo_Side {
 		slot := r.slots[side]
 		report := r.report.slots[side]
 		name := presenters.DUO_SIDE_NAMES[side]
 		if slot.identity {
-			muted(fmt.tprintf("%s: onto itself, unchanged", name), SIZE_SMALL)
+			muted(fmt.tprintf("%s: on its own bones, unchanged", name), SIZE_SMALL)
 		} else if .Final_Check in report.passes_run {
 			c := report.check
-			muted(fmt.tprintf("%s: %d of %d frames penetrate after the passes", name, c.penetrating, c.frames), SIZE_SMALL)
+			muted(fmt.tprintf("%s: skin inside skin in %d of %d frames", name, c.penetrating, c.frames), SIZE_SMALL)
 		}
 	}
 }
@@ -599,16 +573,13 @@ duo_center :: proc() {
 		if clay.UI()({
 			layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_2, 0), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
 			backgroundColor = t.surface,
-			border = {color = t.divider, width = {bottom = 1}},
 		}) {
 			angle := int(d.camera.angle)
 			if segmented("duo-angle", {"Front", "Side", "Orbit"}, &angle) {
 				d.camera.angle = View_Angle(angle)
 			}
-			_ = checkbox("duo-show-mesh", &d.camera.show_mesh)
-			label("Mesh", t.text, SIZE_SMALL, wrap = .None)
-			_ = checkbox("duo-show-bones", &d.camera.show_bones)
-			label("Bones", t.text, SIZE_SMALL, wrap = .None)
+			_ = check("duo-show-mesh", "Mesh", &d.camera.show_mesh)
+			_ = check("duo-show-bones", "Bones", &d.camera.show_bones)
 		}
 		canvas := clay.ID("duo-canvas")
 		duo_input(canvas)
@@ -623,7 +594,7 @@ duo_center :: proc() {
 			if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
 				if d.shown == nil {
 					if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
-						muted(d.run != nil && !job_done(d.run) ? "Retargeting…" : "No duo preview")
+						muted(d.run != nil && !job_done(d.run) ? "Moving both over…" : "Choose what each of them does, and onto whom.")
 					}
 				}
 			}
@@ -735,7 +706,7 @@ duo_timeline :: proc() {
 				if clay.UI()({layout = {sizing = {clay.SizingPercent(fraction), grow()}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(2))}) {}
 			}
 		}
-		label(fmt.tprintf("%d / %d", frame + 1, frames), t.text_muted, SIZE_SMALL, .Mono, .None)
+		label(fmt.tprintf("%d / %d", frame + 1, frames), t.text_muted, SIZE_SMALL, .Regular, .None)
 	}
 	duo_contact_rows(frame, frames)
 }
@@ -751,7 +722,7 @@ duo_contact_rows :: proc(frame, frames: int) {
 	}
 	contacts := d.shown.duo_result.report.contacts
 	if len(contacts) == 0 {
-		muted("No contact between the two on the source.", SIZE_SMALL)
+		muted("The two do not touch in the animation.", SIZE_SMALL)
 		return
 	}
 	for c, i in contacts[:min(len(contacts), 8)] {

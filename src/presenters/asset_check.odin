@@ -1,7 +1,10 @@
 package presenters
 
 import "core:fmt"
+import "core:strconv"
 import "core:strings"
+import "core:time/datetime"
+import "core:time/timezone"
 
 import ac "../domain/assetcheck"
 import "../jsondoc"
@@ -74,6 +77,43 @@ asset_check_summary :: proc(findings: []ac.Finding) -> string {
 		return "No problems found"
 	}
 	return fmt.tprintf("%s, %s, %d info", plural(counts[.Error], "error", "errors"), plural(counts[.Warning], "warning", "warnings"), counts[.Info])
+}
+
+// What fixes do to files, over the list of them: "3 files change, 2 files go to
+// .toolgun/asset-check."
+asset_fix_files_text :: proc(n: usecases.Asset_Fix_Files) -> string {
+	parts := make([dynamic]string, context.temp_allocator)
+	if n.changed > 0 {
+		append(&parts, fmt.tprintf("%s", plural(n.changed, "file changes", "files change")))
+	}
+	if n.compiled > 0 {
+		append(&parts, fmt.tprintf("%s compiled", plural(n.compiled, "file is", "files are")))
+	}
+	if n.away > 0 {
+		append(&parts, fmt.tprintf("%s put away in the project's .toolgun/asset-check", plural(n.away, "file is", "files are")))
+	}
+	return fmt.tprintf("%s.", strings.join(parts[:], ", ", context.temp_allocator))
+}
+
+// Asks before a fix run from before is undone, by its time: the folder of the
+// run is called by that in UTC (20270102-130346).
+asset_fix_question :: proc(run: string, region: ^datetime.TZ_Region, changes: int) -> string {
+	@(static, rodata) MONTHS := [12]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
+	when_ := run
+	part :: proc(s: string, from, to: int) -> int {
+		n, ok := strconv.parse_int(s[from:to], 10)
+		return ok ? n : 0
+	}
+	if len(run) >= 15 {
+		at, problem := datetime.components_to_datetime(part(run, 0, 4), part(run, 4, 6), part(run, 6, 8), part(run, 9, 11), part(run, 11, 13), part(run, 13, 15))
+		if problem == .None {
+			if region != nil {
+				at = timezone.datetime_to_tz(at, region)
+			}
+			when_ = fmt.tprintf("%d %s %d, %02d:%02d", at.day, MONTHS[at.month - 1], at.year, at.hour, at.minute)
+		}
+	}
+	return fmt.tprintf("Undo the fix of %s? It is from before this window was opened, and made %s to files.", when_, plural(changes, "change", "changes"))
 }
 
 // One finding as the CLI prints it: severity, file and line, reason.
