@@ -174,18 +174,32 @@ film_shadow_draw :: proc(s: ^Film_Shadow, pool: ^raster.Pool, mesh: ^Drawn_Mesh,
 		s.color[i] = {dark, dark, dark, 1}
 	}
 	raster.draw(pool, s.target, {screen = s.screen, color = s.color, uv = mesh.uvs, triangles = mesh.triangles, material = s.material, materials = s.materials[:]})
-	// Softened: the mean of the pixels about each. The border stays clear, as
-	// the texture comes round.
+	// Softened: the mean of the pixels about each, along the rows and then down.
+	// The border stays clear, as the texture comes round.
 	AROUND :: 2
-	for y in AROUND ..< FILM_SHADOW - AROUND {
-		for x in AROUND ..< FILM_SHADOW - AROUND {
-			sum: u32
-			for v in y - AROUND ..= y + AROUND {
-				for u in x - AROUND ..= x + AROUND {
-					sum += s.target.color[v * FILM_SHADOW + u] & 0xff
-				}
+	rows: [FILM_SHADOW * FILM_SHADOW]u32 = ---
+	for y in 0 ..< FILM_SHADOW {
+		sum: u32
+		for x in 0 ..< FILM_SHADOW {
+			sum += s.target.color[y * FILM_SHADOW + x] & 0xff
+			if x > 2 * AROUND {
+				sum -= s.target.color[y * FILM_SHADOW + x - 2 * AROUND - 1] & 0xff
 			}
-			s.texels[y * FILM_SHADOW + x] = sum / ((2 * AROUND + 1) * (2 * AROUND + 1)) << 24
+			if x >= 2 * AROUND {
+				rows[y * FILM_SHADOW + x - AROUND] = sum
+			}
+		}
+	}
+	for x in AROUND ..< FILM_SHADOW - AROUND {
+		sum: u32
+		for y in 0 ..< FILM_SHADOW {
+			sum += rows[y * FILM_SHADOW + x]
+			if y > 2 * AROUND {
+				sum -= rows[(y - 2 * AROUND - 1) * FILM_SHADOW + x]
+			}
+			if y >= 2 * AROUND {
+				s.texels[(y - AROUND) * FILM_SHADOW + x] = sum / ((2 * AROUND + 1) * (2 * AROUND + 1)) << 24
+			}
 		}
 	}
 }

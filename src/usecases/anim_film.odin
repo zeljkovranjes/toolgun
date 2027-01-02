@@ -8,6 +8,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
@@ -571,31 +572,49 @@ film_draw :: proc(film: ^Film, shot: ^Shot, width, height: int, time: f32, round
 	}
 }
 
-// Lays a panel over the backdrop, its pixels brought together.
+// Lays a panel over the backdrop, its pixels brought together. It is most of
+// the work of a frame, so the rows are shared out.
 @(private = "file")
 film_lay :: proc(picture: model.Image, panel: raster.Target, left: int) {
+	ROWS :: 24
+	Lay :: struct {
+		picture: model.Image,
+		panel:   raster.Target,
+		left:    int,
+	}
+	lay := Lay{picture, panel, left}
+	strips := (picture.height + ROWS - 1) / ROWS
+	workers := domain.parallel_workers(strips, clamp(os.get_processor_core_count() - 1, 0, 8), 2)
+	domain.parallel_for(strips, workers, &lay, proc(data: rawptr, _, strip: int) {
+		l := (^Lay)(data)
+		for y in strip * ROWS ..< min((strip + 1) * ROWS, l.picture.height) {
+			film_lay_row(l.picture, l.panel, l.left, y)
+		}
+	})
+}
+
+@(private = "file")
+film_lay_row :: proc(picture: model.Image, panel: raster.Target, left, y: int) {
 	width := panel.width / FINER
-	for y in 0 ..< picture.height {
-		out := picture.pixels[(y * picture.width + left) * 4:][:width * 4]
-		for x in 0 ..< width {
-			out[x * 4 + 3] = 255
-			above, below := (y * panel.width + x) * FINER, ((y * FINER + 1) * panel.width) + x * FINER
-			if panel.color[above] | panel.color[above + 1] | panel.color[below] | panel.color[below + 1] == 0 {
-				// Most of a picture is its backdrop.
-				out[x * 4], out[x * 4 + 1], out[x * 4 + 2] = u8(BACKDROP.r), u8(BACKDROP.g), u8(BACKDROP.b)
-				continue
+	out := picture.pixels[(y * picture.width + left) * 4:][:width * 4]
+	for x in 0 ..< width {
+		out[x * 4 + 3] = 255
+		above, below := (y * panel.width + x) * FINER, ((y * FINER + 1) * panel.width) + x * FINER
+		if panel.color[above] | panel.color[above + 1] | panel.color[below] | panel.color[below + 1] == 0 {
+			// Most of a picture is its backdrop.
+			out[x * 4], out[x * 4 + 1], out[x * 4 + 2] = u8(BACKDROP.r), u8(BACKDROP.g), u8(BACKDROP.b)
+			continue
+		}
+		sum: [4]u32
+		for v in 0 ..< FINER {
+			for u in 0 ..< FINER {
+				p := panel.color[(y * FINER + v) * panel.width + x * FINER + u]
+				sum += {p & 0xff, p >> 8 & 0xff, p >> 16 & 0xff, p >> 24}
 			}
-			sum: [4]u32
-			for v in 0 ..< FINER {
-				for u in 0 ..< FINER {
-					p := panel.color[(y * FINER + v) * panel.width + x * FINER + u]
-					sum += {p & 0xff, p >> 8 & 0xff, p >> 16 & 0xff, p >> 24}
-				}
-			}
-			sum /= FINER * FINER
-			for c in 0 ..< 3 {
-				out[x * 4 + c] = u8(min(sum[c] + BACKDROP[c] * (255 - sum.a) / 255, 255))
-			}
+		}
+		sum /= FINER * FINER
+		for c in 0 ..< 3 {
+			out[x * 4 + c] = u8(min(sum[c] + BACKDROP[c] * (255 - sum.a) / 255, 255))
 		}
 	}
 }
