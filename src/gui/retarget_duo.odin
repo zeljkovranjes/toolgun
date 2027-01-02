@@ -528,7 +528,7 @@ duo_report :: proc() {
 		if d.run != nil {
 			return
 		}
-		tip("Choose both slots and press Retarget both.")
+		tip("Choose both characters, then press Move both over.")
 		return
 	}
 	r := job.duo_result

@@ -87,7 +87,7 @@ rigger_show_bones :: proc() -> bool {
 }
 
 rigger_tree_title :: proc() -> string {
-	return rigger_show_bones() ? "Bones" : "Landmarks"
+	return rigger_show_bones() ? "Bones" : "Points"
 }
 
 // Build sibling links once for each result accepted from the wizard. The
@@ -353,7 +353,7 @@ rigger_tree :: proc(place: Rigger_Tree_Place) {
 		}) {
 			if len(rows) == 0 {
 				if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2)}}) {
-					muted(rig != nil ? "No matching bones" : "No matching landmarks", SIZE_SMALL)
+					muted(rig != nil ? "No matching bones" : "No matching points", SIZE_SMALL)
 				}
 			}
 			if begin > 0 {
@@ -472,7 +472,7 @@ rigger_point_editor :: proc(hands: bool) {
 			}
 		}
 		if !found {
-			muted("No landmarks detected", SIZE_SMALL)
+			muted("No points found", SIZE_SMALL)
 			return
 		}
 		s.selected_point = p.role
@@ -483,7 +483,7 @@ rigger_point_editor :: proc(hands: bool) {
 			swatch(ui.theme.active, 6)
 			heading(presenters.rig_role_label(p.role))
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			if link("rigger-frame-point", "Frame selected", size = SIZE_SMALL) {
+			if link("rigger-frame-point", "Look at it", size = SIZE_SMALL) {
 				rigger_look_at(p.role)
 				if workspace_width() < 540 {
 					s.dock.properties = false
@@ -572,7 +572,7 @@ rigger_bone_editor :: proc() {
 			index = 0
 		}
 		if index < 0 {
-			muted("No poseable bones", SIZE_SMALL)
+			muted("No bones to bend", SIZE_SMALL)
 			return
 		}
 		s.selected_bone = rig.bones[index].role

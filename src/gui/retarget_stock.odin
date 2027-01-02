@@ -432,7 +432,7 @@ stock_list :: proc() {
 	c := stock_catalog()
 	switch {
 	case app.engine == nil && app.install.lookup == nil:
-		work_status("They are in the s&box install, and none was found. Choose it in Settings.", .Warning)
+		work_status("They come with s&box, and it was not found. Choose its folder on the page s&box install.", .Warning)
 		return
 	case p.job != nil && !job_done(p.job):
 		muted("Reading them…", SIZE_SMALL)

@@ -1876,7 +1876,7 @@ character_page :: proc() {
 			rigger_again()
 		}
 		if _, ok := app.engine.?; !ok {
-			error_banner("The bodies are read from the s&box install, and none was found. Choose it in Settings.", .Warning)
+			error_banner("The bodies come with s&box, and it was not found. Choose its folder on the page s&box install.", .Warning)
 		}
 	}
 	label("Kind of body", ui.theme.text, SIZE_SMALL, wrap = .None)
@@ -2158,7 +2158,7 @@ creature_armature_editor :: proc(busy: bool) {
 	t := ui.theme
 	w := s.wizard
 	if column(SPACE_1) {
-		label("Armature", t.text, SIZE_SMALL, .Semibold, .None)
+		label("Bones", t.text, SIZE_SMALL, .Semibold, .None)
 		sel_idx := domain.rig_landmark_index(w.anatomy.points[:], s.selected_point)
 		has_child := false
 		if sel_idx >= 0 {
@@ -2177,7 +2177,7 @@ creature_armature_editor :: proc(busy: bool) {
 			_ = field("rigger-new-bone", &s.new_bone_name, "Auto (bone_01…)", width = rigger_field_width() - 68 - GAP)
 		}
 		if row(SPACE_1) {
-			if button("rigger-add-bone", "Add child bone", enabled = !busy && sel_idx >= 0) {
+			if button("rigger-add-bone", "Add a bone to it", enabled = !busy && sel_idx >= 0) {
 				// Structural edits are also read by cancelled jobs as they
 				// wind down, so keep them with the retained file, not the UI.
 				alloc := job_allocator(s.kept[0])
@@ -2199,7 +2199,7 @@ creature_armature_editor :: proc(busy: bool) {
 					rigger_view_changed()
 				}
 			}
-			if button("rigger-remove-bone", "Remove leaf", enabled = !busy && can_remove) {
+			if button("rigger-remove-bone", "Remove it", enabled = !busy && can_remove) {
 				parent_role := w.creature_bones[sel_idx].parent >= 0 ? w.creature_bones[w.creature_bones[sel_idx].parent].name : ""
 				err := domain.rig_creature_remove_bone(w, s.selected_point, job_allocator(s.kept[0]))
 				if err != "" {
@@ -2220,9 +2220,9 @@ creature_armature_editor :: proc(busy: bool) {
 			}
 		}
 		if sel_idx == 0 {
-			muted("Root joint cannot be removed. Select a non-root leaf bone to remove.", SIZE_SMALL)
+			muted("The first bone stays. Choose a bone at the end of a limb to remove it.", SIZE_SMALL)
 		} else if has_child {
-			muted("Remove child bones before removing this joint.", SIZE_SMALL)
+			muted("Remove the bones that hang on this one first.", SIZE_SMALL)
 		}
 		if s.bone_edit_error != "" {
 			error_banner(s.bone_edit_error)
@@ -2236,12 +2236,12 @@ creature_template_editor :: proc(busy: bool) {
 	t := ui.theme
 	w := s.wizard
 	if column(SPACE_1) {
-		label("Landmark template", t.text, SIZE_SMALL, .Semibold, .None)
-		if property_row("Template", 68) {
-			_ = field("rigger-template-path", &s.template_path, "path/to/template.json", width = rigger_field_width() - 68 - GAP, path = true)
+		label("Keep the bones as a file", t.text, SIZE_SMALL, .Semibold, .None)
+		if property_row("File", 68) {
+			_ = field("rigger-template-path", &s.template_path, "bones.json", width = rigger_field_width() - 68 - GAP, path = true)
 		}
 		if row(SPACE_1) {
-			if button("rigger-save-template", "Save template", enabled = !busy) {
+			if button("rigger-save-template", "Save bones", enabled = !busy) {
 				path := strings.trim_space(field_text(&s.template_path))
 				err := usecases.rig_save_creature_template(app.services, w, path)
 				if err != "" {
@@ -2254,7 +2254,7 @@ creature_template_editor :: proc(busy: bool) {
 					s.loaded_template = strings.clone(path, virtual.arena_allocator(s.arena))
 				}
 			}
-			if button("rigger-load-template", "Load template", enabled = !busy) {
+			if button("rigger-load-template", "Load bones", enabled = !busy) {
 				path := strings.trim_space(field_text(&s.template_path))
 				previous_allocator := context.allocator
 				context.allocator = job_allocator(s.kept[0])
@@ -2608,9 +2608,9 @@ save_step :: proc() {
 			for mesh in s.wizard.character.meshes {
 				if len(mesh.morphs) > 0 {
 					if .Obj in s.formats {
-						label("OBJ cannot store morphs. Use VMDL, FBX, glTF or GLB to keep them.", t.warning, SIZE_SMALL)
+						label("An OBJ keeps no face shapes. VMDL, FBX, glTF and GLB do.", t.warning, SIZE_SMALL)
 					} else {
-						muted("Morph targets are preserved on export.", SIZE_SMALL)
+						muted("The face shapes are kept.", SIZE_SMALL)
 					}
 					break
 				}

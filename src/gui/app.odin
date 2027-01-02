@@ -258,7 +258,7 @@ screen_name :: proc(screen: Screen) -> string {
 	case .Doctor:
 		return "Doctor"
 	case .Install:
-		return "Install"
+		return "s&box install"
 	case .New_Project:
 		return "New project"
 	case .Tools:

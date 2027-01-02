@@ -395,7 +395,7 @@ project_screen :: proc() {
 		if app.engine == nil {
 			if row() {
 				muted("Choose an install to open the editor.")
-				if link("project-install", "Install") {
+				if link("project-install", "s&box install") {
 					go(.Install)
 				}
 			}

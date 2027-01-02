@@ -102,7 +102,7 @@ Finder_Page :: struct {
 }
 
 @(private = "file")
-FINDER_PAGES := [?]Finder_Page{{"Home", .Home}, {"Projects", .Projects}, {"Settings", .Settings}, {"Doctor", .Doctor}, {"Install and branches", .Install}}
+FINDER_PAGES := [?]Finder_Page{{"Home", .Home}, {"Projects", .Projects}, {"Settings", .Settings}, {"Doctor", .Doctor}, {"s&box install", .Install}}
 
 finder_popup :: proc() {
 	if !finder_shown() {

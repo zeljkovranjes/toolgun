@@ -637,7 +637,7 @@ arm_blocked :: proc(only := -1) -> string {
 			return fmt.tprintf("%s could not be read: remove it or read it again.", name)
 		}
 		if arm_file_mapping(i).needs_review && (only >= 0 || arm_file_ticked(i)) {
-			return fmt.tprintf("Review the mapping of %s (Mapping…).", name)
+			return fmt.tprintf("Check the bones of %s: press Bones… beside it.", name)
 		}
 	}
 	if files == 0 {
@@ -658,7 +658,7 @@ arm_blocked :: proc(only := -1) -> string {
 	case !s.target.ok:
 		return "The target could not be read."
 	case arm_target_mapping().needs_review:
-		return "Review the target's mapping (Mapping…)."
+		return "Check the bones of the arms: press Bones… under them."
 	}
 	if s.options.weapon_compatible {
 		for &f, i in s.files {

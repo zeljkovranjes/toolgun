@@ -921,7 +921,7 @@ lod_collision_panel :: proc() {
 		.Box     = "One box around it all.",
 		.Sphere  = "One ball around it all.",
 		.Capsule = "One capsule around it all.",
-		.None    = "No collision is made.",
+		.None    = "Makes no new collision.",
 	}
 	mode := int(s.collision)
 	if choices("lod-collision", slice.enumerated_array(&LOD_COLLISION_NAMES), &mode) {

@@ -248,7 +248,7 @@ doctor_screen :: proc() {
 							if problem.kind == .No_Install && button("doctor-setup", "Set up s&box…", .Primary, index = u32(i)) {
 								setup_open(.Steam)
 							}
-							if button("doctor-install", "Open Install", index = u32(i)) {
+							if button("doctor-install", "Open s&box install", index = u32(i)) {
 								go(.Install)
 							}
 						}

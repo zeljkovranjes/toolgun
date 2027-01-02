@@ -173,7 +173,7 @@ install_screen :: proc() {
 	empty := s.shown != nil && len(installs) == 0
 	searching := s.lookup != nil
 	if row() {
-		title("Install")
+		title("s&box install")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if button(empty ? "install-empty-choose" : "install-choose", "Choose folder…", enabled = s.using_job == nil) {
 			dialog_open_folder(.Install_Folder)
@@ -241,7 +241,7 @@ install_screen :: proc() {
 			if row() {
 				section_label("Updates")
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if button("install-fix", "Fix active setup…", enabled = app.engine != nil) {
+				if button("install-fix", "Fix its setup…", enabled = app.engine != nil) {
 					setup_open(.Fix)
 				}
 				if button("install-update", "Update…", .Primary) {
