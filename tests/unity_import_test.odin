@@ -95,6 +95,8 @@ unity_loose_textures_are_what_they_are :: proc(t: ^testing.T) {
 		{"stones", "  textureType: 1\n", "TextureNormal"},
 		{"icon_normal", "  textureType: 8\n", "TextureColor"},
 		{"door_metal", "  textureType: 0\n  sRGBTexture: 1\n", "TextureColor"},
+		{"letter_n", "  textureType: 0\n  sRGBTexture: 1\n", "TextureColor"},
+		{"wall_n", "  textureType: 0\n  sRGBTexture: 0\n", "TextureNormal"},
 		{"wall_roughness", "  textureType: 0\n  sRGBTexture: 0\n", "TextureRoughness"},
 	}
 	for c, i in cases {

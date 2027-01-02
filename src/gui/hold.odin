@@ -976,6 +976,8 @@ hold_poll :: proc() {
 	switch movie_look(&s.link, 15000) {
 	case .Silent:
 		hold_put_text(&s.error, "s&box did not answer. Look whether it is busy or closed.")
+		// The next change asks again.
+		s.there = false
 	case .Switched:
 		if session != nil && usecases.hold_from_file(session) {
 			break

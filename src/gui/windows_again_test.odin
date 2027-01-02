@@ -279,3 +279,13 @@ a_change_after_apply_goes_to_sbox_again :: proc(t: ^testing.T) {
 	again = sbox_asked()
 	testing.expectf(t, strings.has_prefix(again, HELD) && strings.count(again, " ") == 1, "s&box was asked for %q", again)
 }
+
+// A font of the system that is empty or cut short is passed over.
+@(test)
+a_font_cut_short_is_no_font :: proc(t: ^testing.T) {
+	whole := #load("../../assets/fonts/Inter-Regular.ttf", []byte)
+	testing.expect(t, font_whole(whole))
+	for cut in ([?]int{0, 3, 11, 40, len(whole) / 2, len(whole) - 64}) {
+		testing.expectf(t, !font_whole(whole[:cut]), "%d bytes", cut)
+	}
+}

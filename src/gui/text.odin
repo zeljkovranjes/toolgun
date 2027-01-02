@@ -1,5 +1,6 @@
 package main
 
+import "core:encoding/endian"
 import "core:math"
 import "core:os"
 import "core:strings"
@@ -75,7 +76,7 @@ cjk_ready :: proc(text: string) {
 		for !has && glyphs.cjk_tried < len(paths) {
 			data, err := os.read_entire_file(paths[glyphs.cjk_tried], context.allocator)
 			glyphs.cjk_tried += 1
-			if err != nil {
+			if err != nil || !font_whole(data) {
 				continue
 			}
 			cjk := fs.AddFontMem(&glyphs.fonts, "CJK", data, true)
@@ -86,6 +87,35 @@ cjk_ready :: proc(text: string) {
 			has = stbtt.FindGlyphIndex(&glyphs.fonts.fonts[cjk].info, letter) != 0
 		}
 	}
+}
+
+// Whether a font file has all the tables its head lists: the reader below
+// trusts them, and a file cut short would end Toolgun.
+@(private)
+font_whole :: proc(data: []byte) -> bool {
+	u32_at :: proc(data: []byte, at: int) -> (value: int, ok: bool) {
+		if at < 0 || at + 4 > len(data) {
+			return
+		}
+		v, _ := endian.get_u32(data[at:], .Big)
+		return int(v), true
+	}
+	at := 0
+	if len(data) >= 12 && string(data[:4]) == "ttcf" {
+		at, _ = u32_at(data, 12)
+	}
+	if at + 12 > len(data) {
+		return false
+	}
+	count, _ := endian.get_u16(data[at + 4:], .Big)
+	for i in 0 ..< int(count) {
+		offset, has_offset := u32_at(data, at + 12 + 16 * i + 8)
+		length, has_length := u32_at(data, at + 12 + 16 * i + 12)
+		if !has_offset || !has_length || offset + length > len(data) {
+			return false
+		}
+	}
+	return count > 0
 }
 
 @(private = "file")

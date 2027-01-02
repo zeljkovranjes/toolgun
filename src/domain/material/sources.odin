@@ -871,7 +871,8 @@ Image_Use :: struct {
 
 // A material from one image: its colour, or what its settings or its name say
 // it is. Only a normal map is known by its name alone, as a colour texture may
-// well be called door_metal or speed_bump.
+// well be called door_metal or speed_bump. One letter is no name: letter_n is a
+// picture of an N.
 from_image :: proc(path, source, name: string, use: Image_Use = {}) -> Material {
 	named := role_from_name(path)
 	role, convention := Role.Color, named.convention
@@ -882,7 +883,7 @@ from_image :: proc(path, source, name: string, use: Image_Use = {}) -> Material 
 			convention = use.flip ? .DirectX : .OpenGL
 		}
 	case use.sprite:
-	case named.role == .Normal, use.data && named.role != .None:
+	case named.role == .Normal && !ends_in_n(path), use.data && named.role != .None:
 		role = named.role
 	}
 	files := make([dynamic]Set_File)
@@ -890,6 +891,11 @@ from_image :: proc(path, source, name: string, use: Image_Use = {}) -> Material 
 	return from_set({name = name, files = files}, source)
 }
 
+@(private = "file")
+ends_in_n :: proc(path: string) -> bool {
+	tokens := tokens_of(image_stem(path))
+	return len(tokens) > 0 && strings.equal_fold(tokens[len(tokens) - 1], "n")
+}
 
 // A material from a texture set. Two normal maps (Poly Haven's GL and DX)
 // keep the OpenGL one.

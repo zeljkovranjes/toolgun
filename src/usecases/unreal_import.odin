@@ -630,7 +630,9 @@ unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[st
 		if file == "" {
 			return
 		}
-		return mat.from_image(file, file, strings.clone(filepath.stem(file))), true
+		info := unreal_texture_info(im, key[4:])
+		// Unreal keeps every normal map the DirectX way round.
+		return mat.from_image(file, file, strings.clone(filepath.stem(file)), {normal = info.compression == "TC_Normalmap", flip = true, data = !info.srgb}), true
 	}
 	chain := unreal_material_chain(im, key)
 	if len(chain) == 0 {

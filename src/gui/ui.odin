@@ -127,7 +127,7 @@ Ui :: struct {
 	// The rows of lists in this frame and the last, which no tooltip covers.
 	rows, last_rows: [dynamic]u32,
 	// The passing lines shown in this frame and the last (line_passes).
-	lines, last_lines: [dynamic]rawptr,
+	lines, last_lines: [dynamic]Passing_Line,
 	// Whether a text field has the focus this frame, and whether SDL's text input
 	// is on.
 	text_field:  bool,

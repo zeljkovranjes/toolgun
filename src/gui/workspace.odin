@@ -2,7 +2,6 @@ package main
 
 import "core:fmt"
 import "core:path/filepath"
-import "core:slice"
 
 import sdl "vendor:sdl3"
 
@@ -352,6 +351,15 @@ work_status :: proc(message: string, level: Glyph = .None) {
 	ui.work.message, ui.work.level = message, level
 }
 
+// A line that passes, and when it was first drawn.
+Passing_Line :: struct {
+	text:  rawptr,
+	since: u64,
+}
+
+@(private = "file")
+LINE_STAYS :: 2000
+
 // A line about a file that did not open, over another that is open still: it
 // goes with the next click or key, as what is done then is done to the other.
 // True as it goes. Call it after the line is drawn.
@@ -359,9 +367,16 @@ line_passes :: proc(text: ^string) -> bool {
 	if text^ == "" {
 		return false
 	}
-	append(&ui.lines, raw_data(text^))
-	// The click that made the line does not take it away again.
-	if ui.inert || !(ui.released || len(ui.keys) > 0) || !slice.contains(ui.last_lines[:], rawptr(raw_data(text^))) {
+	line := Passing_Line{raw_data(text^), sdl.GetTicks()}
+	for l in ui.last_lines {
+		if l.text == line.text {
+			line.since = l.since
+			break
+		}
+	}
+	append(&ui.lines, line)
+	// Long enough to be read: the click that made it does not take it away again.
+	if ui.inert || !(ui.released || len(ui.keys) > 0) || sdl.GetTicks() - line.since < LINE_STAYS {
 		return false
 	}
 	text^ = ""
