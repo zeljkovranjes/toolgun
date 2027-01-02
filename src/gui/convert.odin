@@ -70,7 +70,7 @@ converter_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Converter, "toolgun · File converter", size, {640, 440}) {
+	if !window_open(.Converter, "toolgun · Convert", size, {640, 440}) {
 		return
 	}
 	if windows[.Converter].focus == 0 {

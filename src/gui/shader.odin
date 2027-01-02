@@ -81,7 +81,7 @@ shader_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Shader, "toolgun · Shader quality", size, {720, 480}) {
+	if !window_open(.Shader, "toolgun · Project check", size, {720, 480}) {
 		return
 	}
 	if windows[.Shader].focus == 0 {

@@ -11,7 +11,7 @@ import "../domain"
 import "../presenters"
 
 // toolgun-gui --screenshot FILE.bmp|FILE.png [--screen NAME] [--folder DIR]
-// [--project PATH] [--window main|retarget|rigger|arm|weapon|hold|send] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
+// [--project PATH] [--window NAME (a window's name or a tool's key, see presenters.TOOL_PARTS)] [--file PATH] [--rig-… see rigger_shot.odin] [--source PATH] [--target PATH]
 // [--output VMDL] [--side source|target] [--clip NAME] [--mirror on] [--time SECONDS] [--focus BONE] [--zoom N] [--passes LIST]
 // [--editor on] [--editor-side source|target] (the clip editor open on the clip)
 // [--arm-… (arm_shot.odin)] [--weapon-… (weapon_shot.odin)] [--hold-… (hold_view.odin)] [--send-… (send.odin)] [--ragdoll-… (ragdoll_shot.odin)] [--publish-… (publish_shot.odin)] [--input STEPS] [--scale N] [--theme dark|light] [--size WxH] [--setup-os OS] draws a screen,
@@ -99,47 +99,9 @@ shot_parse :: proc(args: []string) {
 		case "--project":
 			shot.project = value
 		case "--window":
-			switch value {
-			case "retarget":
-				shot.window = .Retarget
-			case "rigger":
-				shot.window = .Rigger
-			case "arm":
-				shot.window = .Arm
-			case "weapon":
-				shot.window = .Weapon
-			case "hold":
-				shot.window = .Hold
-			case "send":
-				shot.window = .Send
-			case "ragdoll":
-				shot.window = .Ragdoll
-			case "sway":
-				shot.window = .Sway
-			case "lod":
-				shot.window = .Lod
-			case "gibs":
-				shot.window = .Gibs
-			case "convert":
-				shot.window = .Converter
-			case "material":
-				shot.window = .Material
-			case "unity":
-				shot.window = .Unity
-			case "unreal":
-				shot.window = .Unreal
-			case "godot":
-				shot.window = .Godot
-			case "check":
-				shot.window = .Asset_Check
-			case "shader":
-				shot.window = .Shader
-			case "face":
-				shot.window = .Face
-			case "publish":
-				shot.window = .Publish
-			case:
-				shot.window = .Main
+			shot.window = .Main
+			if link, known := presenters.tool_window_link(value); known && presenters.tool_listed(link.tool) {
+				shot.window = TOOL_WINDOW[link.part.? or_else presenters.tool_first_part(link.tool)]
 			}
 		case "--source":
 			shot.source = value
@@ -323,6 +285,9 @@ shot_start :: proc() {
 	extras_shot_start()
 	rigger_shot_start()
 	arm_shot_start()
+	if shot.window == .Anim_Check {
+		anim_check_open_window()
+	}
 	weapon_shot_start()
 	hold_shot_start()
 	send_shot_start()

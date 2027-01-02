@@ -4,6 +4,7 @@ import "core:strings"
 import sdl "vendor:sdl3"
 
 import "../presenters"
+import "../usecases"
 import clay "../vendor/clay"
 
 @(private = "file")
@@ -17,8 +18,8 @@ tools_screen :: proc() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		field("find-tool", &tool_search, "Search tools", width = 208)
 	}
-	query := strings.to_lower(strings.trim_space(field_text(&tool_search)), context.temp_allocator)
-	found := false
+	query := field_text(&tool_search)
+	any_found := false
 
 	list_id := clay.ID("tools-list")
 	if clay.UI(list_id)({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}, border = list_frame(false)}) {
@@ -29,10 +30,14 @@ tools_screen :: proc() {
 		for group, category in presenters.TOOL_CATEGORIES {
 			headed := false
 			for info, tool in presenters.TOOLS {
-				if info.category != category || !tool_matches(info, group.name, query) {
+				if info.category != category || !presenters.tool_listed(tool) {
 					continue
 				}
-				found = true
+				found, part := presenters.tool_found(tool, query)
+				if !found {
+					continue
+				}
+				any_found = true
 				if !headed {
 					headed = true
 					if clay.UI(clay.ID("tool-category", u32(category)))({
@@ -65,29 +70,15 @@ tools_screen :: proc() {
 						}
 					}
 					if button("tool-open", tool_is_open(tool) ? "Show" : "Open", enabled = tool_blocked(tool) == "", index = index) {
-						tool_open(tool)
+						tool_open_link({tool, part})
 					}
 				}
 			}
 		}
 	}
-	if !found {
+	if !any_found {
 		muted("No matching tools.")
 	}
-}
-
-// Whether a search finds a tool: by its name, summary or category.
-@(private = "file")
-tool_matches :: proc(info: presenters.Tool_Info, category, query: string) -> bool {
-	if query == "" {
-		return true
-	}
-	for text in ([?]string{info.name, info.summary, category}) {
-		if strings.contains(strings.to_lower(text, context.temp_allocator), query) {
-			return true
-		}
-	}
-	return false
 }
 
 // A category's header in the sidebar, which collapses or shows its tools.
@@ -130,7 +121,7 @@ tools_sidebar :: proc() {
 	for _, category in presenters.TOOL_CATEGORIES {
 		headed := false
 		for info, tool in presenters.TOOLS {
-			if info.category != category || tool not_in enabled {
+			if info.category != category || tool not_in enabled || !presenters.tool_listed(tool) {
 				continue
 			}
 			if !headed {
@@ -147,7 +138,7 @@ tools_sidebar :: proc() {
 			if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
 				focus_on(id)
 				if blocked == "" {
-					tool_open(tool)
+					tool_open_link({tool = tool})
 				}
 			}
 			if blocked != "" && hovered(id) {
@@ -173,11 +164,12 @@ tools_set :: proc(tool: presenters.Tool, on: bool) {
 	ui.again = true
 }
 
-TOOL_WINDOW := [presenters.Tool]Window {
+TOOL_WINDOW := [presenters.Tool_Part]Window {
 	.Motion = .Motion,
 	.Retargeter = .Retarget,
 	.Rigger = .Rigger,
 	.Arm_Retargeter = .Arm,
+	.Anim_Check = .Anim_Check,
 	.Weapon_Importer = .Weapon,
 	.Hold_Item = .Hold,
 	.Send_Movie = .Send,
@@ -196,24 +188,161 @@ TOOL_WINDOW := [presenters.Tool]Window {
 	.Publish = .Publish,
 }
 
+// The part of a tool that is on screen.
+@(private = "file")
+tool_part_open :: proc(tool: presenters.Tool) -> Maybe(presenters.Tool_Part) {
+	for kind, part in TOOL_WINDOW {
+		if presenters.TOOL_PARTS[part].tool == tool && window_shown(&windows[kind]) {
+			return part
+		}
+	}
+	return nil
+}
+
 tool_is_open :: proc(tool: presenters.Tool) -> bool {
-	return windows[TOOL_WINDOW[tool]].window != nil
+	return tool_part_open(tool) != nil
+}
+
+@(private = "file")
+window_part :: proc(kind: Window) -> Maybe(presenters.Tool_Part) {
+	for k, part in TOOL_WINDOW {
+		if k == kind {
+			return part
+		}
+	}
+	return nil
+}
+
+// The part of kind's tool that is on screen in its place, or nil.
+tool_window_beside :: proc(kind: Window) -> ^Ui {
+	if part, is_tool := window_part(kind).?; is_tool {
+		if other, open := tool_part_open(presenters.TOOL_PARTS[part].tool).?; open && other != part {
+			return &windows[TOOL_WINDOW[other]]
+		}
+	}
+	return nil
+}
+
+// Opens the part a link names, else the one that is open or was chosen last.
+tool_open_link :: proc(link: presenters.Tool_Link) {
+	part, named := link.part.?
+	if !named {
+		part = tool_part_open(link.tool).? or_else presenters.tool_part(app.gui, link.tool)
+	}
+	tool_open(part)
+}
+
+// The choice between the parts of the tool in this window, at the left of its
+// top row. The part left keeps its work.
+tool_parts_switch :: proc() {
+	shown, is_tool := window_part(ui.kind).?
+	if !is_tool {
+		return
+	}
+	parts := make([dynamic]presenters.Tool_Part, context.temp_allocator)
+	names := make([dynamic]string, context.temp_allocator)
+	at := 0
+	for info, part in presenters.TOOL_PARTS {
+		if info.tool != presenters.TOOL_PARTS[shown].tool {
+			continue
+		}
+		if part == shown {
+			at = len(parts)
+		}
+		append(&parts, part)
+		append(&names, info.choice)
+	}
+	if len(parts) < 2 {
+		return
+	}
+	// The row's first controls stand off the edge, as its path does.
+	if clay.UI()({layout = {sizing = {fixed(SPACE_1), fit()}}}) {}
+	if segmented("tool-part", names[:], &at) {
+		presenters.tool_set_part(&app.gui, parts[at], windows[.Main].ctx.allocator)
+		gui_settings_save()
+		tool_open(parts[at])
+		// The keys go on in the choice, where they were.
+		windows[TOOL_WINDOW[parts[at]]].focus = clay.ID("tool-part", u32(at)).id
+	}
+	for part, i in parts {
+		if hovered(clay.ID("tool-part", u32(i))) {
+			tooltip(presenters.TOOL_PARTS[part].summary, .Regular)
+		}
+	}
+}
+
+// Gives a window files as if they were dropped on it.
+tool_drops_give :: proc(w: ^Ui, paths: []string) {
+	clear(&w.drops)
+	for path in paths {
+		append(&w.drops, strings.clone(path, w.ctx.allocator))
+	}
+	w.dropped = w.drops[len(w.drops) - 1]
+	w.again = true
+}
+
+// Before a part's frame takes what was dropped on it: when it is for another
+// part of the tool, that one is shown and gets it.
+tool_drops_pass :: proc() {
+	shown, is_tool := window_part(ui.kind).?
+	if !is_tool || ui.dragging || len(ui.drops) == 0 {
+		return
+	}
+	part := tool_drop_part(shown, ui.drops[:])
+	if part == shown {
+		return
+	}
+	from := ui
+	tool_open(part)
+	tool_drops_give(&windows[TOOL_WINDOW[part]], from.drops[:])
+	clear(&from.drops)
+	from.dropped = ""
+}
+
+// The part that reads what was dropped. What tells nothing stays where it is.
+@(private = "file")
+tool_drop_part :: proc(shown: presenters.Tool_Part, paths: []string) -> presenters.Tool_Part {
+	#partial switch presenters.TOOL_PARTS[shown].tool {
+	case .Import:
+		if engine, known := usecases.import_engine(app.services, paths[0]); known {
+			switch engine {
+			case .Unity:
+				return .Unity_Importer
+			case .Unreal:
+				return .Unreal_Importer
+			case .Godot:
+				return .Godot_Importer
+			}
+		}
+	case .Convert:
+		if usecases.convert_is_material(app.services, paths) {
+			return .Material
+		}
+		// A list of sources that is begun goes on taking the materials of models.
+		if usecases.convert_reads(paths[0]) && len(app.material.sources) == 0 {
+			return .Converter
+		}
+	case .Project_Check:
+		return usecases.shader_quality_reads(paths[0]) ? .Shader_Quality : .Asset_Check
+	}
+	return shown
 }
 
 // Why a tool cannot be opened now, or "". One already open stays reachable.
 tool_blocked :: proc(tool: presenters.Tool) -> string {
-	if tool == .Motion && !tool_is_open(tool) {
-		return presenters.MOTIONBRICKS ? motion_blocked() : presenters.MOTIONBRICKS_DISABLED
+	if presenters.MOTIONBRICKS && tool == .Motion && !tool_is_open(tool) {
+		return motion_blocked()
 	}
 	return ""
 }
 
-// Opens a tool's window, or brings it to the front when it is open.
-tool_open :: proc(tool: presenters.Tool) {
-	if tool == .Motion && !presenters.MOTIONBRICKS {
+// Opens a part of a tool in the tool's window, or brings it to the front when
+// it is open.
+tool_open :: proc(part: presenters.Tool_Part) {
+	if part == .Motion && !presenters.MOTIONBRICKS {
 		return
 	}
-	switch tool {
+	switch part {
 	case .Motion:
 		motion_open_window()
 	case .Retargeter:
@@ -222,6 +351,8 @@ tool_open :: proc(tool: presenters.Tool) {
 		rigger_open_window()
 	case .Arm_Retargeter:
 		arm_open_window()
+	case .Anim_Check:
+		anim_check_open_window()
 	case .Weapon_Importer:
 		weapon_open_window()
 	case .Hold_Item:

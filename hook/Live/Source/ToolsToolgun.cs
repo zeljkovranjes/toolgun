@@ -371,7 +371,7 @@ public static class ToolgunTools
 	[McpTool( "toolgun_open_window" )]
 	[Description( "Open toolgun's window on this project for the user, or bring it to the front if it is open, optionally with one tool's window open." )]
 	public static string OpenWindow(
-		[Description( "The tool to open: retargeter, rigger, arm_retargeter, weapon_importer, ragdoll, lod, material, face_shapes, asset_check, shader_quality, unity_importer, unreal_importer or godot_importer. Empty opens toolgun's main window." )] string tool = "" )
+		[Description( "The tool to open: import, convert, weapon_importer, rigger, face_shapes, physics, retargeter, anim_check, movie_maker, lod, gibs, project_check or publish. Or one part of a tool: unity_importer, unreal_importer, godot_importer, converter, material, ragdoll, sway, arm_retargeter, hold_item, send_movie, asset_check or shader_quality. Empty opens toolgun's main window." )] string tool = "" )
 	{
 		try
 		{
