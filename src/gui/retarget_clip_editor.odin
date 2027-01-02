@@ -794,7 +794,7 @@ editor_header :: proc(source: ^usecases.Retarget_Source) {
 		}
 		has_target := rig_source(&s.rigs[.Target]) != nil
 		if !has_target {
-			muted("Choose a target to preview the clip on it.", SIZE_SMALL)
+			muted("Choose a character to see the clip on it.", SIZE_SMALL)
 		}
 		side := int(e.side)
 		if segmented("clip-editor-side", PREVIEW_SIDES[:], &side, enabled = has_target) {
@@ -863,9 +863,9 @@ editor_preview :: proc() {
 	if e.side == .Target {
 		switch {
 		case e.target == nil:
-			why = "The target preview waits for both rigs and their mappings, and for bodies that fit."
+			why = "The character shows here once both files are read and the two bodies fit."
 		case !job_done(e.target):
-			why = "Retargeting the clip onto the target…"
+			why = "Moving the clip onto the character…"
 		case !e.target.ok:
 			why = e.target.error
 		}

@@ -454,7 +454,7 @@ clips_tab :: proc() {
 			changed = true
 		}
 		if f.root_motion == .Auto {
-			muted("Extract motion when the hips travel.", SIZE_SMALL)
+			muted("Extract when it travels, Keep when it stays in place.", SIZE_SMALL)
 		}
 	}
 	if disclosure("retarget-loop-group", "Loop", &e.folded[2]) {
@@ -464,19 +464,19 @@ clips_tab :: proc() {
 			changed = true
 		}
 		if row() {
-			option_label("Blend", true)
+			option_label("Smooth over", true)
 			changed |= scrub("retarget-finish", "s", &f.loop_blend, 0.01, 0, 5, u32(Finish_Field.Loop_Blend))
 		}
 		if f.loop == .Auto {
-			muted(fmt.tprintf("Loop if end poses differ by at most %g°.", f.loop_degrees), SIZE_SMALL)
+			muted(fmt.tprintf("Loops when its end and its beginning differ by at most %g°.", f.loop_degrees), SIZE_SMALL)
 		}
 		if p := s.preview_shown; p != nil && p.ok {
 			muted(presenters.finish_text(p.finish_report, 25.4), SIZE_SMALL)
 		}
 	}
 	if disclosure("retarget-ground-group", "Ground and keys", &e.folded[3]) {
-		changed |= check("retarget-finish-ground", "Ground", &f.ground)
-		changed |= check("retarget-finish-reduce", "Reduce keys", &f.reduce)
+		changed |= check("retarget-finish-ground", "Put it on the ground", &f.ground)
+		changed |= check("retarget-finish-reduce", "Leave out keys that change nothing", &f.reduce)
 		if f.reduce {
 			if row() {
 				option_label("Angle", true)
@@ -504,7 +504,7 @@ clips_tab :: proc() {
 clip_naming :: proc(e: ^Retarget_Extras, s: ^Retarget_State) {
 	t := ui.theme
 	naming := int(e.naming)
-	if segmented("retarget-naming", {"Source names", "Motion names"}, &naming) {
+	if segmented("retarget-naming", {"As in the file", "By the motion"}, &naming) {
 		e.naming = usecases.Clip_Naming(naming)
 	}
 	if p := s.preview_shown; p != nil && p.ok {
@@ -516,11 +516,11 @@ clip_naming :: proc(e: ^Retarget_Extras, s: ^Retarget_State) {
 			e.motion_for = p
 		}
 		name := domain.motion_name(e.motion, context.temp_allocator)
-		label(fmt.tprintf("Previewed: %s%s", presenters.motion_text(e.motion), name != "" ? fmt_tprint(" → ", name) : ""), t.text_muted, SIZE_SMALL)
+		label(fmt.tprintf("This one: %s%s", presenters.motion_text(e.motion), name != "" ? fmt_tprint(" → ", name) : ""), t.text_muted, SIZE_SMALL)
 	}
 	_ = check("retarget-finish-graph", "Starter graph", &e.graph)
 	if e.graph {
-		muted("Write an idle, walk and run blend to <model>_starter.ag.", SIZE_SMALL)
+		muted("A graph that goes from idle to walk to run, in <model>_starter.ag.", SIZE_SMALL)
 	}
 }
 
@@ -533,7 +533,7 @@ split_section :: proc() {
 	source := rig_source(rig)
 	clip, _ := shown_clip(rig)
 	if source == nil || clip == nil || rig.clip < 0 {
-		muted("Open a source clip to split it at markers.", SIZE_SMALL)
+		muted("Open an animation to split its clips at markers.", SIZE_SMALL)
 		return
 	}
 	if row() {
@@ -578,7 +578,7 @@ quality_section :: proc() {
 	if job == nil || job.kind != .Retarget_Convert || !job_done(job) {
 		return
 	}
-	section_label("Last convert")
+	section_label("What was saved")
 	r := job.batch
 	label(presenters.batch_summary(r), t.text_muted, SIZE_SMALL)
 	count := 0

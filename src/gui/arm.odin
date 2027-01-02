@@ -654,9 +654,9 @@ arm_blocked :: proc(only := -1) -> string {
 	case path == "" || s.target == nil:
 		return "Looking for the install's FPS arms…"
 	case !job_done(s.target):
-		return "Reading the target…"
+		return "Reading the arms…"
 	case !s.target.ok:
-		return "The target could not be read."
+		return "The arms could not be read."
 	case arm_target_mapping().needs_review:
 		return "Check the bones of the arms: press Bones… under them."
 	}
@@ -965,7 +965,7 @@ arm_side :: proc(api: bool) {
 					request, _ := arm_request()
 					copy_text(presenters.arm_request_json(request, context.temp_allocator))
 				}
-				tip("The command needs this file for mappings that are not saved.")
+				tip("The command needs this file for bones you set and did not keep.")
 			}
 		}
 		if side_foot() {
@@ -1328,7 +1328,7 @@ arm_conversion :: proc() {
 		}
 		arm_report_list("Notes", report.notes, false)
 		if column(SPACE_1) {
-			heading("What cannot be baked")
+			heading("What the clips cannot hold")
 			if row(SPACE_2) {
 				glyph(.Info, SIZE_SMALL)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {

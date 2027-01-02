@@ -3,21 +3,22 @@ package main
 import "core:fmt"
 
 import "../domain"
+import "../presenters"
 
-// The Options tab's limb reach section (after toyxyz-blender-retargeter): the
+// The Fit tab's reach of arms and legs (after toyxyz-blender-retargeter): the
 // pass's switch and every setting of domain.Reach_Options, live.
 
 // Whether each side of the feet and hands has its own reach weights.
 @(private)
 reach_split: [2]bool
 
-// Limb reach's settings, live: each change remakes the Target preview.
+// Its settings, live: each change remakes the character's preview.
 reach_options :: proc() {
 	s := &app.retarget
 	r := &s.options.reach
 	on := .Reach in s.options.passes
 
-	if check("retarget-reach", "Limb reach", &on) {
+	if check("retarget-reach", presenters.RETARGET_PASS_LABELS[.Reach], &on) {
 		if on {
 			s.options.passes += {.Reach}
 		} else {
@@ -25,7 +26,7 @@ reach_options :: proc() {
 		}
 		options_changed()
 	}
-	tip("After the baseline, for two humanoids: the hips travel by the ratio of leg spans, each ankle follows the source's path scaled to the target, heel and ball markers stay above the floor, and the wrists can follow the source's.")
+	tip("For two bodies like a person's. The hips go as far as the legs allow, each foot goes where it went in the animation, and the hands can do the same.")
 	if !on {
 		return
 	}
@@ -34,41 +35,41 @@ reach_options :: proc() {
 		option_label("Strength", true)
 		number_field(.Reach_Strength, &r.strength, 0, 1)
 	}
-	tip("0 keeps the baseline, 1 is the full solve; between, each corrected bone is blended, keeping bone lengths.")
+	tip("0 changes nothing, 1 does all of it.")
 
 	if row() {
-		option_label("Root travel", true)
+		option_label("Travel", true)
 		travel := int(r.travel)
-		if segmented("retarget-reach-travel", {"Leg spans", "Source"}, &travel) {
+		if segmented("retarget-reach-travel", {"By the legs", "As drawn"}, &travel) {
 			r.travel = domain.Travel_Mode(travel)
 			options_changed()
 		}
 	}
-	tip("Travel along the ground scaled by the ratio of leg spans (leg plus hip width), or the source's distance in metres. In place (above) drops it.")
+	tip("By the legs: longer legs go further. As drawn: as many metres as in the animation.")
 	if row() {
-		option_label("Travel multiplier", true)
+		option_label("Travel ×", true)
 		number_field(.Reach_Travel_Multiplier, &r.travel_multiplier, 0, 4)
 	}
 	if row() {
-		option_label("Hip offset", true)
+		option_label("Hips up (m)", true)
 		number_field(.Reach_Hip_Offset, &r.hip_offset, -1, 1)
 	}
-	tip("Metres the hips are raised (negative: lowered) during the solve.")
+	tip("Lifts the hips. Less than 0 lowers them.")
 
-	// Feet, then hands: position and rotation reach, shared or per side.
+	// Feet, then hands: where and how they are turned, shared or per side.
 	limbs := [2]struct {
 		name:      string,
 		weights:   ^[2]domain.Reach_Weights,
 		fields:    [4]Number_Option,
 		help:      string,
 	} {
-		{"Feet", &r.feet, {.Reach_Foot_Position, .Reach_Foot_Rotation, .Reach_Foot_Position_R, .Reach_Foot_Rotation_R}, "Position: how closely each ankle follows the source's path scaled to the target. Rotation: how much of the mapped ankle orientation it keeps after that."},
-		{"Hands", &r.hands, {.Reach_Hand_Position, .Reach_Hand_Rotation, .Reach_Hand_Position_R, .Reach_Hand_Rotation_R}, "Position: how strongly each wrist follows the source's (0 by default). Rotation: how much of its mapped orientation it keeps."},
+		{"Feet", &r.feet, {.Reach_Foot_Position, .Reach_Foot_Rotation, .Reach_Foot_Position_R, .Reach_Foot_Rotation_R}, "Place: how closely each foot goes where it went in the animation. Turn: how much it stays turned as it was there."},
+		{"Hands", &r.hands, {.Reach_Hand_Position, .Reach_Hand_Rotation, .Reach_Hand_Position_R, .Reach_Hand_Rotation_R}, "Place: how closely each hand goes where it went in the animation, 0 for not at all. Turn: how much it stays turned as it was there."},
 	}
 	for limb, k in limbs {
 		if row() {
 			option_label(limb.name, true)
-			if check("retarget-reach-split", "Separate sides", &reach_split[k], index = u32(k)) {
+			if check("retarget-reach-split", "Left and right apart", &reach_split[k], index = u32(k)) {
 				if !reach_split[k] {
 					limb.weights[1] = limb.weights[0]
 					options_changed()
@@ -77,13 +78,12 @@ reach_options :: proc() {
 		}
 		sides := reach_split[k] ? 2 : 1
 		for side in 0 ..< sides {
-			prefix := sides == 1 ? "Position" : (side == 0 ? "Left position" : "Right position")
 			if row() {
-				option_label(prefix, true)
+				option_label(sides == 1 ? "Place" : (side == 0 ? "Left place" : "Right place"), true)
 				number_field(limb.fields[2 * side], &limb.weights[side].position, 0, 1)
 			}
 			if row() {
-				option_label(sides == 1 ? "Rotation" : (side == 0 ? "Left rotation" : "Right rotation"), true)
+				option_label(sides == 1 ? "Turn" : (side == 0 ? "Left turn" : "Right turn"), true)
 				number_field(limb.fields[2 * side + 1], &limb.weights[side].rotation, 0, 1)
 			}
 		}
@@ -94,43 +94,43 @@ reach_options :: proc() {
 	}
 
 	if row() {
-		option_label("Wrist goal", true)
+		option_label("Hands go by", true)
 		mode := int(r.hand_mode)
-		if segmented("retarget-reach-hand-mode", {"Chest", "Calibrated"}, &mode) {
+		if segmented("retarget-reach-hand-mode", {"The chest", "The way"}, &mode) {
 			r.hand_mode = domain.Hand_Reach_Mode(mode)
 			options_changed()
 		}
 	}
-	tip("The source's wrist relative to its chest, or its path scaled to the target with the elbow guided by the reference pose.")
+	tip("The chest: each hand stays where it was in front of the chest. The way: it goes the same way through the room, longer or shorter with the body.")
 
 	if row() {
-		option_label("Ankle solver", true)
+		option_label("Legs bend", true)
 		solver := r.staged ? 0 : 1
-		if segmented("retarget-reach-solver", {"Staged", "Two-bone"}, &solver) {
+		if segmented("retarget-reach-solver", {"Bit by bit", "At once"}, &solver) {
 			r.staged = solver == 0
 			options_changed()
 		}
 	}
-	tip("Staged takes small damped joint steps that keep the FK posture; the two-bone fit places the ankle geometrically.")
+	tip("Bit by bit keeps more of the pose. At once puts the foot exactly in its place.")
 	if row() {
-		option_label("Knee extension", true)
+		option_label("Soft knees", true)
 		number_field(.Reach_Knee_Extension, &r.knee_extension, 0, 1)
 	}
-	tip("Eases a leg into full extension, keeping some of the FK knee bend.")
+	tip("How softly a leg comes to its full length.")
 	if row() {
 		option_label("Knee bend", true)
 		number_field(.Reach_Knee_Bend, &r.knee_bend, 0, 1)
 	}
-	tip("An airborne leg follows the source's bend, easing into the floor correction.")
+	tip("How much a leg in the air bends as it does in the animation.")
 
-	if check("retarget-reach-floor", "Floor contact", &r.floor_contact) {
+	if check("retarget-reach-floor", "Keep feet on the floor", &r.floor_contact) {
 		options_changed()
 	}
 	if row() {
-		option_label("Contact stiffness", r.floor_contact)
+		option_label("Stiff ankle", r.floor_contact)
 		number_field(.Reach_Foot_Stiffness, &r.foot_stiffness, 0, 1)
 	}
-	tip("1 corrects the floor by moving the ankle alone; lower values also turn it to lay the sole flat.")
+	tip("1 only moves the foot. Less also turns it, so that the sole lies flat.")
 	floors := [2]struct {
 		name:   string,
 		id:     string,
@@ -138,42 +138,42 @@ reach_options :: proc() {
 		offset: ^f32,
 		field:  Number_Option,
 	} {
-		{"Source floor", "retarget-reach-source-floor", &r.source_floor, &r.source_floor_offset, .Reach_Source_Floor_Offset},
-		{"Target floor", "retarget-reach-target-floor", &r.target_floor, &r.target_floor_offset, .Reach_Target_Floor_Offset},
+		{"Animation's floor", "retarget-reach-source-floor", &r.source_floor, &r.source_floor_offset, .Reach_Source_Floor_Offset},
+		{"Character's floor", "retarget-reach-target-floor", &r.target_floor, &r.target_floor_offset, .Reach_Target_Floor_Offset},
 	}
 	for floor in floors {
 		if row() {
 			option_label(floor.name, true)
 			mode := int(floor.mode^)
-			if segmented(floor.id, {"Soles", "Origin"}, &mode) {
+			if segmented(floor.id, {"At the feet", "At zero"}, &mode) {
 				floor.mode^ = domain.Floor_Mode(mode)
 				options_changed()
 			}
 		}
 		if row() {
-			option_label(fmt.tprintf("%s offset", floor.name), true)
+			option_label("Floor up (m)", true)
 			number_field(floor.field, floor.offset, -2, 2)
 		}
 	}
-	tip("Each floor lies under that rig's lowest foot or toe joint at rest, or on its model's origin; offsets in metres raise it.")
+	tip("Where the floor is: under the feet as the file has them, or at height zero.")
 
 	markers := [2]struct {
 		name:          string,
 		marker:        ^[3]f32,
 		up, forward:   Number_Option,
 	} {
-		{"Heel marker", &r.heel_marker, .Reach_Heel_Up, .Reach_Heel_Forward},
-		{"Ball marker", &r.ball_marker, .Reach_Ball_Up, .Reach_Ball_Forward},
+		{"Heel", &r.heel_marker, .Reach_Heel_Up, .Reach_Heel_Forward},
+		{"Ball", &r.ball_marker, .Reach_Ball_Up, .Reach_Ball_Forward},
 	}
 	for m in markers {
 		if row() {
-			option_label(fmt.tprintf("%s up", m.name), r.floor_contact)
+			option_label(fmt.tprintf("%s up (m)", m.name), r.floor_contact)
 			number_field(m.up, &m.marker.y, -0.5, 0.5)
 		}
 		if row() {
-			option_label(fmt.tprintf("%s forward", m.name), r.floor_contact)
+			option_label(fmt.tprintf("%s ahead (m)", m.name), r.floor_contact)
 			number_field(m.forward, &m.marker.z, -0.5, 0.5)
 		}
 	}
-	tip("Metres added to where each foot meets the floor: the heel behind the ankle and the ball under the toe, both at the sole.")
+	tip("Moves the two points of each foot that touch the floor: the heel, and the ball behind the toes.")
 }

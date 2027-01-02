@@ -7,96 +7,7 @@ import "core:strings"
 import "../domain"
 import "../usecases"
 
-// The steps a run of passes went through, for the retargeter's header:
-// "Step 1 · Baseline", or "Steps 1–5 · Penetration pass" up to the last.
-retarget_steps_text :: proc(passes: bit_set[domain.Retarget_Pass]) -> string {
-	step_of := [domain.Retarget_Pass]int {
-		.Baseline      = 1,
-		.Reach         = 1,
-		.Egocentric    = 1,
-		.Foot_Contacts = 2,
-		.Contacts      = 4,
-		.Penetration   = 5,
-		.Patch_Match   = 6,
-		.Final_Check   = 0,
-	}
-	last := 1
-	for pass in passes {
-		last = max(last, step_of[pass])
-	}
-	if last == 1 {
-		return fmt.tprintf("Step 1 · %s", RETARGET_STEP_NAMES[1])
-	}
-	return fmt.tprintf("Steps 1–%d · %s", last, RETARGET_STEP_NAMES[last])
-}
-
-RETARGET_STEP_NAMES := [7]string {
-	"Bone mapping",
-	"Baseline",
-	"Foot contacts",
-	"Sphere proxies",
-	"Contact terms",
-	"Penetration pass",
-	"Patch matching",
-}
-
-// A threshold or weight of the retargeter, as the options panel lists it.
-Retarget_Option :: struct {
-	step:  int,
-	label: string,
-	value: string,
-	help:  string,
-}
-
-// Every threshold and weight of the spec, grouped by the step that uses it.
-RETARGET_OPTIONS := [?]Retarget_Option {
-	{3, "Spheres", "40 (8 torso, 8 per limb)", "Proxies tied to bones, same layout on both rigs"},
-	{3, "Pair distance", "10% of height", "Sphere pairs closer than this keep their offset"},
-	{3, "Solver iterations", "8", "Bone-length-preserving projection passes"},
-	{3, "Skip penetrating pairs", "On", "Pairs that already penetrate in the source are left alone"},
-	{3, "Mesh sensors", "Off (4x4 rays, 18 bones)", "Place proxies by casting rays from each bone onto the mesh"},
-	{3, "Near/far pair mix", "50%", "Share of near pairs among the compared sensor pairs"},
-	{4, "Ground band", "5% of height", "Height-above-ground term acts within this band"},
-	{4, "Sliding band", "15% of height", "Horizontal-sliding term acts within this band"},
-	{4, "Ground weight", "1.0", ""},
-	{4, "Sliding weight", "1.0", ""},
-	{4, "Repulsion weight", "0.5", "Pushes limb vertices out of the body"},
-	{4, "Attraction weight", "0.25", "Pulls near-contacts back in"},
-	{5, "Penetration pass", "Off", "Per frame, nudge joints out of remaining limb-torso penetration"},
-	{5, "Stay-close weight", "1.0", "How strongly the pass keeps to its input"},
-	{5, "Smoothing weight", "0.5", "Temporal smoothing of the nudges"},
-	{5, "Sampled vertices", "512", "Vertices tested per frame"},
-}
-
-// What an export can do, from humanoid-retargeter's feature list, with the
-// step that builds it; the ones built say which option they are.
-Retarget_Feature :: struct {
-	step:   int,
-	label:  string,
-	help:   string,
-	option: Export_Feature,
-}
-
-Export_Feature :: enum u8 {
-	// Listed, not built yet.
-	None,
-	Mirror,
-	Additive,
-}
-
-RETARGET_EXPORT_FEATURES := [?]Retarget_Feature {
-	{1, "Root motion", "Keep as authored, strip (in place) or extract", .None},
-	{1, "Looping", "From the source, or forced on or off", .None},
-	{1, "Sample rate", "Resample clips to 30 fps on import", .None},
-	{1, "IK helper bones", "Baked the way the stock Citizen clips drive them, so the default animgraph works", .None},
-	{1, "Replace existing animations", "Swap chosen clips of the output VMDL for retargeted ones", .None},
-	{1, "AnimGraph2 Citizen model", "Create a Citizen animation model and replace stock clips on AnimGraph2", .None},
-	{1, "Mirrored variants (_mirror)", "Also write a left/right-mirrored twin of every clip (Mirror under the preview does one clip)", .Mirror},
-	{1, "Additive variants (_delta)", "Also write <clip>_delta: the clip minus a reference pose, as stock delta clips are", .Additive},
-	{1, "Trim", "Cut a frame range out or keep only it, with undo, redo and restore, from Trim… under the preview; travel stays continuous across cuts", .None},
-}
-
-// The reference an additive variant subtracts, as the Export tab offers it.
+// The reference an additive variant subtracts, as the Extras tab offers it.
 ADDITIVE_REFERENCE_NAMES := [?]string{"First frame", "Rest pose", "Clip frame"}
 
 // A verdict as a heading: "Compatible with losses".
@@ -252,16 +163,16 @@ chain_span :: proc(skeleton: domain.Skeleton, chain: domain.Chain) -> string {
 
 // ---- retargeting options as words ---------------------------------------------
 
-// The pipeline's passes as the Options tab lists them.
+// The pipeline's passes as the Fit tab lists them.
 RETARGET_PASS_LABELS := [domain.Retarget_Pass]string {
-	.Baseline      = "1 · Baseline",
-	.Reach         = "1b · Limb reach (toyxyz)",
-	.Egocentric    = "1c · Egocentric arm mapping (Molla et al.)",
-	.Foot_Contacts = "2 · Foot contacts",
-	.Contacts      = "3-4 · Sphere proxies and contact terms",
-	.Patch_Match   = "6 · Patch matching, when the bodies differ",
-	.Penetration   = "5 · Penetration pass",
-	.Final_Check   = "Final check (zero penetration)",
+	.Baseline      = "Copy the pose",
+	.Reach         = "Reach as far as in the animation",
+	.Egocentric    = "Hands at the same place on the body",
+	.Foot_Contacts = "Standing feet",
+	.Contacts      = "Keep the gaps between arms, legs and body",
+	.Patch_Match   = "Build it from its own clips, for other bodies",
+	.Penetration   = "Take arms and legs out of the body",
+	.Final_Check   = "Look at the end that nothing is inside",
 }
 
 // The pipeline's passes as the CLI names them.

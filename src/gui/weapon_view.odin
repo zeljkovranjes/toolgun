@@ -447,7 +447,7 @@ weapon_canvas :: proc() {
 			case wv.first == 0:
 				hint = wv.eye_mode == 0 ? "Drag turns the eye · Shift+drag moves it · wheel moves forward" : "Drag moves the eye · wheel moves forward"
 			case Weapon_Page(s.page) == .Grip:
-				hints := [3]string{"Drag an arrow to move a hand · drag elsewhere to orbit", "Drag an arrow to move the weapon in the hand · drag elsewhere to orbit", "Drag a ring to turn the weapon in the hand · drag elsewhere to orbit"}
+				hints := [3]string{"Drag an arrow to move a hand · drag beside it to turn the view", "Drag an arrow to move the weapon in the hand · drag beside it to turn the view", "Drag a ring to turn the weapon in the hand · drag beside it to turn the view"}
 				hint = hints[clamp(wv.grip_mode, 0, 2)]
 			}
 			if hint == "" || testing && !weapon.stats_apply(session.setup.type) {
