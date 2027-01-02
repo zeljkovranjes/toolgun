@@ -5,6 +5,7 @@ import "core:math"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:unicode/utf8"
 
 import sdl "vendor:sdl3"
@@ -143,9 +144,6 @@ main_button :: proc(id: string, text: string, enabled := true) -> (activated: bo
 		if focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE)) {
 			activated = true
 		}
-	}
-	if activated {
-		ui.kept.id = 0
 	}
 	if !enabled {
 		ui.work.off = eid.id
@@ -395,8 +393,8 @@ three_lines :: proc(text: string, room: f32) -> string {
 
 // What the last run came to, over the button that made it: said in one line
 // with its mark and an X, what it noted, and the ways on. file is what was
-// made; next are the tools that can go on with it.
-result_notice :: proc(id: string, ok: bool, text: string, file := "", notes: []string = nil, next: []presenters.Tool_Part = nil) -> (closed: bool) {
+// made; next are the tools that can go on with it; saved what this save changed.
+result_notice :: proc(id: string, ok: bool, text: string, file := "", notes: []string = nil, next: []presenters.Tool_Part = nil, saved: ^usecases.Saved = nil) -> (closed: bool) {
 	if column(SPACE_1) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_2)}}) {
 			if clay.UI()({layout = {padding = {top = pxu(SPACE_1)}}}) {
@@ -446,17 +444,17 @@ result_notice :: proc(id: string, ok: bool, text: string, file := "", notes: []s
 				if link(id, "Copy path", 3, SIZE_SMALL) {
 					copy_text(file)
 				}
-				// Looked for once, when the result shows.
-				kept := &ui.kept
-				if kept.id != clay.ID(id).id || kept.file != file {
-					delete(kept.file, ui.ctx.allocator)
-					delete(kept.backup, ui.ctx.allocator)
-					kept^ = {clay.ID(id).id, strings.clone(file, ui.ctx.allocator), usecases.newest_backup(app.services, file, ui.ctx.allocator)}
+				if saved != nil && usecases.saved_over(saved) && link(id, "Put the old one back", 5, SIZE_SMALL) {
+					closed ||= usecases.save_put_back(app.services, saved)
+					sync.atomic_store(&app.project.index.wrote, true)
 				}
-				if kept.backup != "" && link(id, "Put the old one back", 5, SIZE_SMALL) {
-					if usecases.backup_put_back(app.services, file, kept.backup) {
-						closed = true
-					}
+			}
+		}
+		if saved != nil && saved.problem != "" {
+			if row(SPACE_2) {
+				glyph(.Error, SIZE_SMALL)
+				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+					label(break_long_words(saved.problem, .Regular, pxu(SIZE_SMALL), px(work_dock_width() - 2 * SPACE_3 - SIZE_SMALL - SPACE_2)), ui.theme.text, SIZE_SMALL)
 				}
 			}
 		}

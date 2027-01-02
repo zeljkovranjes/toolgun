@@ -320,6 +320,8 @@ Job :: struct {
 	// How long reading and mapping took, in milliseconds.
 	read_ms:   f64,
 	map_ms:    f64,
+	// What a save changed on the disk (JOBS_PUT_BACK).
+	saved:     usecases.Saved,
 	// What an export or append wrote, and what reading the model back found.
 	written:   usecases.Export_Result,
 	check:     usecases.Output_Check,
@@ -364,6 +366,11 @@ JOBS_THAT_WRITE :: bit_set[Job_Kind] {
 	.Hold_Save, .Ragdoll_Write, .Sway_Write, .Lod_Write, .Gibs_Write, .Converter_Write, .Material_Convert, .Unity_Import, .Unreal_Import, .Godot_Import,
 	.Asset_Check_Fix, .Asset_Check_Undo, .Shader_Write, .Face_Write, .Publish_Send, .Anim_Sounds, .Anim_Keep,
 }
+
+// Saves that can write over what is there: all of it can be put back, from the
+// notice that says what was saved.
+@(private = "file")
+JOBS_PUT_BACK :: bit_set[Job_Kind]{.Retarget_Append, .Retarget_Convert, .Retarget_Duo, .Ragdoll_Write, .Sway_Write, .Lod_Write, .Gibs_Write, .Converter_Write}
 
 @(private = "file")
 retired: [dynamic]^Job
@@ -511,6 +518,12 @@ job_run :: proc(job: ^Job) {
 	context.temp_allocator = virtual.arena_allocator(&scratch)
 	context.allocator = virtual.arena_allocator(&job.arena)
 	s := app.services
+	if job.kind in JOBS_PUT_BACK {
+		s = usecases.save_note(s, &job.saved)
+	}
+	defer if job.kind in JOBS_PUT_BACK {
+		usecases.save_noted(&job.saved)
+	}
 
 	switch job.kind {
 	case .Toolgun_Check:

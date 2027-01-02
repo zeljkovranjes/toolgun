@@ -664,7 +664,7 @@ gibs_banner :: proc() {
 		}
 		append(&notes, ..written.notes)
 	}
-	if result_notice("gibs-result", job.ok, text, file, notes[:], {.Lod, .Publish}) {
+	if result_notice("gibs-result", job.ok, text, file, notes[:], {.Lod, .Publish}, &job.saved) {
 		job_drop(&s.written)
 	} else if job.ok {
 		gibs_next(file)

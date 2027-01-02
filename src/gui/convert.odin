@@ -527,7 +527,7 @@ converter_result_banner :: proc() {
 		written := job.converter.written
 		text, file, notes = fmt.tprintf("Saved %s", presenters.convert_result(written)), written.files[0], written.notes
 	}
-	if result_notice("converter-result", job.ok, text, file, notes) {
+	if result_notice("converter-result", job.ok, text, file, notes, saved = &job.saved) {
 		job_drop(&s.written)
 	} else if !job.ok && strings.has_suffix(job.error, " already exists.") && button("converter-replace", "Replace it") {
 		converter_write_start(overwrite = true)

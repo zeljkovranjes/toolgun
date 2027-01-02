@@ -965,7 +965,7 @@ sway_result :: proc() {
 			text = fmt.tprintf("%s sways nothing now", filepath.base(file))
 		}
 	}
-	if result_notice("sway-result", job.ok, text, file, notes, {.Ragdoll, .Gibs, .Publish}) {
+	if result_notice("sway-result", job.ok, text, file, notes, {.Ragdoll, .Gibs, .Publish}, &job.saved) {
 		job_drop(&s.written)
 	}
 }

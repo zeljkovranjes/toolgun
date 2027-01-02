@@ -1012,7 +1012,7 @@ ragdoll_result :: proc() {
 			text = fmt.tprintf("Saved the ragdoll in %s", filepath.base(file))
 		}
 	}
-	if result_notice("ragdoll-result", job.ok, text, file, notes, {.Sway, .Gibs, .Anim_Check}) {
+	if result_notice("ragdoll-result", job.ok, text, file, notes, {.Sway, .Gibs, .Anim_Check}, &job.saved) {
 		job_drop(&s.written)
 	}
 }

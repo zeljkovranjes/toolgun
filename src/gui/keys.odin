@@ -86,9 +86,6 @@ act :: proc(a: Act) -> bool {
 	}
 	for k in info.keys {
 		if k.key != sdl.K_UNKNOWN && key_pressed(k.key, k.mod) {
-			if a == .Main {
-				ui.kept.id = 0
-			}
 			return true
 		}
 	}

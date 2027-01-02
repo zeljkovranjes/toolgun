@@ -1710,7 +1710,7 @@ output_result :: proc() {
 			}
 		}
 	}
-	if result_notice("retarget-result", r.failed == 0, text, w.vmdl, notes[:], {.Anim_Check}) {
+	if result_notice("retarget-result", r.failed == 0, text, w.vmdl, notes[:], {.Anim_Check}, &s.writing.saved) {
 		job_drop(&s.writing)
 		return
 	}

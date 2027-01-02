@@ -421,7 +421,7 @@ duo_output_panel :: proc() {
 				}
 			}
 		}
-		if result_notice("duo-saved", w.ok, w.ok ? "Saved both" : w.error, w.ok ? w.duo_result.slots[.A].model : "", notes[:]) {
+		if result_notice("duo-saved", w.ok, w.ok ? "Saved both" : w.error, w.ok ? w.duo_result.slots[.A].model : "", notes[:], saved = &w.saved) {
 			job_drop(&d.writing)
 		}
 	}

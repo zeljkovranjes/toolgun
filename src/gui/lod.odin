@@ -791,7 +791,7 @@ lod_result_banner :: proc() {
 		}
 		append(&notes, ..written.notes)
 	}
-	if result_notice("lod-result", job.ok, text, file, notes[:], {.Gibs, .Publish}) {
+	if result_notice("lod-result", job.ok, text, file, notes[:], {.Gibs, .Publish}, &job.saved) {
 		job_drop(&s.written)
 	}
 }

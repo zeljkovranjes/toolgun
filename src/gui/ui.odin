@@ -62,11 +62,6 @@ Ui :: struct {
 	// The one drop-down of choices that is open, and how far it was scrolled.
 	choosing:      u32,
 	choosing_menu: Choice_Menu,
-	// The result that is shown, its file and the backup of what it replaced.
-	kept:          struct {
-		id:           u32,
-		file, backup: string,
-	},
 	// The pointer's shape this frame asks for, and the one it has.
 	shape, shape_shown: sdl.SystemCursor,
 	// When the tooltip that is asked for was first asked for, and whether
