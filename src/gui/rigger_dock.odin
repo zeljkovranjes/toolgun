@@ -123,10 +123,20 @@ rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 			}
 		}
 	}
-	// The first ones put in stand last: those of no part of the body.
+	// What moves the skin, or holds what does. The rest are s&box's own helpers.
+	moves := make([]bool, count + 1, context.temp_allocator)
+	if rig != nil {
+		for i := count; i > 0; i -= 1 {
+			moves[i] ||= rig.bones[i - 1].deform
+			if moves[i] {
+				moves[rig.bones[i - 1].parent + 1] = true
+			}
+		}
+	}
+	// The first ones put in stand last: the helpers, folded away.
 	for k in 0 ..< 2 * count {
 		i := count - k % count
-		if rig != nil && (rig.bones[i - 1].role == "") != (k < count) || rig == nil && k < count {
+		if rig != nil && moves[i] == (k < count) || rig == nil && k < count {
 			continue
 		}
 		n := &nodes[i]
@@ -150,8 +160,7 @@ rigger_tree_prepare :: proc(tree: ^Rigger_Tree, rig: ^domain.Rig_Generated) {
 			n.text = strings.clone(presenters.rig_role_label(n.role))
 			n.search = strings.to_lower(fmt.tprintf("%s %s %s %s", n.text, n.role, name, presenters.ROLE_GROUP_NAMES[n.group]))
 		}
-		// Bones of no part of the body, as s&box's own helpers, are folded away.
-		n.closed = rig != nil && n.role == ""
+		n.closed = rig != nil && !moves[i]
 		n.next = nodes[n.parent].first
 		nodes[n.parent].first = i
 	}

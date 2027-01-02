@@ -366,6 +366,10 @@ check :: proc(w: ^Watch, window: clay.BoundingBox, controls: map[u32]bool, scale
 				continue
 			}
 			if is_line(a, scale) || is_line(b, scale) {
+				// The playhead of a time line passes its words.
+				if at := bar_of(w, i, scale); at >= 0 && at == bar_of(w, j, scale) && w.nodes[at].box.height > 25 * scale {
+					continue
+				}
 				line, other := is_line(a, scale) ? a : b, is_line(a, scale) ? b : a
 				both := both_in(line.seen, other.seen)
 				if !is_line(other, scale) && both.width > .4 && both.height > .4 {
