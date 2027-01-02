@@ -241,7 +241,7 @@ foot_work :: proc(id, text: string, done, total: int) -> (stop: bool) {
 			}
 			label(line, ui.theme.text, SIZE_SMALL, wrap = .None)
 		}
-		stop = link(id, "Stop", size = SIZE_SMALL)
+		stop = link(id, "Stop", size = SIZE_SMALL) || act_cancel()
 		act_tip(clay.ID(id), .Close)
 	}
 	progress_bar(total > 1 ? done * 1000 / total : -1)
@@ -328,6 +328,20 @@ menu_panel :: proc(opener: clay.ElementId, right := false) -> clay.ElementDeclar
 	}
 }
 
+// One thing to do in a menu, over its whole width.
+menu_item :: proc(id, text: string) -> (activated: bool) {
+	eid := clay.ID(id)
+	focused := focusable(eid)
+	activated = clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER) || key_pressed(sdl.K_SPACE))
+	row := list_row(eid, false)
+	row.layout.sizing.height = fixed(ROW_HEIGHT)
+	row.border = action_focus(focused)
+	if clay.UI(eid)(row) {
+		label(text, ui.theme.text, SIZE_SMALL, wrap = .None)
+	}
+	return
+}
+
 work_tree_toggle :: proc() {
 	ui.work.tree = true
 }
@@ -366,19 +380,21 @@ workspace_frame :: proc(delta: f32) {
 	ui.play_next = false
 	if clay.UI(clay.ID("workstation"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 		if ui.kind == .Main {
-			ui.inert = modal || app.self_update.open || finder_shown()
-			project_moving()
+			if _, go := under(modal || app.self_update.open || finder_shown()); go {
+				project_moving()
+			}
 		}
 		w.tree = false
-		ui.inert = finder_shown()
-		if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
-			window_content()
+		if _, go := under(finder_shown()); go {
+			if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+				window_content()
+			}
 		}
 		if ui.window != nil && w.message != "" && !w.said && w.level != .None {
-			ui.inert = modal
-			work_footer()
+			if _, go := under(modal); go {
+				work_footer()
+			}
 		}
-		ui.inert = false
 		finder_popup()
 	}
 	ui.again ||= tree != w.tree
@@ -430,10 +446,14 @@ work_file :: proc(path: string, otherwise := "") {
 	eid := clay.ID("work-file")
 	if clay.UI(eid)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}, clip = {horizontal = true}}) {
 		name := path != "" ? filepath.base(path) : otherwise
+		// The tip is about the name, not about the empty room beside it.
+		named := clay.ID("work-file", 1)
 		if room := element_width(eid); name != "" && room > 0 {
-			label(elide_middle(name, .Regular, pxu(SIZE_BODY), room), path != "" ? t.text : t.text_muted, wrap = .None)
+			if clay.UI(named)({layout = {sizing = {fit(), fit()}}}) {
+				label(elide_middle(name, .Regular, pxu(SIZE_BODY), room), path != "" ? t.text : t.text_muted, wrap = .None)
+			}
 		}
-		if path != "" && hovered(eid) {
+		if path != "" && hovered(named) {
 			tooltip(path)
 		}
 	}

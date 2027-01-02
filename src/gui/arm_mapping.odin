@@ -270,83 +270,83 @@ arm_mapping_popup :: proc() {
 		popup_close()
 		return
 	}
-	ui.inert = popup.picker != 0 || popup.saving != nil
-	if key_pressed(sdl.K_ESCAPE) {
-		popup_close()
-		return
-	}
-	name := popup.file < 0 ? fmt.tprintf("Target: %s", filepath.base(app.arm.target_path)) : fmt.tprintf("Source: %s", filepath.base(app.arm.files[popup.file].path))
-	_, _, palm_error := popup_hands()
-	if clay.UI(clay.ID("arm-mapping-overlay"))({
-		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_3)},
-		floating = {attachTo = .Root, zIndex = 50},
-		backgroundColor = t.background,
-	}) {
-		if clay.UI(clay.ID("arm-mapping"))({
-			layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
-			backgroundColor = t.surface,
-			border = {color = t.divider, width = clay.BorderOutside(1)},
+	if _, go := under(popup.picker != 0 || popup.saving != nil); go {
+		if key_pressed(sdl.K_ESCAPE) {
+			popup_close()
+			return
+		}
+		name := popup.file < 0 ? fmt.tprintf("Target: %s", filepath.base(app.arm.target_path)) : fmt.tprintf("Source: %s", filepath.base(app.arm.files[popup.file].path))
+		_, _, palm_error := popup_hands()
+		if clay.UI(clay.ID("arm-mapping-overlay"))({
+			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_3)},
+			floating = {attachTo = .Root, zIndex = 50},
+			backgroundColor = t.background,
 		}) {
-			if clay.UI()({
-				layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_3, 0), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
-				border = {color = t.divider, width = {bottom = 1}},
+			if clay.UI(clay.ID("arm-mapping"))({
+				layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom},
+				backgroundColor = t.surface,
+				border = {color = t.divider, width = clay.BorderOutside(1)},
 			}) {
-				heading("Hand mapping")
-				if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
-					label(elide(name, .Regular, pxu(SIZE_SMALL), ui.width - px(396), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
-				}
-				label(fmt.tprintf("%d bones", len(rig.bones)), t.text_muted, SIZE_SMALL, .Regular, .None)
-				arm_mapping_chip(popup.made)
-			}
-			if popup.error != "" || palm_error != "" || popup.save_error != "" || popup.saved != "" || len(popup.made.issues) > 0 {
-				if clay.UI(clay.ID("arm-mapping-messages"))({
-					layout = {sizing = {grow(), clay.SizingFit({max = min(px(144), ui.height / 4)})}, layoutDirection = .TopToBottom},
-					clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+				if clay.UI()({
+					layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_3, 0), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
+					border = {color = t.divider, width = {bottom = 1}},
 				}) {
-					problems := [3]string{popup.error, palm_error, popup.save_error}
-					for problem in problems {
-						if problem != "" {
-							arm_banner(.Error, problem)
+					heading("Hand mapping")
+					if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
+						label(elide(name, .Regular, pxu(SIZE_SMALL), ui.width - px(396), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
+					}
+					label(fmt.tprintf("%d bones", len(rig.bones)), t.text_muted, SIZE_SMALL, .Regular, .None)
+					arm_mapping_chip(popup.made)
+				}
+				if popup.error != "" || palm_error != "" || popup.save_error != "" || popup.saved != "" || len(popup.made.issues) > 0 {
+					if clay.UI(clay.ID("arm-mapping-messages"))({
+						layout = {sizing = {grow(), clay.SizingFit({max = min(px(144), ui.height / 4)})}, layoutDirection = .TopToBottom},
+						clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+					}) {
+						problems := [3]string{popup.error, palm_error, popup.save_error}
+						for problem in problems {
+							if problem != "" {
+								arm_banner(.Error, problem)
+							}
+						}
+						if popup.saved != "" {
+							arm_banner(.Success, fmt.tprintf("Saved rig preset: %s", popup.saved))
+						}
+						for issue in popup.made.issues {
+							text := issue.message
+							if side, has := issue.side.?; has {
+								text = fmt.tprintf("%s: %s", domain.HAND_SIDE_NAMES[side], text)
+							}
+							arm_banner(popup.made.needs_review ? .Warning : .Info, text)
 						}
 					}
-					if popup.saved != "" {
-						arm_banner(.Success, fmt.tprintf("Saved rig preset: %s", popup.saved))
-					}
-					for issue in popup.made.issues {
-						text := issue.message
-						if side, has := issue.side.?; has {
-							text = fmt.tprintf("%s: %s", domain.HAND_SIDE_NAMES[side], text)
-						}
-						arm_banner(popup.made.needs_review ? .Warning : .Info, text)
+				}
+				if clay.UI(clay.ID("arm-mapping-body"))({layout = {sizing = {grow(), grow()}}}) {
+					for side in domain.Hand_Side {
+						hand_column(rig, side)
 					}
 				}
-			}
-			if clay.UI(clay.ID("arm-mapping-body"))({layout = {sizing = {grow(), grow()}}}) {
-				for side in domain.Hand_Side {
-					hand_column(rig, side)
-				}
-			}
-			if clay.UI()({
-				layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-				border = {color = t.divider, width = {top = 1}},
-			}) {
-				usable := !popup.dirty && popup.error == "" && palm_error == "" && popup.saving == nil
-				if button("arm-mapping-save", popup.saving != nil ? "Saving…" : "Save rig preset", enabled = usable) || usable && key_pressed(sdl.K_S, CTRL) {
-					popup_save()
-				}
-				label("Ctrl+S", t.text_muted, SIZE_SMALL, wrap = .None)
-				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if button("arm-mapping-cancel", "Cancel", enabled = popup.saving == nil) {
-					popup_close()
-				}
-				if button("arm-mapping-use", "Use mapping", .Primary, enabled = usable) || usable && (act(.Main)) {
-					popup_apply(false)
-					popup_close()
+				if clay.UI()({
+					layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+					border = {color = t.divider, width = {top = 1}},
+				}) {
+					usable := !popup.dirty && popup.error == "" && palm_error == "" && popup.saving == nil
+					if button("arm-mapping-save", popup.saving != nil ? "Saving…" : "Save rig preset", enabled = usable) || usable && key_pressed(sdl.K_S, CTRL) {
+						popup_save()
+					}
+					label("Ctrl+S", t.text_muted, SIZE_SMALL, wrap = .None)
+					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+					if button("arm-mapping-cancel", "Cancel", enabled = popup.saving == nil) {
+						popup_close()
+					}
+					if button("arm-mapping-use", "Use mapping", .Primary, enabled = usable) || usable && (act(.Main)) {
+						popup_apply(false)
+						popup_close()
+					}
 				}
 			}
 		}
 	}
-	ui.inert = false
 	bone_picker_list(rig)
 }
 

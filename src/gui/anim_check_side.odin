@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -105,8 +106,8 @@ anim_clips_panel :: proc() {
 			if clay.UI()({layout = {sizing = {fixed(38), fit()}, childAlignment = {x = .Right}}}) {
 				label(known && row.note == "" ? fmt.tprintf("%.1f s", row.length) : "", t.text_muted, SIZE_SMALL, wrap = .None)
 			}
-			if hovered(clay.ID("anim-clip", u32(i) + 1)) {
-				tooltip(known && row.note != "" ? row.note : clips[clip].name, .Regular)
+			if known && row.note != "" && hovered(clay.ID("anim-clip", u32(i) + 1)) {
+				tooltip(row.note, .Regular)
 			}
 		}
 	}
@@ -121,23 +122,24 @@ anim_clips_panel :: proc() {
 @(private = "file")
 anim_finds_make :: proc() {
 	s := &app.anim_check
-	if s.finds_of == s.ordered {
+	of := [2]int{s.counted, s.ordered}
+	// It holds still under the pointer while clips are checked.
+	if s.finds_of == of || s.checking != nil && len(s.finds) > 0 && hovered(clay.ID("anim-problem")) {
 		return
 	}
-	s.finds_of = s.ordered
+	s.finds_of = of
 	clear(&s.finds)
-	for kind in domain.Anim_Kind {
-		for clip in s.order {
-			if s.counts[clip].faults + s.counts[clip].warnings == 0 {
-				break
-			}
-			for f, k in anim_findings(clip) {
-				if f.kind == kind && f.severity != .Note {
-					append(&s.finds, Anim_Find{clip, k, kind})
-				}
+	for clip in s.order {
+		if s.counts[clip].faults + s.counts[clip].warnings == 0 {
+			continue
+		}
+		for f, k in anim_findings(clip) {
+			if f.severity != .Note {
+				append(&s.finds, Anim_Find{clip, k, f.kind})
 			}
 		}
 	}
+	slice.stable_sort_by(s.finds[:], proc(a, b: Anim_Find) -> bool {return a.kind < b.kind})
 }
 
 @(private = "file")
@@ -165,7 +167,7 @@ anim_problems_panel :: proc() {
 		}
 	}
 	of := List_Of {
-		count = len(s.finds), version = u64(s.finds_of),
+		count = len(s.finds), version = u64(s.finds_of[0] + s.finds_of[1]),
 		name = proc(_: rawptr, i: int) -> string {return anim_session().source.clips[app.anim_check.finds[i].clip].name},
 		group = proc(_: rawptr, i: int) -> string {return presenters.ANIM_KIND_HEADS[app.anim_check.finds[i].kind]},
 		head = anim_problem_head,
@@ -181,11 +183,15 @@ anim_problems_panel :: proc() {
 		if list_entry(&v, i) {
 			f := anim_find_of(int(i))
 			anim_dot(anim_color(f.severity))
+			name := anim_session().source.clips[s.finds[i].clip].name
 			if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 				room := px(LIST_WIDTH - 2 * SPACE_3 - 32)
-				name := anim_session().source.clips[s.finds[i].clip].name
 				label(elide_middle(name[cut:], .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
-				label(elide(presenters.anim_finding_short(f, anim_row_fps(s.finds[i].clip)), .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
+				short := presenters.anim_finding_short(f, anim_row_fps(s.finds[i].clip))
+				label(elide(short, .Regular, pxu(SIZE_SMALL), room), t.text_muted, SIZE_SMALL, wrap = .None)
+			}
+			if hovered(clay.ID("anim-problem", u32(i) + 1)) {
+				tooltip(fmt_tprint(name, ": ", presenters.anim_finding_said(f, anim_row_fps(s.finds[i].clip))), .Regular)
 			}
 		}
 	}
@@ -222,16 +228,18 @@ anim_next_text :: proc() -> string {
 	return fmt.tprintf("Show the problems (%d)", len(s.finds))
 }
 
-anim_next_problem :: proc() {
+// by is 1 for the next one and -1 for the one before.
+anim_next_problem :: proc(by := 1) {
 	s := &app.anim_check
 	anim_finds_make()
-	if len(s.finds) == 0 {
+	n := len(s.finds)
+	if n == 0 {
 		return
 	}
-	next := 0
+	next := by > 0 ? 0 : n - 1
 	for f, i in s.finds {
 		if f.clip == s.clip && f.index == s.finding {
-			next = (i + 1) % len(s.finds)
+			next = (i + by + n) % n
 			break
 		}
 	}
@@ -259,7 +267,7 @@ anim_problem_head :: proc(_: rawptr, first: int) {
 		anim_say(..changes)
 	}
 	if hovered(clay.ID("anim-meant-all", u32(kind))) {
-		tooltip("It is supposed to be like this: leaves it out in these clips from now on. Undo brings it back.", .Regular)
+		tooltip(len(s.find_list.filter.text) > 0 ? "It is supposed to be like this: leaves it out in all these clips from now on, those the search hides too. Undo brings it back." : "It is supposed to be like this: leaves it out in these clips from now on. Undo brings it back.", .Regular)
 	}
 }
 
@@ -305,20 +313,22 @@ anim_side :: proc(docked: bool) {
 			}
 		}
 		if side_foot() {
-			if s.acts.open == .None {
+			if s.acts.open != .None && !s.changed {
+				anim_act_foot()
+			} else {
 				foot_state(busy = s.checking != nil || s.bodying != nil)
 			}
 			if s.changed {
 				if main_button("anim-again", "Check again") {
 					anim_check_again()
 				}
-			} else {
+			} else if s.acts.open == .None {
 				anim_actions()
 				wrong := 0
 				for c in s.counts {
 					wrong += c.faults + c.warnings
 				}
-				if wrong > 0 && s.acts.open == .None && main_button("anim-next", anim_next_text(), enabled = s.checking == nil) {
+				if wrong > 0 && main_button("anim-next", anim_next_text(), enabled = s.checking == nil) {
 					anim_next_problem()
 				}
 			}
@@ -449,11 +459,14 @@ anim_finding_row :: proc(f: domain.Anim_Finding, index: int, fps, inset: f32) {
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 			room := px(work_dock_width() - 2 * SPACE_3 - 3 * SPACE_1 - 12 - inset)
-			text := presenters.anim_finding_text(f, fps)
+			text := presenters.anim_finding_said(f, fps)
 			if chosen {
 				label(break_long_words(text, .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL)
 			} else {
-				label(elide(presenters.anim_finding_short(f, fps), .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
+				label(elide(inset > 0 ? presenters.anim_finding_short(f, fps) : presenters.anim_finding_line(f, fps), .Regular, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, wrap = .None)
+				if hovered(id) {
+					tooltip(text, .Regular)
+				}
 			}
 		}
 	}

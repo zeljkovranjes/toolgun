@@ -66,6 +66,7 @@ disclosure :: proc(id, text: string, closed: ^bool, remember := true) -> bool {
 	if remember && closed^ != was {
 		gui_set(fold_setting(id), closed^ ? "closed" : "open")
 	}
+	ui.explains = eid
 	v := control_motion(eid, hovered(eid), !closed^)
 	if clay.UI(eid)({
 		layout = {sizing = {grow(), fixed(SECTION_HEIGHT)}, childAlignment = {y = .Center}, childGap = pxu(SPACE_2)},

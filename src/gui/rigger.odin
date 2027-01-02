@@ -1496,7 +1496,7 @@ rigger_frame :: proc() {
 		ui.scrubbing, s.dock.point_scrub = 0, 0
 		rigger_undo(false)
 		clear(&s.redo)
-	case ui.scrubbing == 0 && ui.work.editing == 0 && key_pressed(sdl.K_ESCAPE):
+	case ui.scrubbing == 0 && ui.work.editing == 0 && act_cancel():
 		switch {
 		case s.loading != nil || s.working != nil || s.saving != nil:
 			rigger_cancel()
@@ -1986,13 +1986,12 @@ rigger_facing_panel :: proc(idle: bool) {
 				choices[i] = presenters.rig_up_label(up)
 			}
 			selected := int(s.up)
-			inert := ui.inert
-			ui.inert ||= !idle
-			if choice_menu(&s.up_menu, "rigger-up", &s.up_open, choices[:], &selected, rigger_field_width()) && int(s.up) != selected {
-				s.aim = .None
-				rigger_turn(domain.Rig_Up(selected), s.facing)
+			if _, go := under(!idle); go {
+				if choice_menu(&s.up_menu, "rigger-up", &s.up_open, choices[:], &selected, rigger_field_width()) && int(s.up) != selected {
+					s.aim = .None
+					rigger_turn(domain.Rig_Up(selected), s.facing)
+				}
 			}
-			ui.inert = inert
 			tip("Turns a character that lies down upright.")
 		}
 	}
@@ -2110,7 +2109,8 @@ points_page :: proc() {
 			}
 			tip("With the thumb. Auto counts them.")
 		}
-		if hands_detected(w) && s.fingers[side] < 0 {
+		// That there are none is said below.
+		if hands_detected(w) && s.fingers[side] < 0 && finger_count(side) > 0 {
 			muted(fmt.tprintf("%s found", presenters.plural(finger_count(side), "finger", "fingers")), SIZE_SMALL)
 		}
 	}
@@ -2292,21 +2292,13 @@ creature_template_editor :: proc(busy: bool) {
 	}
 }
 
-// Undo, redo and detect again.
+// Detect again. Undo and Redo are in the bar at the top.
 @(private = "file")
 edit_row :: proc() {
 	s := &app.rigger
 	busy := s.working != nil || s.saving != nil
-	if row(SPACE_1) {
-		if button("rigger-undo", "Undo", enabled = (len(s.undo) > 0 || rigger_can_turn_back(false)) && !busy) {
-			rigger_undo(false)
-		}
-		if button("rigger-redo", "Redo", enabled = (len(s.redo) > 0 || rigger_can_turn_back(true)) && !busy) {
-			rigger_undo(true)
-		}
-		if button("rigger-detect-again", "Detect again", enabled = !busy) {
-			rigger_reset()
-		}
+	if button("rigger-detect-again", "Detect again", enabled = !busy) {
+		rigger_reset()
 	}
 }
 
@@ -2507,7 +2499,7 @@ issues_list :: proc(report: domain.Rig_Validation_Report) {
 		rigger_look_at(report.issues[order[selected]].role)
 	}
 	if changed {
-		rigger_reveal(clay.ID("rigger-inspector", u32(Rigger_Step.Rig)), clay.ID("rigger-issue", u32(selected)))
+		rigger_reveal(clay.ID("rigger-inspector", u32(rigger_page(.Rig))), clay.ID("rigger-issue", u32(selected)))
 	}
 	if clay.UI(list_id)({
 		layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom},
@@ -2731,18 +2723,17 @@ rigger_place :: proc() {
 		problem, at = "", .None
 	}
 	changed := false
-	inert := ui.inert
-	ui.inert ||= s.saving != nil
-	if property_row("Name") {
-		changed = field("rigger-name", &s.name, "character_rigged", invalid = at == .File_Name)
-	}
-	if property_row("Folder") {
-		changed = suggest_field("rigger-folder", &s.folder, .Folder, "Where it goes", needs = false) || changed
-		if button("rigger-choose-folder", "…") {
-			dialog_open_folder(.Rigger_Folder, field_text(&s.folder))
+	if _, go := under(s.saving != nil); go {
+		if property_row("Name") {
+			changed = field("rigger-name", &s.name, "character_rigged", invalid = at == .File_Name)
+		}
+		if property_row("Folder") {
+			changed = suggest_field("rigger-folder", &s.folder, .Folder, "Where it goes", needs = false) || changed
+			if button("rigger-choose-folder", "…") {
+				dialog_open_folder(.Rigger_Folder, field_text(&s.folder))
+			}
 		}
 	}
-	ui.inert = inert
 	if changed {
 		rigger_forget_save()
 		rigger_check_start()

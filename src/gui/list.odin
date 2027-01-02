@@ -27,8 +27,9 @@ List :: struct {
 	filter:  Field,
 	// What is shown, top to bottom: an entry, or a group's head as -1 - group.
 	shown:   [dynamic]i32,
+	// What was found, in groups that are folded too, one group after another.
+	found:   [dynamic]i32,
 	groups:  [dynamic]List_Group,
-	matches: int,
 	// What that was worked out for.
 	made:    struct {
 		count:   int,
@@ -42,6 +43,8 @@ List :: struct {
 	folds:   int,
 	// Where a range with Shift begins.
 	anchor:  int,
+	// The row the keys are on where nothing is chosen, only ticked.
+	cursor:  int,
 	// The chosen one is brought into sight.
 	reveal:  bool,
 	last:    int,
@@ -54,7 +57,8 @@ List :: struct {
 
 List_Group :: struct {
 	name:  string,
-	count: int,
+	// Its entries in List.found.
+	from, count: int,
 	first: i32,
 }
 
@@ -99,6 +103,8 @@ List_View :: struct {
 	ticks:    bool,
 	// An entry was asked for twice, or with Enter.
 	pressed:  int,
+	// Nothing is chosen in it: a click on a row ticks it.
+	ticks_only: bool,
 	below:    int,
 	tall:     f32,
 }
@@ -134,18 +140,24 @@ list_make :: proc(l: ^List, of: ^List_Of) {
 	}
 	allocator := ui.ctx.allocator
 	if l.shown == nil {
-		l.shown, l.groups = make([dynamic]i32, allocator), make([dynamic]List_Group, allocator)
-		l.folded = make(map[string]bool, allocator)
-		l.anchor = -1
+		l.shown, l.found, l.groups = make([dynamic]i32, allocator), make([dynamic]i32, allocator), make([dynamic]List_Group, allocator)
+		if l.folded == nil {
+			l.folded = make(map[string]bool, allocator)
+		}
+		l.anchor, l.cursor = -1, -1
 	}
 	l.reveal ||= l.made.needle != made.needle || l.made.version != made.version || l.made.count != made.count
+	if l.made.version != made.version || l.made.count != made.count {
+		// Another list: a range with Shift does not begin in the old one.
+		l.anchor, l.cursor = -1, -1
+	}
 	l.made = made
 	clear(&l.shown)
+	clear(&l.found)
 	for g in l.groups {
 		delete(g.name, allocator)
 	}
 	clear(&l.groups)
-	l.matches = 0
 	words := strings.fields(needle, context.temp_allocator)
 	if of.group == nil {
 		for i in 0 ..< of.count {
@@ -153,7 +165,7 @@ list_make :: proc(l: ^List, of: ^List_Of) {
 				append(&l.shown, i32(i))
 			}
 		}
-		l.matches = len(l.shown)
+		append(&l.found, ..l.shown[:])
 		return
 	}
 	at := make(map[string]int, context.temp_allocator)
@@ -171,10 +183,10 @@ list_make :: proc(l: ^List, of: ^List_Of) {
 			at[l.groups[g].name] = g
 		}
 		append(&members[g], i32(i))
-		l.matches += 1
 	}
 	for &g, k in l.groups {
-		g.count, g.first = len(members[k]), members[k][0]
+		g.from, g.count, g.first = len(l.found), len(members[k]), members[k][0]
+		append(&l.found, ..members[k][:])
 		if g.name != "" {
 			append(&l.shown, i32(-1 - k))
 			// What is searched for is not hidden by a fold.
@@ -199,11 +211,8 @@ list_row_of :: proc(l: ^List, entry: int) -> int {
 
 @(private = "file")
 list_ticks_set :: proc(v: ^List_View, on: bool) {
-	words := strings.fields(strings.to_lower(field_text(&v.list.filter), context.temp_allocator), context.temp_allocator)
-	for i in 0 ..< v.count {
-		if (v.skip == nil || !v.skip(v.data, i)) && (len(words) == 0 || list_fits(&v.of, i, words)) {
-			v.tick(v.data, i)^ = on
-		}
+	for i in v.list.found {
+		v.tick(v.data, int(i))^ = on
 	}
 	v.ticks = true
 }
@@ -232,9 +241,10 @@ list_open :: proc(id: string, l: ^List, of: List_Of, selected: ^int = nil, most:
 				for i in 0 ..< of.count {
 					on += of.tick(of.data, i)^ ? 1 : 0
 				}
+				// Those of a folded group are, too: its head says how many it has.
 				in_sight := 0
-				for s in l.shown {
-					in_sight += s >= 0 && of.tick(of.data, int(s))^ ? 1 : 0
+				for i in l.found {
+					in_sight += of.tick(of.data, int(i))^ ? 1 : 0
 				}
 				text := fmt.tprintf("%d of %d ticked", on, of.count)
 				if searched && on > in_sight {
@@ -242,18 +252,19 @@ list_open :: proc(id: string, l: ^List, of: List_Of, selected: ^int = nil, most:
 				}
 				muted(text, SIZE_SMALL)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if in_sight < l.matches && link(id, searched ? fmt.tprintf("Tick these %d", l.matches) : "Tick all", 0xF0001, SIZE_SMALL) {
+				if in_sight < len(l.found) && link(id, searched ? fmt.tprintf("Tick these %d", len(l.found)) : "Tick all", 0xF0001, SIZE_SMALL) {
 					list_ticks_set(&v, true)
 				}
 				if in_sight > 0 && link(id, "None", 0xF0002, SIZE_SMALL) {
 					list_ticks_set(&v, false)
 				}
 			} else {
-				muted(fmt.tprintf("%d of %d", l.matches, of.count), SIZE_SMALL)
+				muted(fmt.tprintf("%d of %d", len(l.found), of.count), SIZE_SMALL)
 			}
 		}
 	}
-	at := selected != nil ? selected^ : -1
+	v.ticks_only = selected == nil && of.tick != nil
+	at := selected != nil ? selected^ : l.cursor
 	if ui.focus == clay.ID(field_id).id && len(l.shown) > 0 && (key_pressed(sdl.K_DOWN) || key_pressed(sdl.K_RETURN)) {
 		focus_on(v.eid)
 		if list_row_of(l, at) < 0 {
@@ -297,6 +308,9 @@ list_open :: proc(id: string, l: ^List, of: List_Of, selected: ^int = nil, most:
 	if selected != nil && at != selected^ && at >= 0 {
 		selected^ = at
 		v.changed = true
+	}
+	if selected == nil {
+		l.cursor = at
 	}
 	v.selected = at
 	if at != l.last {
@@ -406,22 +420,15 @@ list_entry :: proc(v: ^List_View, entry: i32, marked := false) -> bool {
 		if clay.UI(id)(decl) {
 			rail_icon(folded && len(l.filter.text) == 0 ? .Right : .Down, t.text_muted, 10)
 			if v.tick != nil {
+				// Of those the search finds, as are the ones it ticks.
+				members := l.found[g.from:][:g.count]
 				all := true
-				members := 0
-				for i in int(g.first) ..< v.count {
-					if members >= g.count {
-						break
-					}
-					if v.group(v.data, i) == g.name {
-						members += 1
-						all &&= v.tick(v.data, i)^
-					}
+				for i in members {
+					all &&= v.tick(v.data, int(i))^
 				}
 				if check(fmt_tprint(v.id, "-group-tick"), "", &all, index = u32(-1 - entry)) {
-					for i in 0 ..< v.count {
-						if v.group(v.data, i) == g.name && (v.skip == nil || !v.skip(v.data, i)) {
-							v.tick(v.data, i)^ = all
-						}
+					for i in members {
+						v.tick(v.data, int(i))^ = all
 					}
 					v.ticks = true
 				}
@@ -446,19 +453,22 @@ list_entry :: proc(v: ^List_View, entry: i32, marked := false) -> bool {
 	if clicked(id) && !(v.tick != nil && hovered(tick)) {
 		focus_on(v.eid)
 		held := sdl.GetModState()
+		a, b := list_row_of(l, l.anchor), list_row_of(l, i)
 		switch {
-		case v.tick != nil && held & sdl.KMOD_SHIFT != {} && l.anchor >= 0:
-			a, b := list_row_of(l, l.anchor), list_row_of(l, i)
+		case v.tick != nil && held & sdl.KMOD_SHIFT != {} && a >= 0:
 			for row in min(a, b) ..= max(a, b) {
 				if row >= 0 && l.shown[row] >= 0 {
 					v.tick(v.data, int(l.shown[row]))^ = true
 				}
 			}
 			v.ticks = true
-		case v.tick != nil && held & (sdl.KMOD_CTRL + sdl.KMOD_GUI) != {}:
+		case v.ticks_only || v.tick != nil && held & (sdl.KMOD_CTRL + sdl.KMOD_GUI) != {}:
 			on := v.tick(v.data, i)
 			on^ = !on^
 			v.ticks, l.anchor = true, i
+			if v.ticks_only {
+				l.cursor, l.last = i, i
+			}
 		case:
 			l.anchor = i
 			v.changed ||= v.selected != i
@@ -468,7 +478,8 @@ list_entry :: proc(v: ^List_View, entry: i32, marked := false) -> bool {
 			}
 		}
 	}
-	decl := list_row(id, i == v.selected || marked)
+	chosen := i == v.selected && (!v.ticks_only || v.focused && ui.keyed)
+	decl := list_row(id, chosen || marked)
 	decl.layout.sizing.height = fixed(v.height)
 	decl.layout.childGap = pxu(SPACE_2)
 	clay._OpenElementWithId(id)
@@ -489,6 +500,10 @@ list_entry_end :: proc(open: bool) {
 }
 
 list_fold :: proc(l: ^List, name: string, folded: bool) {
+	if l.folded == nil {
+		// Before it was ever shown.
+		l.folded = make(map[string]bool, ui.ctx.allocator)
+	}
 	if folded {
 		if name not_in l.folded {
 			l.folded[strings.clone(name, ui.ctx.allocator)] = true

@@ -1268,10 +1268,11 @@ ragdoll_bodies_panel :: proc() {
 	}
 	of := list_of(r.bodies[:], "body", "bodies")
 	if v, open := list_open("ragdoll-body", &s.bodies, of, &s.selected); open {
+		cut := list_shared_start(&of)
 		for i in v.rows {
 			if list_entry(&v, i) {
 				b := &r.bodies[i]
-				list_name(&v, i, b.name, fmt.tprintf("%.1f kg", b.mass))
+				list_name(&v, i, b.name[cut:], fmt.tprintf("%.1f kg", b.mass))
 			}
 		}
 		list_shut(&v)
@@ -1295,10 +1296,11 @@ ragdoll_hitboxes_panel :: proc() {
 	at := ragdoll_hitbox()
 	of := List_Of{count = len(r.hitboxes), version = u64(uintptr(raw_data(r.hitboxes))), name = proc(_: rawptr, i: int) -> string {return app.ragdoll.ragdoll.hitboxes[i].key}, one = "hitbox", many = "hitboxes"}
 	if v, open := list_open("ragdoll-hitbox", &s.boxes, of, &at); open {
+		cut := list_shared_start(&of)
 		for i in v.rows {
 			if list_entry(&v, i) {
 				h := &r.hitboxes[i]
-				list_name(&v, i, h.key, h.surface)
+				list_name(&v, i, h.key[cut:], h.surface)
 			}
 		}
 		list_shut(&v)

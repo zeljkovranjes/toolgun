@@ -733,7 +733,9 @@ sway_play_strip :: proc() {
 			names[i] = r.name
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow({max = px(240)}), fit()}}}) {
-			if suggest_field("sway-clip-filter", &p.filter, .Own, p.motion == .Clip && p.name != "" ? p.name : "Any clip", names) {
+			_ = suggest_field("sway-clip-filter", &p.filter, .Own, p.motion == .Clip && p.name != "" ? p.name : "Any clip", names)
+			// A name can be the beginning of another: it plays once it is chosen.
+			if suggest_taken() || ui.focus == clay.ID("sway-clip-filter").id && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER)) {
 				for r in rows {
 					if r.name == field_text(&p.filter) {
 						sway_play_row(r)

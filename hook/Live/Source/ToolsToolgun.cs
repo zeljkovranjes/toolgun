@@ -760,7 +760,7 @@ public static class ToolgunTools
 		"--no-backup", "--no-cache", "--no-floor-contact", "--no-footsteps", "--no-graph", "--no-grip", "--no-hitboxes", "--no-ik", "--no-lods",
 		"--no-motion-extraction", "--no-names", "--no-presets", "--no-ragdoll", "--no-source-tracks", "--no-travel", "--no-travel-scale", "--overwrite",
 		"--proportion-trick-source", "--prove", "--quarantine-shared", "--ragdoll", "--reach", "--reencode", "--replace", "--replace-ragdoll", "--reverse",
-		"--save", "--save-contract", "--scale-auto", "--stats-auto", "--stock-download", "--strip-rig", "--summary", "--sway", "--target", "--timing",
+		"--save", "--save-contract", "--scale-auto", "--split-clips", "--stats-auto", "--stock-download", "--strip-rig", "--summary", "--sway", "--target", "--timing",
 		"--tris", "--tune", "--undo", "--vmdl", "--weapon-compatible", "--write", "--yes", "--z-up"
 	];
 

@@ -407,15 +407,13 @@ stock_has_character :: proc() -> bool {
 	return rig_source(&s.rigs[.Target]) != nil && !s.target_default
 }
 
-// The character, or the clip as it is while the character's is being made.
+// The character, once any clip was put on it: it goes on with that one while the
+// next is being made. Only before the first the clip is seen on the body it
+// comes from.
 stock_view :: proc() {
 	s := &app.retarget
-	ready := rig_source(&s.rigs[.Target]) != nil && s.preview == nil && s.preview_shown != nil && s.preview_shown.ok && s.rigs[.Source].clip_job == nil
-	if ready || rig_source(&s.rigs[.Source]) == nil && rig_source(&s.rigs[.Target]) != nil {
-		s.side = .Target
-	} else {
-		s.side = .Source
-	}
+	onto := rig_source(&s.rigs[.Target]) != nil && (preview_clip() != nil || rig_source(&s.rigs[.Source]) == nil)
+	s.side = onto ? .Target : .Source
 }
 
 // The list: on the left, or in the settings where there is no room for both.
@@ -425,7 +423,7 @@ stock_list :: proc() {
 	if row() {
 		heading("Stock clips")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if close_button("stock-close") || p.open && !ui.inert && act(.Close) {
+		if close_button("stock-close") {
 			stock_picker_close()
 			return
 		}

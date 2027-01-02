@@ -266,7 +266,7 @@ send_poll :: proc() {
 		job_drop(&s.sending)
 	}
 	switch movie_look(&s.link, SEND_PATIENCE) {
-	case .None, .Added:
+	case .None, .Added, .Applied:
 	case .Switched:
 		s.sent = false
 	case .Answered:

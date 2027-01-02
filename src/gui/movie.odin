@@ -37,6 +37,8 @@ Movie_Link :: struct {
 	// asked to add to the one that is open; and the list of the project's movies.
 	movie:      string,
 	joining:    bool,
+	// It was asked to put what it shows into the movie.
+	applying:   bool,
 	movie_open: bool,
 	movie_list: Choice_Menu,
 	// The projects opened in Toolgun that were seen.
@@ -58,6 +60,8 @@ Movie_Answer :: enum {
 	Switched,
 	// The character is in the movie now.
 	Added,
+	// What it shows is in the movie now, or why not in answer.
+	Applied,
 }
 
 movie_open :: proc(m: ^Movie_Link, window: Window) {
@@ -83,7 +87,7 @@ movie_project_known :: proc() -> string {
 
 // Another project was opened in Toolgun while the window was open and idle.
 movie_project_follow :: proc(m: ^Movie_Link, busy: bool) -> (directory: string, changed: bool) {
-	if busy || m.asked != "" || m.movie != "" {
+	if busy || m.applying || m.asked != "" || m.movie != "" {
 		return "", false
 	}
 	directory, changed = project_follow(&m.followed)
@@ -102,6 +106,7 @@ movie_project_set :: proc(m: ^Movie_Link, path: string) -> bool {
 		for text in ([]^string{&m.request, &m.asked, &m.movie}) {
 			hold_put_text(text, "", m.window)
 		}
+		m.applying = false
 	}
 	hold_put_text(&m.root, root, m.window)
 	hold_put_text(&m.note, "", m.window)
@@ -120,6 +125,15 @@ movie_ask :: proc(m: ^Movie_Link, folder: string, send := false) -> bool {
 	hold_put_text(&m.asked, ok ? folder : "", m.window)
 	m.asked_at = sdl.GetTicks()
 	hold_put_text(&m.movie, "", m.window)
+	return ok
+}
+
+// Asks s&box to put what it shows for a character into the movie.
+movie_apply :: proc(m: ^Movie_Link, folder: string) -> bool {
+	request, ok := usecases.hold_ask_apply(app.services, folder, context.temp_allocator)
+	hold_put_text(&m.request, ok ? request : "", m.window)
+	m.applying = ok
+	m.asked_at = sdl.GetTicks()
 	return ok
 }
 
@@ -179,12 +193,15 @@ movie_look :: proc(m: ^Movie_Link, patience: u64) -> Movie_Answer {
 			ui.again = true
 		}
 	case answered:
+		applied := m.applying
+		m.applying = false
 		hold_put_text(&m.asked, "", m.window)
 		hold_put_text(&m.request, "", m.window)
 		ui.again = true
-		return .Answered
-	case m.asked != "" && now - m.asked_at > patience:
+		return applied ? .Applied : .Answered
+	case (m.asked != "" || m.applying) && now - m.asked_at > patience:
 		usecases.hold_ask_back(app.services, m.root, m.request)
+		m.applying = false
 		hold_put_text(&m.asked, "", m.window)
 		ui.again = true
 		return .Silent

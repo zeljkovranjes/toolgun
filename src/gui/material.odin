@@ -731,7 +731,7 @@ material_side :: proc() {
 	}
 	selection := s.selected >= 0
 	// A search narrows down what is set together.
-	searched := len(s.list.filter.text) > 0 && s.list.matches > 1
+	searched := len(s.list.filter.text) > 0 && len(s.list.found) > 1
 	if !searched && s.inspector == 2 {
 		s.inspector = 0
 	}
@@ -739,7 +739,7 @@ material_side :: proc() {
 		if side_scroll("material-settings") {
 			if selection {
 				material_preview_panel(work_dock_width() - 2 * SPACE_3)
-				scopes := [3]string{"All of them", "Only this one", searched ? fmt.tprintf("These %d", s.list.matches) : ""}
+				scopes := [3]string{"All of them", "Only this one", searched ? fmt.tprintf("These %d", len(s.list.found)) : ""}
 				_ = choices("material-scope", scopes[:searched ? 3 : 2], &s.inspector)
 			}
 			switch {

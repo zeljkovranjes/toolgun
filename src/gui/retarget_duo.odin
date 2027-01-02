@@ -163,10 +163,10 @@ duo_problem :: proc() -> string {
 	for side in domain.Duo_Side {
 		slot := &d.slots[side]
 		if strings.trim_space(field_text(&slot.source)) == "" {
-			return fmt.tprintf("Slot %s needs a source.", presenters.DUO_SIDE_NAMES[side])
+			return fmt.tprintf("Character %s has no animation yet.", presenters.DUO_SIDE_NAMES[side])
 		}
 		if !slot.self && strings.trim_space(field_text(&slot.target)) == "" {
-			return fmt.tprintf("Slot %s needs a target.", presenters.DUO_SIDE_NAMES[side])
+			return fmt.tprintf("Choose whom %s moves onto.", presenters.DUO_SIDE_NAMES[side])
 		}
 	}
 	return ""
@@ -379,7 +379,7 @@ duo_slot_panel :: proc(side: domain.Duo_Side) {
 				}
 			}
 		case job != nil:
-			muted(fmt.tprintf("%s, %d clip(s)", filepath.base(job.path), len(job.source.clips)), SIZE_SMALL)
+			muted(fmt.tprintf("%s, %s", filepath.base(job.path), presenters.plural(len(job.source.clips), "clip", "clips")), SIZE_SMALL)
 		}
 		if row() {
 			_ = check(fmt.tprintf("duo-self-%s", name), "Keep original motion", &slot.self, index = index)

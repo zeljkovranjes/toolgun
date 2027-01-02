@@ -770,9 +770,13 @@ sway_frame :: proc() {
 		sway_write_start()
 	}
 	sway_soft_keys()
-	inert := ui.inert
-	ui.inert ||= sway_soft_held()
-	defer ui.inert = inert
+	if _, go := under(sway_soft_held()); go {
+		sway_body()
+	}
+}
+
+@(private = "file")
+sway_body :: proc() {
 	t := ui.theme
 	if clay.UI(clay.ID("sway-root"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}, backgroundColor = t.background}) {
 		sway_header()

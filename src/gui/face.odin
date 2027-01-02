@@ -517,7 +517,7 @@ face_frame :: proc() {
 		copy_text(face_command())
 	case act(.Main):
 		face_write_start()
-	case key_pressed(sdl.K_ESCAPE):
+	case s.dragging ? key_pressed(sdl.K_ESCAPE) : s.marker >= 0 && act_cancel():
 		if s.dragging {
 			s.dragging, s.stale = false, true
 		}

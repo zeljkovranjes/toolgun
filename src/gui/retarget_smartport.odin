@@ -271,7 +271,7 @@ smartport_frame :: proc() {
 				}
 			}
 			if clay.UI(clay.ID("smart-port-body"))({
-				layout = {sizing = {grow(), grow()}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+				layout = {sizing = {grow(), grow()}, padding = {right = pxu(SPACE_2)}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
 				smartport_outcome()
@@ -519,21 +519,19 @@ smartport_actions :: proc(running: bool) {
 	if !running && p.job != nil && p.job.ok {
 		current, last := smartport_request(), &p.job.smartport_request
 		if current.target == last.target && current.folder == last.folder && current.name == last.name {
-			problem = "Exported. Choose a new name for another copy."
+			problem = "Saved. Choose a new name for another copy."
 		}
 	}
-	if row() {
-		enabled := !running && problem == ""
-		if button("smart-port-go", "Export new VMDL", .Primary, enabled = enabled) || enabled && act(.Main) {
-			smartport_go()
+	if problem != "" {
+		muted(break_long_words(problem, .Regular, pxu(SIZE_SMALL), px(SMARTPORT_WIDTH - 2 * SPACE_3)), SIZE_SMALL)
+	}
+	if running {
+		if button("smart-port-cancel", "Cancel") {
+			job_drop(&p.job)
 		}
-		if running {
-			if button("smart-port-cancel", "Cancel") {
-				job_drop(&p.job)
-			}
-		}
-		if problem != "" {
-			muted(problem, SIZE_SMALL)
-		}
+		return
+	}
+	if main_button("smart-port-go", "Save new model", enabled = problem == "") {
+		smartport_go()
 	}
 }

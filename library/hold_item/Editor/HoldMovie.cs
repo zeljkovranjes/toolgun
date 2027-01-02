@@ -314,6 +314,9 @@ public sealed class HoldMovie
 		}
 	}
 
+	/// <summary>Puts what is shown into the movie, as Movie Maker's own Apply does.</summary>
+	public void Apply() => Try( () => Call( (object)_mode, "CommitChanges" ) );
+
 	/// <summary>Takes back what was shown, to show something else.</summary>
 	public void Restart()
 	{

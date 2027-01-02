@@ -299,7 +299,7 @@ anim_view_panel :: proc() {
 	draw^ = Anim_Draw{}
 	if clay.UI(clay.ID("anim-viewport"))({
 		layout = {sizing = {grow(), grow()}},
-		backgroundColor = ui.dragging && !hovered(clay.ID("anim-clips")) ? t.selection : t.viewport,
+		backgroundColor = ui.dragging && !hovered(clay.ID("anim-clip")) ? t.selection : t.viewport,
 		clip = {horizontal = true, vertical = true},
 	}) {
 		if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {}

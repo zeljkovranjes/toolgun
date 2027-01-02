@@ -445,10 +445,11 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 			window_close(w.kind)
 		}
 	case .WINDOW_MOUSE_LEAVE:
-		if !w.down {
-			w.pointer = {-1, -1}
-		}
+		// What was dragged out of the window ends where it was let go: the
+		// pointer goes once a frame has seen that.
+		w.left = true
 	case .MOUSE_MOTION:
+		w.left = false
 		w.pointer = {event.motion.x * w.density, event.motion.y * w.density}
 	case .MOUSE_BUTTON_DOWN:
 		if event.button.button == 1 {
@@ -563,15 +564,20 @@ measure_window :: proc(w: ^Ui) {
 
 // Declares a window as it is now and has it placed.
 lay_out :: proc(w: ^Ui, delta: f32) -> (commands: clay.ClayArray(clay.RenderCommand)) {
-	// One notch of the wheel moves a panel by about three rows. Clay
-	// multiplies the delta it is given by ten.
-	WHEEL_STEP :: 60
-	CLAY_WHEEL_GAIN :: 10
 	clay.SetCurrentContext(w.clay)
 	clay.SetLayoutDimensions({w.width, w.height})
-	clay.SetPointerState(w.pointer, w.down)
-	clay.UpdateScrollContainers(false, {w.wheel.x, w.wheel.y} * px(WHEEL_STEP) / CLAY_WHEEL_GAIN, delta)
+	// The middle of the pixel: on the line between two rows it would be over both.
+	clay.SetPointerState(w.pointer + .5, w.down)
+	if w.pressed {
+		clear(&w.pressed_on)
+		over := clay.GetPointerOverIds()
+		for id in over.internalArray[:over.length] {
+			append(&w.pressed_on, id.id)
+		}
+	}
+	clay.UpdateScrollContainers(false, {}, delta)
 
+	scroll_wheel()
 	scroll_bars_drag()
 	focus_frame_begin()
 	w.text_field = false
@@ -637,6 +643,10 @@ window_frame :: proc(w: ^Ui) {
 	w.pressed, w.released, w.wheel = false, false, {}
 	clear(&w.keys)
 	strings.builder_reset(&w.typed)
+	if w.left && !w.down {
+		w.left, w.again = false, true
+		w.pointer = {-1, -1}
+	}
 }
 
 window_content :: proc() {

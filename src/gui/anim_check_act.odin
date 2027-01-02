@@ -1,7 +1,6 @@
 package main
 
 import "core:fmt"
-import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -51,7 +50,7 @@ Anim_Acts :: struct {
 ACT_NAMES := [Anim_Act]string{.None = "", .Weight = "Fix balance", .Film = "Film", .Sounds = "Sounds"}
 
 @(private = "file")
-ACT_TITLES := [Anim_Act]string{.None = "", .Weight = "Fix the weight", .Film = "Make a film", .Sounds = "Steps and sounds"}
+ACT_TITLES := [Anim_Act]string{.None = "", .Weight = "Fix balance", .Film = "Make a film", .Sounds = "Steps and sounds"}
 
 @(private = "file")
 ACT_TIPS := [Anim_Act]string {
@@ -131,7 +130,6 @@ anim_act_clips :: proc(job: ^Job, a: ^Anim_Acts) {
 anim_weight_panel :: proc(a: ^Anim_Acts) {
 	t := ui.theme
 	body := anim_session().body
-	idle := a.mending == nil && (a.keeping == nil || job_done(a.keeping))
 	if row() {
 		label("Strength", t.text_muted, SIZE_SMALL, wrap = .None)
 		if v, changed := slider("anim-strength", a.strength); changed {
@@ -139,39 +137,27 @@ anim_weight_panel :: proc(a: ^Anim_Acts) {
 		}
 		label(fmt.tprintf("%3.0f %%", a.strength * 100), t.text_muted, SIZE_SMALL, .Regular, .None)
 	}
-	text := strings.trim_space(field_text(&a.kilos))
-	kilos, is_number := strconv.parse_f32(text)
-	valid := text == "" || is_number && kilos > 0
+	load, valid := anim_load_said(a)
 	if row() {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
 			label("Carries", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
-		_ = field("anim-load", &a.kilos, "0", invalid = !valid, width = 72)
+		_ = field("anim-load", &a.kilos, "0", invalid = !valid && load == "", width = 72)
 		label("kg", t.text_muted, SIZE_SMALL, wrap = .None)
 	}
-	carrier := ""
-	if text != "" {
+	if strings.trim_space(field_text(&a.kilos)) != "" {
 		choices := make([dynamic]string, context.temp_allocator)
-		for hand in body.hands[:min(len(body.hands), 3)] {
+		for hand in body.hands[:min(len(body.hands), ANIM_HANDS)] {
 			append(&choices, hand.slot)
 		}
 		hands := len(choices)
 		append(&choices, "Bone")
-		a.carrier = min(a.carrier, hands)
 		if hands > 0 {
 			_ = segmented("anim-carrier", choices[:], &a.carrier)
 		}
-		if a.carrier < hands {
-			carrier = body.skeleton.bones[body.hands[a.carrier].bone].name
-		} else {
-			carrier = strings.trim_space(field_text(&a.bone))
-			known := domain.find_bone(body.skeleton, carrier) >= 0
-			valid &&= known
+		if a.carrier >= hands {
 			_ = suggest_field("anim-carrier-bone", &a.bone, .Own, "The bone that carries it", anim_bone_names())
 		}
-	}
-	if button("anim-mend", a.mending != nil ? "Working…" : "Try it", enabled = idle && valid && anim_take_shown() != nil) {
-		anim_mend_start(text == "" ? "" : fmt.tprintf("%s@%s", text, carrier))
 	}
 	if a.mended == nil {
 		return
@@ -204,25 +190,135 @@ anim_weight_panel :: proc(a: ^Anim_Acts) {
 	}
 	muted(fmt.tprintf("Weight that nothing bears: %.0f %%, now %.0f %%", m.before.lack_p95 * 100, m.after.lack_p95 * 100), SIZE_SMALL)
 	muted(fmt.tprintf("The body moves %s at most", presenters.distance_text(domain.anim_mm(body, m.moved))), SIZE_SMALL)
-	if a.keeping != nil && job_done(a.keeping) {
-		if a.keeping.ok {
-			severity(.Success, "Kept", SIZE_SMALL)
-			for file in a.keeping.anim.kept {
-				muted(break_long_words(filepath.base(file), .Regular, pxu(SIZE_SMALL), px(240)), SIZE_SMALL)
+}
+
+// Hands offered by name to carry something.
+@(private = "file")
+ANIM_HANDS :: 3
+
+// What the body is said to carry, as the mending takes it; "" for nothing.
+@(private = "file")
+anim_load_said :: proc(a: ^Anim_Acts) -> (load: string, valid: bool) {
+	text := strings.trim_space(field_text(&a.kilos))
+	if text == "" {
+		return "", true
+	}
+	if kilos, is_number := strconv.parse_f32(text); !is_number || kilos <= 0 {
+		return "", false
+	}
+	body := anim_session().body
+	hands := min(len(body.hands), ANIM_HANDS)
+	a.carrier = min(a.carrier, hands)
+	carrier := ""
+	if a.carrier < hands {
+		carrier = body.skeleton.bones[body.hands[a.carrier].bone].name
+	} else {
+		carrier = strings.trim_space(field_text(&a.bone))
+		valid = domain.find_bone(body.skeleton, carrier) >= 0
+		return fmt.tprintf("%s@%s", text, carrier), valid
+	}
+	return fmt.tprintf("%s@%s", text, carrier), true
+}
+
+// Under the settings of what is open: how far it is, what came of it, and its
+// button.
+anim_act_foot :: proc() {
+	s := &app.anim_check
+	a := &s.acts
+	switch a.open {
+	case .None:
+	case .Weight:
+		if kept := a.keeping; kept != nil && job_done(kept) {
+			file := len(kept.anim.kept) > 0 ? kept.anim.kept[0] : ""
+			name := kept.ok ? kept.reads[0].anim.mended.clip.name : ""
+			if result_notice("anim-kept", kept.ok, kept.ok ? fmt.tprintf("Saved %s%s", name, usecases.ANIM_BALANCED) : kept.error, file, kept.anim.notes) {
+				job_drop(&a.keeping)
 			}
 		}
-		anim_act_said(a.keeping)
-		if a.keeping.ok {
+		busy := a.keeping != nil && !job_done(a.keeping)
+		foot_state(busy = a.mending != nil || busy)
+		load, valid := anim_load_said(a)
+		switch {
+		case a.mending != nil:
+			if foot_work("anim-mend-stop", "Looking for a better pose", 0, 0) {
+				job_drop(&a.mending)
+			}
+		case a.mended != nil && a.mended.ok && a.mended.anim.load == load && a.mended.anim.strength == a.strength && a.mended.anim.mended.changed:
+			if main_button("anim-keep", busy ? "Saving…" : "Keep", enabled = !busy && a.keeping == nil) {
+				anim_keep_start()
+			}
+			tip(anim_session().source.kind == .VMDL ? "Adds it to the model beside the drawn one, with _balanced behind its name. The model is backed up." : "Writes it to a new file beside the model.")
+		case:
+			if main_button("anim-mend", "Try it", enabled = valid && !busy && anim_take_shown() != nil) {
+				anim_mend_start(load)
+			}
+		}
+	case .Film:
+		if a.filming != nil {
+			// What was made so far stays, and is told when the clip is through.
+			names, stopping := a.filming.anim.names, usecases.progress_cancelled(&a.filming.progress)
+			text := stopping ? "Stopping after this clip" : "Filming it"
+			if len(names) > 1 {
+				text = stopping ? "Stopping after clip" : "Filming clip"
+			}
+			if foot_work("anim-film-stop", text, sync.atomic_load(&a.filming.anim.done), len(names)) {
+				usecases.progress_cancel(&a.filming.progress)
+			}
 			return
 		}
+		if filmed := a.filmed; filmed != nil {
+			films := filmed.anim.films
+			text := len(films) > 0 ? fmt.tprintf("%s saved", presenters.plural(len(films), "film", "films")) : filmed.error != "" ? filmed.error : "No film was made"
+			if result_notice("anim-filmed", len(films) > 0, text, len(films) > 0 ? films[0].path : "", filmed.anim.notes) {
+				job_drop(&a.filmed)
+			}
+		}
+		if a.views == {} || a.outputs == {} {
+			work_status(a.views == {} ? "Choose a side to film from." : "Choose what to save.")
+		}
+		foot_state()
+		if main_button("anim-film-make", "Film into a folder…", enabled = a.views != {} && a.outputs != {}) {
+			dialog_open_folder(.Anim_Check_Film)
+		}
+	case .Sounds:
+		if written := a.written; written != nil {
+			w := &written.anim.heard
+			text := !written.ok ? written.error : w.backup == "" ? "The model has them already" : fmt.tprintf("Saved %s", presenters.plural(w.events, "event", "events"))
+			notes := make([dynamic]string, context.temp_allocator)
+			for name, kind in ([domain.Anim_Event_Kind][2]string{.Step = {"step", "steps"}, .Land = {"landing", "landings"}, .Hit = {"hit", "hits"}}) {
+				if w.silent[kind] > 0 {
+					append(&notes, fmt.tprintf("%s without a sound left out", presenters.plural(w.silent[kind], name[0], name[1])))
+				}
+			}
+			append(&notes, ..written.anim.notes)
+			if result_notice("anim-sounds-written", written.ok, text, written.ok ? written.path : "", notes[:]) {
+				job_drop(&a.written)
+			}
+		}
+		can := anim_session().source.kind == .VMDL
+		valid := anim_sounds_valid(a)
+		switch {
+		case !can:
+			work_status("They are written into a .vmdl: save the model as one first.")
+		case !valid:
+			work_status("A sound is a .sound file.", .Error)
+		}
+		foot_state(busy = a.writing != nil)
+		if main_button("anim-sounds-write", a.writing == nil ? "Save in the model" : "Saving…", enabled = a.writing == nil && can && valid) {
+			anim_sounds_start(a)
+		}
 	}
-	busy := a.keeping != nil && !job_done(a.keeping)
-	if main_button("anim-keep", busy ? "Saving…" : "Keep", enabled = !busy) {
-		anim_keep_start()
+}
+
+@(private = "file")
+anim_sounds_valid :: proc(a: ^Anim_Acts) -> bool {
+	for &f in a.sounds {
+		path := strings.trim_space(field_text(&f))
+		if path != "" && !strings.has_suffix(path, ".sound") {
+			return false
+		}
 	}
-	if hovered(clay.ID("anim-keep")) {
-		tooltip(anim_session().source.kind == .VMDL ? "Adds it to the model beside the drawn one, with _balanced behind its name. The model is backed up." : "Writes it to a new file beside the model.", .Regular)
-	}
+	return true
 }
 
 @(private = "file")
@@ -274,7 +370,6 @@ anim_mended_drop :: proc() {
 
 @(private = "file")
 anim_film_panel :: proc(a: ^Anim_Acts) {
-	t := ui.theme
 	idle := a.filming == nil
 	_ = choices("anim-act-clips", {"This clip", "All clips"}, &a.all, enabled = idle)
 	if row(SPACE_2) {
@@ -296,41 +391,6 @@ anim_film_panel :: proc(a: ^Anim_Acts) {
 	if row(SPACE_2) {
 		_ = check("anim-film-marks", "Show what is wrong on it", &a.marks, enabled = idle)
 	}
-	if !idle {
-		done, all := sync.atomic_load(&a.filming.anim.done), max(len(a.filming.anim.names), 1)
-		progress_bar(done * 1000 / all)
-		if row() {
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				label(fmt.tprintf("Filming %d of %d", min(done + 1, all), all), t.text_muted, SIZE_SMALL, wrap = .None)
-			}
-			if link("anim-film-stop", "Stop", size = SIZE_SMALL) {
-				// What was made so far stays, and is told when the clip is through.
-				usecases.progress_cancel(&a.filming.progress)
-			}
-		}
-		return
-	}
-	if a.views == {} || a.outputs == {} {
-		muted(a.views == {} ? "Choose a side to film from." : "Choose what to save.", SIZE_SMALL)
-	}
-	if main_button("anim-film-make", "Film into a folder…", enabled = a.views != {} && a.outputs != {}) {
-		dialog_open_folder(.Anim_Check_Film)
-	}
-	if a.filmed == nil {
-		return
-	}
-	j := &a.filmed.anim
-	if len(j.films) > 0 {
-		if row() {
-			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				severity(.Success, presenters.plural(len(j.films), "film made", "films made"), SIZE_SMALL)
-			}
-			if link("anim-film-show", "Open folder", size = SIZE_SMALL) {
-				open_path(j.request.to)
-			}
-		}
-	}
-	anim_act_said(a.filmed)
 }
 
 @(private = "file")
@@ -347,14 +407,11 @@ anim_sounds_panel :: proc(a: ^Anim_Acts) {
 		muted(fmt.tprintf("%s · %s · %s", presenters.plural(count[.Step], "step", "steps"), presenters.plural(count[.Land], "landing", "landings"), presenters.plural(count[.Hit], "hit", "hits")), SIZE_SMALL)
 	}
 	if anim_session().source.kind != .VMDL {
-		muted("Open the model's .vmdl to write them into it.", SIZE_SMALL)
 		return
 	}
-	valid := true
 	for &f, kind in a.sounds {
 		path := strings.trim_space(field_text(&f))
 		good := path == "" || strings.has_suffix(path, ".sound")
-		valid &&= good
 		if row() {
 			if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
 				label(EVENT_NAMES[kind], t.text_muted, SIZE_SMALL, wrap = .None)
@@ -366,29 +423,6 @@ anim_sounds_panel :: proc(a: ^Anim_Acts) {
 			}
 		}
 	}
-	if !valid {
-		severity(.Error, "A sound is a .sound file.", SIZE_SMALL)
-	}
-	if main_button("anim-sounds-write", idle ? "Save in the model" : "Saving…", enabled = idle && valid) {
-		anim_sounds_start(a)
-	}
-	if a.written == nil {
-		return
-	}
-	w := &a.written.anim.heard
-	if a.written.ok {
-		severity(.Success, w.backup == "" ? "The model has them already" : fmt.tprintf("%s written", presenters.plural(w.events, "event", "events")), SIZE_SMALL)
-		if w.backup != "" {
-			muted(fmt.tprintf("Backup: %s", break_long_words(filepath.base(w.backup), .Regular, pxu(SIZE_SMALL), px(200))), SIZE_SMALL)
-		}
-		if w.silent[.Land] > 0 {
-			muted(fmt.tprintf("%s without a sound left out", presenters.plural(w.silent[.Land], "landing", "landings")), SIZE_SMALL)
-		}
-		if w.silent[.Hit] > 0 {
-			muted(fmt.tprintf("%s without a sound left out", presenters.plural(w.silent[.Hit], "hit", "hits")), SIZE_SMALL)
-		}
-	}
-	anim_act_said(a.written)
 }
 
 // What a job could not do, and what else it says.

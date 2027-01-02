@@ -1,5 +1,6 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
@@ -27,6 +28,8 @@ Anim_Row :: struct {
 	fps:      f32,
 	// Why it was not checked, or "".
 	note:     string,
+	// Where it does not join others: there once the whole check is done.
+	joins:    []domain.Anim_Finding,
 }
 
 // What an animation check job takes and gives.
@@ -34,11 +37,9 @@ Anim_Job :: struct {
 	// Files with more clips, then the model read with them.
 	files:    []string,
 	session:  usecases.Anim_Session,
-	// The check: done rows are whole, one after another; the joins are there
-	// when the job is.
+	// The check: done rows are whole but for their joins, one after another.
 	rows:     []Anim_Row,
 	done:     int,
-	joins:    []domain.Anim_Finding,
 	// A clip to play, by its place among the model's, and its balance.
 	clip:     int,
 	take:     domain.Anim_Take,
@@ -114,14 +115,18 @@ Anim_Check_State :: struct {
 	order:    [dynamic]int,
 	// What they were made of: the check, how far it was, and the contract.
 	made_of:  [3]u64,
-	// The list holds still under the pointer; it is put in order after.
+	// The list holds still under the pointer and while clips are checked; it is
+	// put in order after.
 	unsorted: bool,
+	// Goes up with the counts.
+	counted:  int,
 	list:       List,
 	// Raised when the clips are put in another order.
 	ordered:    int,
-	// What is wrong in all clips, by what it is, and the order it was made for.
+	// What is wrong in all clips, by what it is, and the counts and the order it
+	// was made for.
 	finds:      [dynamic]Anim_Find,
-	finds_of:   int,
+	finds_of:   [2]int,
 	find_list:  List,
 	more:       [domain.Anim_Kind]int,
 	// Only clips with something wrong: 0 for all.
@@ -346,50 +351,60 @@ anim_check_run :: proc(job: ^Job, s: usecases.Services) {
 	session := job.reads[0].anim.session
 	clips := session.source.clips
 	j.rows = make([]Anim_Row, len(clips))
-	// A clip's skin is as large as all the rest and is needed for its own check
-	// only; the poses are kept for the joins.
-	clip_arena, poses: virtual.Arena
-	defer virtual.arena_destroy(&clip_arena)
-	defer virtual.arena_destroy(&poses)
-	takes := make([dynamic]domain.Anim_Take, 0, len(clips), virtual.arena_allocator(&poses))
-	which := make([dynamic]int, 0, len(clips), virtual.arena_allocator(&poses))
-	keep :: proc(findings: []domain.Anim_Finding) -> []domain.Anim_Finding {
-		out := slice.clone(findings)
+	out := context.allocator
+	keep :: proc(findings: []domain.Anim_Finding, allocator: runtime.Allocator) -> []domain.Anim_Finding {
+		out := slice.clone(findings, allocator)
 		for &f in out {
-			f.clip, f.part, f.other = strings.clone(f.clip), strings.clone(f.part), strings.clone(f.other)
+			f.clip, f.part, f.other = strings.clone(f.clip, allocator), strings.clone(f.part, allocator), strings.clone(f.other, allocator)
 		}
 		return out
 	}
-	for &row, i in j.rows {
+	// The reader has one clip at a time; only the poses are kept, for the joins.
+	poses: virtual.Arena
+	_ = virtual.arena_init_growing(&poses)
+	defer virtual.arena_destroy(&poses)
+	takes := make([dynamic]domain.Anim_Take, 0, len(clips), virtual.arena_allocator(&poses))
+	which := make([dynamic]int, 0, len(clips), virtual.arena_allocator(&poses))
+	all := make([]int, len(clips), virtual.arena_allocator(&poses))
+	for &i, k in all {
+		i = k
+	}
+	reader: usecases.Anim_Reader
+	usecases.anim_reader_start(&reader, s, session, all, allocator = out)
+	defer usecases.anim_reader_end(&reader)
+	for {
 		if usecases.progress_cancelled(&job.progress) {
 			return
 		}
-		virtual.arena_free_all(&clip_arena)
-		{
-			results := context.allocator
-			context.allocator = virtual.arena_allocator(&clip_arena)
-			take, note, ok := anim_take_of(s, session, i)
-			if ok {
-				take.rule.ignore = {}
-				found := domain.anim_check(session.body, take)
-				context.allocator = results
-				row = {findings = keep(found), fps = take.clip.fps, length = f32(max(take.clip.frames - 1, 0)) / take.clip.fps}
-				append(&takes, domain.Anim_Take {
-					clip  = {name = take.clip.name, frames = take.clip.frames, fps = take.clip.fps},
-					rule  = take.rule,
-					loops = take.loops,
-					world = slice.clone(take.world, virtual.arena_allocator(&poses)),
-				})
-				append(&which, i)
-			} else {
-				row.note = strings.clone(note, results)
-			}
+		take, at, more := usecases.anim_next(&reader)
+		// Those it left out lie before it, a note for each.
+		for i := j.done; i < (more ? at : len(clips)); i += 1 {
+			j.rows[i].note = reader.notes[i - len(takes)]
 		}
-		free_all(context.temp_allocator)
-		sync.atomic_store(&j.done, i + 1)
-		wake()
+		if !more {
+			break
+		}
+		take.rule.ignore = {}
+		{
+			context.allocator, context.temp_allocator = reader.room, reader.room
+			checked := usecases.anim_check_clip(&reader, take, at)
+			j.rows[at] = {findings = keep(checked.found, out), fps = checked.fps, length = f32(max(checked.frames - 1, 0)) / checked.fps}
+			append(&takes, usecases.anim_poses(take, virtual.arena_allocator(&poses)))
+			append(&which, at)
+		}
+		sync.atomic_store(&j.done, at + 1)
 	}
-	j.joins = keep(domain.anim_joins(session.body, takes[:], context.temp_allocator))
+	sync.atomic_store(&j.done, len(clips))
+	// A clip's joins lie together.
+	joins := keep(domain.anim_joins(session.body, takes[:], context.temp_allocator), out)
+	for from := 0; from < len(joins); {
+		to := from + 1
+		for to < len(joins) && joins[to].take == joins[from].take {
+			to += 1
+		}
+		j.rows[which[joins[from].take]].joins = joins[from:to]
+		from = to
+	}
 	job.ok = true
 }
 
@@ -526,12 +541,8 @@ anim_findings :: proc(clip: int) -> []domain.Anim_Finding {
 			}
 		}
 	}
-	if s.checked != nil && .Join not_in meant {
-		for f in s.checked.anim.joins {
-			if f.clip == name {
-				append(&found, f)
-			}
-		}
+	if s.checked != nil && .Join not_in meant && clip < len(s.checked.anim.rows) {
+		append(&found, ..s.checked.anim.rows[clip].joins)
 	}
 	slice.stable_sort_by(found[:], proc(a, b: domain.Anim_Finding) -> bool {
 		return a.severity != b.severity ? a.severity > b.severity : anim_over(a) > anim_over(b)
@@ -545,8 +556,8 @@ anim_over :: proc(f: domain.Anim_Finding) -> f32 {
 }
 
 // Counts the clips' findings anew when the check came on or the user said
-// something, and puts the list in order: what is wrong first, then as the model
-// has them, and what could not be checked last.
+// something. Once all are checked it puts the list in order: what is wrong
+// first, then as the model has them, and what could not be checked last.
 @(private = "file")
 anim_count :: proc() {
 	s := &app.anim_check
@@ -566,10 +577,16 @@ anim_count :: proc() {
 	of := [3]u64{serial, done, s.said}
 	if of != s.made_of || len(s.counts) != len(clips) {
 		s.made_of, s.unsorted = of, true
+		s.counted += 1
 		resize(&s.counts, len(clips))
 		for c, i in clips {
 			s.counts[i] = {}
 			meant := anim_meant(c.name)
+			if s.checked != nil && .Join not_in meant && i < len(s.checked.anim.rows) {
+				for f in s.checked.anim.rows[i].joins {
+					anim_count_add(&s.counts[i], f)
+				}
+			}
 			if row, ok := anim_row(i); ok {
 				s.counts[i].skipped = row.note != ""
 				for f in row.findings {
@@ -579,23 +596,8 @@ anim_count :: proc() {
 				}
 			}
 		}
-		if s.checked != nil {
-			// A clip's joins lie together, in the clips' order.
-			at := 0
-			for f in s.checked.anim.joins {
-				for k in 0 ..< len(clips) {
-					if i := (at + k) % len(clips); clips[i].name == f.clip {
-						at = i
-						if .Join not_in anim_meant(f.clip) {
-							anim_count_add(&s.counts[i], f)
-						}
-						break
-					}
-				}
-			}
-		}
 	}
-	if s.unsorted && (len(s.order) != len(clips) || !hovered(clay.ID("anim-clips"))) {
+	if s.unsorted && (len(s.order) != len(clips) || s.checking == nil && !hovered(clay.ID("anim-clip"))) {
 		s.unsorted = false
 		s.ordered += 1
 		resize(&s.order, len(clips))
@@ -854,7 +856,7 @@ anim_take_drops :: proc() {
 	}
 	// On the list they are more clips for this model; anywhere else another
 	// model.
-	if s.opened != nil && (hovered(clay.ID("anim-clips")) || app.services.files.kind(ui.drops[0]) == .Directory) {
+	if s.opened != nil && (hovered(clay.ID("anim-clip")) || app.services.files.kind(ui.drops[0]) == .Directory) {
 		anim_check_add_clips(ui.drops[:])
 	} else {
 		anim_check_open_file(ui.drops[0])
@@ -883,6 +885,8 @@ anim_keys :: proc() {
 		anim_undo(&s.undo, &s.redo)
 	case act(.Next):
 		anim_next_problem()
+	case act(.Before):
+		anim_next_problem(-1)
 	case act(.Redo):
 		anim_undo(&s.redo, &s.undo)
 	}

@@ -148,7 +148,6 @@ anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator
 
 // A take's poses alone, for what looks at clips beside each other: its skin is
 // as large as all the rest.
-@(private)
 anim_poses :: proc(take: domain.Anim_Take, allocator := context.allocator) -> domain.Anim_Take {
 	poses := domain.Anim_Take {
 		clip  = {name = take.clip.name, frames = take.clip.frames, fps = take.clip.fps},
@@ -172,6 +171,19 @@ Anim_Checked :: struct {
 	found:  []domain.Anim_Finding,
 }
 
+// What is wrong with the take a reader is at, by itself. The findings are in the
+// allocator, what they say is not.
+anim_check_clip :: proc(r: ^Anim_Reader, take: domain.Anim_Take, index: int, allocator := context.allocator) -> Anim_Checked {
+	c := Anim_Checked{take.clip.name, anim_clip_file(r.session, index), take.clip.frames, take.clip.fps, take.loops, take.rule, nil}
+	c.found = domain.anim_check(r.session.body, take, allocator)
+	if from := r.session.source.clip_sources[index]; c.file == "" && r.session.source.kind == .VMDL && !from.additive {
+		if said, is_said := take.rule.loops.?; is_said && said != from.looping {
+			c.found = domain.anim_with_finding(c.found, {kind = .Seam, severity = .Warning, clip = c.name, last = c.frames - 1, other = from.looping ? "loops" : "once"}, allocator)
+		}
+	}
+	return c
+}
+
 // Checks every clip of a reader by itself, then how they join each other and
 // the clips their rules name. prove spoils them too, to see whether that is
 // found.
@@ -189,13 +201,7 @@ anim_check_clips :: proc(r: ^Anim_Reader, prove: bool, allocator := context.allo
 	}
 	for take, i in anim_next(r) {
 		context.temp_allocator = r.room
-		c := Anim_Checked{take.clip.name, anim_clip_file(r.session, i), take.clip.frames, take.clip.fps, take.loops, take.rule, nil}
-		c.found = domain.anim_check(body, take)
-		if from := r.session.source.clip_sources[i]; c.file == "" && r.session.source.kind == .VMDL && !from.additive {
-			if said, is_said := take.rule.loops.?; is_said && said != from.looping {
-				c.found = domain.anim_with_finding(c.found, {kind = .Seam, severity = .Warning, clip = c.name, last = c.frames - 1, other = from.looping ? "loops" : "once"})
-			}
-		}
+		c := anim_check_clip(r, take, i, allocator)
 		append(&list, c)
 		append(&poses, anim_poses(take, kept))
 		if prove {

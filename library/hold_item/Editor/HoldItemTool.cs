@@ -160,6 +160,25 @@ public sealed class HoldItemTool
 		}
 	}
 
+	/// <summary>Applies what is shown, for Toolgun's window. Says why when it cannot, else null.</summary>
+	public static string Apply()
+	{
+		try
+		{
+			if ( _current is not { Movie.Pending: true } open )
+				return "Nothing waits to be applied in Movie Maker.";
+			if ( open.Shown is { Busy: true } )
+				return "s&box is still working on it. Try again in a moment.";
+			open.Movie.Apply();
+			return open.Movie.Pending ? "Movie Maker did not take it. Press Apply there." : null;
+		}
+		catch ( MovieMakerChanged e )
+		{
+			Log.Info( $"{e.Message} ({e.InnerException?.Message})" );
+			return e.Message;
+		}
+	}
+
 	/// <summary>Why the character that is open has no result, or null.</summary>
 	public static string Problem => _current is { Movie.Closed: false, Shown: { } shown } ? shown.Problem : null;
 

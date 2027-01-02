@@ -381,9 +381,9 @@ import_frame :: proc(w: ^Import_Workspace, view: Import_View) {
 }
 
 @(private = "file")
-import_open_buttons :: proc(b: ^Browser, view: Import_View) {
+import_open_buttons :: proc(b: ^Browser, view: Import_View, first := false) {
 	id := browser_id(b, "open-file")
-	if button(id, "Open…") {
+	if button(id, "Open…", first ? .Primary : .Normal) {
 		dialog_open_file(view.file)
 	}
 	act_tip(clay.ID(id), .Open, "A package, a project file or a game")
@@ -460,12 +460,18 @@ import_main :: proc(w: ^Import_Workspace, view: Import_View) {
 		}
 		if view.catalog == nil {
 			if w.opening == nil {
-				if clay.UI()({
-					layout = {sizing = {grow(), grow()}, padding = pad(SPACE_6, SPACE_4), childAlignment = {x = .Center, y = .Center}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_3)},
+				if clay.UI(clay.ID(browser_id(b, "empty")))({
+					layout = {sizing = {grow(), grow()}, padding = pad(SPACE_4, SPACE_4), childAlignment = {x = .Center, y = .Center}, layoutDirection = .TopToBottom, childGap = pxu(SPACE_3)},
+					backgroundColor = ui.dragging ? ui.theme.selection : ui.theme.viewport,
 				}) {
-					label(ui.dragging ? "Drop to open" : "Drop a Unity, Unreal or Godot project or game", ui.theme.text, SIZE_TITLE, .Semibold)
+					if part, is_tool := window_part(ui.kind).?; is_tool {
+						label(presenters.tool_part_purpose(part), ui.theme.text, SIZE_TITLE, .Semibold)
+					}
+					// Whatever it is from, the part for its engine opens it.
+					label("Drop a Unity, Unreal or Godot project or game", ui.theme.text)
+					muted(view.source_text, SIZE_SMALL)
 					if clay.UI()({layout = {sizing = {fit(), fit()}, childGap = pxu(SPACE_2)}}) {
-						import_open_buttons(b, view)
+						import_open_buttons(b, view, first = true)
 					}
 					// The engine was found wrongly, or the user wants to try another.
 					if other := import_source_beside(w); other != "" {
@@ -473,7 +479,6 @@ import_main :: proc(w: ^Import_Workspace, view: Import_View) {
 							view.open(other)
 						}
 					}
-					muted(view.source_text, SIZE_SMALL)
 				}
 			}
 			return
@@ -502,7 +507,9 @@ import_summary :: proc(models, prefabs, scenes, materials, textures, animations:
 	if len(strings.to_string(written)) == 0 {
 		strings.write_string(&written, "Import finished")
 	}
-	fmt.sbprintf(&written, "  ·  %.1f s", seconds)
+	if seconds >= 1 {
+		fmt.sbprintf(&written, "  ·  %.1f s", seconds)
+	}
 	return strings.to_string(written)
 }
 
