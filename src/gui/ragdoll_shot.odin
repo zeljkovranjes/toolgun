@@ -124,8 +124,7 @@ ragdoll_shot_drive :: proc() {
 		if ragdoll_shot.edit != "" {
 			for one in strings.split(ragdoll_shot.edit, ";", context.temp_allocator) {
 				if e, problem := presenters.parse_ragdoll_edit(one); problem == "" {
-					edit := ragdoll_edit_for(e.bone)
-					edit^ = e.edit
+					ragdoll_body_set(e.bone, e.edit)
 				}
 			}
 			s.stale = true

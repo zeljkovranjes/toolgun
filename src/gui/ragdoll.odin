@@ -106,7 +106,7 @@ Ragdoll_State :: struct {
 	// The model shown was written into since it was opened.
 	wrote:       bool,
 	selected:    int,
-	// What was changed by hand before and after, and as it was last seen.
+	// What was set and changed by hand before and after, and as it was last seen.
 	undo, redo:  [dynamic]Ragdoll_Step,
 	step:        Ragdoll_Step,
 	bodies, boxes: List,
@@ -326,7 +326,9 @@ ragdoll_poll :: proc() {
 					s.hitboxes = s.own
 				}
 				s.output_mode = s.opened.ragdoll.session.source.kind == .VMDL ? .Into_Model : .New_Model
+				s.step = ragdoll_step_now()
 			}
+			s.step.own = s.own
 			project_model_opened(s.path, bones = true)
 		} else {
 			project_model_failed(s.path)
@@ -479,8 +481,17 @@ ragdoll_change :: proc() {
 	windows[.Ragdoll].again = true
 }
 
-// The bodies and hitboxes changed by hand, at one time.
+// What the ragdoll is fitted with; the numbers as they are typed.
+Ragdoll_Fit :: struct {
+	mode:                     domain.Ragdoll_Mode,
+	capsules, hitboxes, own:  bool,
+	surface:                  string,
+	density, mass, percentile: string,
+}
+
+// That, and the bodies and hitboxes changed by hand, at one time.
 Ragdoll_Step :: struct {
+	using fit: Ragdoll_Fit,
 	edits:   []usecases.Ragdoll_Body_Edit,
 	changes: []usecases.Ragdoll_Hitbox_Change,
 }
@@ -489,14 +500,34 @@ Ragdoll_Step :: struct {
 ragdoll_step_drop :: proc(step: ^Ragdoll_Step) {
 	delete(step.edits, ui.ctx.allocator)
 	delete(step.changes, ui.ctx.allocator)
+	for text in ([3]string{step.density, step.mass, step.percentile}) {
+		delete(text, ui.ctx.allocator)
+	}
 	step^ = {}
+}
+
+// In the fields' memory.
+@(private = "file")
+ragdoll_fit_now :: proc() -> Ragdoll_Fit {
+	s := &app.ragdoll
+	return {s.mode, s.capsules, s.hitboxes, s.own, s.surface, field_text(&s.density), field_text(&s.mass), field_text(&s.percentile)}
+}
+
+@(private = "file")
+ragdoll_step_now :: proc() -> (step: Ragdoll_Step) {
+	s := &app.ragdoll
+	step = {fit = ragdoll_fit_now(), edits = slice.clone(s.edits[:], ui.ctx.allocator), changes = slice.clone(s.changes[:], ui.ctx.allocator)}
+	for text in ([3]^string{&step.density, &step.mass, &step.percentile}) {
+		text^ = strings.clone(text^, ui.ctx.allocator)
+	}
+	return
 }
 
 // Once a drag or a change is over, what was before it can be had back.
 @(private = "file")
 ragdoll_step_keep :: proc() {
 	s := &app.ragdoll
-	if ui.down || ui.scrubbing != 0 || slice.equal(s.edits[:], s.step.edits) && slice.equal(s.changes[:], s.step.changes) {
+	if ui.down || ui.scrubbing != 0 || ragdoll_session() == nil || ragdoll_fit_now() == s.step.fit && slice.equal(s.edits[:], s.step.edits) && slice.equal(s.changes[:], s.step.changes) {
 		return
 	}
 	append(&s.undo, s.step)
@@ -504,7 +535,7 @@ ragdoll_step_keep :: proc() {
 		ragdoll_step_drop(&step)
 	}
 	clear(&s.redo)
-	s.step = {slice.clone(s.edits[:], ui.ctx.allocator), slice.clone(s.changes[:], ui.ctx.allocator)}
+	s.step = ragdoll_step_now()
 }
 
 @(private = "file")
@@ -521,11 +552,22 @@ ragdoll_back :: proc(from, to: ^[dynamic]Ragdoll_Step) {
 	append(&s.changes, ..s.step.changes)
 	s.tags_of = ""
 	field_set(&s.mass_bone, "")
+	if fit := s.step.fit; fit != ragdoll_fit_now() {
+		if fit.mode != s.mode {
+			// The chosen one is by its number, and the other fit has others.
+			s.selected = -1
+		}
+		s.mode, s.capsules, s.hitboxes, s.own, s.surface = fit.mode, fit.capsules, fit.hitboxes, fit.own, fit.surface
+		field_set(&s.density, fit.density)
+		field_set(&s.mass, fit.mass)
+		field_set(&s.percentile, fit.percentile)
+		s.stale = true
+	}
 	s.changed = true
 	windows[.Ragdoll].again = true
 }
 
-// Everything changed by hand is let go.
+// Another model: everything changed by hand is let go, and the steps to it.
 @(private = "file")
 ragdoll_forget :: proc() {
 	s := &app.ragdoll
@@ -536,6 +578,13 @@ ragdoll_forget :: proc() {
 		clear(list)
 	}
 	ragdoll_step_drop(&s.step)
+	ragdoll_edits_clear()
+}
+
+// As fitted, without changes by hand. Undo brings them back.
+@(private = "file")
+ragdoll_edits_clear :: proc() {
+	s := &app.ragdoll
 	clear(&s.edits)
 	clear(&s.changes)
 	field_set(&s.mass_bone, "")
@@ -600,16 +649,30 @@ ragdoll_hitbox_set :: proc(h: domain.Ragdoll_Hitbox, e: domain.Ragdoll_Hitbox_Ed
 	windows[.Ragdoll].again = true
 }
 
-// The edit of a body, made when it has none.
-ragdoll_edit_for :: proc(bone: string) -> ^domain.Ragdoll_Edit {
-	s := &app.ragdoll
-	for &e in s.edits {
+// What is changed of a body.
+ragdoll_body_edit :: proc(bone: string) -> domain.Ragdoll_Edit {
+	for e in app.ragdoll.edits {
 		if e.bone == bone {
-			return &e.edit
+			return e.edit
 		}
 	}
-	append(&s.edits, usecases.Ragdoll_Body_Edit{bone = strings.clone(bone, ui.ctx.allocator)})
-	return &s.edits[len(s.edits) - 1].edit
+	return {}
+}
+
+ragdoll_body_set :: proc(bone: string, edit: domain.Ragdoll_Edit) {
+	s := &app.ragdoll
+	for &e, i in s.edits {
+		if e.bone == bone {
+			e.edit = edit
+			if edit == {} {
+				ordered_remove(&s.edits, i)
+			}
+			return
+		}
+	}
+	if edit != {} {
+		append(&s.edits, usecases.Ragdoll_Body_Edit{bone = strings.clone(bone, ui.ctx.allocator), edit = edit})
+	}
 }
 
 // What another model would lose, for the project's list: the bodies and
@@ -1118,7 +1181,7 @@ ragdoll_fit_panel :: proc() {
 		if choices("ragdoll-mode", modes[:], &mode, 3) {
 			s.mode = domain.Ragdoll_Mode(mode)
 			// Chain and role fits do not have the same bodies.
-			ragdoll_forget()
+			ragdoll_edits_clear()
 			s.stale = true
 		}
 		tip("A person gets a body for each part. Any other animal or thing gets one for each bone with skin.")
@@ -1181,7 +1244,7 @@ ragdoll_fine_panel :: proc() {
 	}
 	if link("ragdoll-defaults", "Back to the defaults", size = SIZE_SMALL) {
 		s.mode, s.capsules, s.hitboxes = .Auto, false, true
-		ragdoll_forget()
+		ragdoll_edits_clear()
 		s.surface = ""
 		s.own = len(ragdoll_session().own_hitboxes) > 0
 		field_set(&s.density, RAGDOLL_DENSITY_TEXT)
@@ -1419,7 +1482,7 @@ ragdoll_hitbox_editor :: proc(h: domain.Ragdoll_Hitbox) {
 ragdoll_body_editor :: proc(i: int) {
 	s := &app.ragdoll
 	b := s.ragdoll.bodies[i]
-	edit := ragdoll_edit_for(b.name)
+	edit := ragdoll_body_edit(b.name)
 	joint := -1
 	for j, k in s.ragdoll.joints {
 		if j.child == i {
@@ -1461,15 +1524,14 @@ ragdoll_body_editor :: proc(i: int) {
 		twin := b.twin >= 0 ? s.ragdoll.bodies[b.twin].name : ""
 		ragdoll_mirror_row(twin)
 		if link("ragdoll-body-reset", "Reset this body", size = SIZE_SMALL) {
-			edit^ = {}
+			edit = {}
 			field_set(&s.mass_bone, "")
 			changed = true
 		}
 		if changed {
+			ragdoll_body_set(b.name, edit)
 			if s.mirror && twin != "" {
-				// edit may move as the other's is made.
-				made := edit^
-				ragdoll_edit_for(twin)^ = made
+				ragdoll_body_set(twin, edit)
 			}
 			s.changed = true
 		}
