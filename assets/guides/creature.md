@@ -26,7 +26,7 @@ Set a limit of time before you start. At the limit, show what there is.
 | --- | --- | --- |
 | 1 Rough one in play | A grey shape with bones, a walk and one attack | The user has seen it in the game and said yes, no or "also this" |
 | 2 Mesh | One mesh, few materials, its origin on the floor under it | No corner without a bone, nothing overlaps in the texture layout |
-| 3 Bones | `toolgun rig FILE --profile auto` (or quadruped, spider, insect, bird, dragon, snake, generic), or `existing` to keep the skeleton it has | Each limb bends where it should |
+| 3 Bones | `toolgun rig FILE --profile auto --to NEW.vmdl` (or quadruped, spider, insect, bird, dragon, snake, generic), or `existing` to keep the skeleton it has | Each limb bends where it should |
 | 4 What stands and what holds | `toolgun anim check MODEL --save-contract`, then correct the feet and hands in `NAME.anim.json` | It lists every foot and hand, and nothing else |
 | 5 Clips | `toolgun walk MODEL` for a first walk; then idle, attack, hurt and die; then what makes it special | The checks below pass |
 | 6 Limp body | `toolgun body MODEL`: ragdoll, limbs that come off and the list of which limb is which | Thrown from a height it falls like a body; on a moving floor it stays lying |

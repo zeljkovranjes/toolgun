@@ -10,7 +10,7 @@ For an agent that is asked for a human character: an enemy, a shopkeeper, a play
 
 ## Order of work
 
-1. **Body:** `toolgun rig FILE --profile human-male`, `human-female` or `citizen`. Add `--match-height` when it has to share clips. Look at the hands and shoulders with the arms out, down and in a crouch.
+1. **Body:** `toolgun rig FILE --profile human-male --to NEW.vmdl`, or `human-female` or `citizen`. Add `--match-height` when it has to share clips. Look at the hands and shoulders with the arms out, down and in a crouch.
 2. **Make only what is new.** If the body and clothes of a finished person will do, make only the head.
 3. **Clips:**
    - `toolgun retarget stock --search WORD` finds s&box's own.
@@ -21,7 +21,7 @@ For an agent that is asked for a human character: an enemy, a shopkeeper, a play
 5. **Two people in one clip:** `toolgun retarget duo`, then `toolgun anim duo` to check where they touch, at the smallest and the largest size.
 6. **Ragdoll and things held:** `toolgun ragdoll`, `toolgun hold`.
 7. **Face:** `toolgun face transfer SOURCE TARGET`.
-8. **All of it in one go:** `toolgun character FILE --clips FOLDER --to NEW.vmdl` does steps 1, 3, 6 and 7 and checks the result. Use the single steps when something in it is wrong.
+8. **All of it in one go:** `toolgun character FILE --clips FOLDER --to NEW.vmdl` does steps 1 and 3, the ragdoll of step 6, and step 7 when you add `--face HEAD`, and checks the result. Things held stay yours to do. When a step fails, mend what it names and run the same command again: it goes on from there. Use the single steps when something in it is wrong.
 
 ## Heads and faces
 

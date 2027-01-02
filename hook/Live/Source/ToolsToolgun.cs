@@ -21,9 +21,9 @@ public static class ToolgunTools
 	const string ExtraHelp = "More flags exactly as on toolgun's command line (toolgun --help lists them), e.g. '--fps 30 --mirror'.";
 
 	[McpTool( "toolgun_asset_check" )]
-	[Description( "Check the project's assets for what breaks or wastes: missing references, wrong capitals, absolute paths, missing shaders, files that do not parse, stale or uncompiled files, oversized or uncompressed textures, normal maps in colour slots, models without LODs or collision, huge scenes, duplicates and unused files. Lists each finding with its fix. Runs toolgun check." )]
+	[Description( "Check the project's assets for what breaks or wastes: missing references, wrong capitals, absolute paths, missing shaders, files that do not parse, stale or uncompiled files, oversized or uncompressed textures, normal maps in colour slots, models without LODs or collision, ragdoll bodies that stop in the air, huge scenes, duplicates and unused files. Lists each finding with its fix. Runs toolgun check." )]
 	public static Task<string> AssetCheck(
-		[Description( "Kinds to look for, comma separated: missing, case, absolute, shader, broken, stale, not-compiled, compile-failed, oversized, uncompressed, no-mips, normal-as-color, no-lods, no-collision, huge-scene, duplicate, unused. Empty looks for all." )] string only = "",
+		[Description( "Kinds to look for, comma separated: missing, case, absolute, shader, broken, stale, not-compiled, compile-failed, oversized, uncompressed, no-mips, normal-as-color, no-lods, no-collision, damping, huge-scene, duplicate, unused. Empty looks for all." )] string only = "",
 		[Description( "Compile what is stale or not compiled first, in this editor, and report what the compiler refuses." )] bool compile = false,
 		[Description( "Answer with toolgun's JSON report instead of text." )] bool json = false,
 		[Description( ExtraHelp + " --fix KINDS applies fixes." )] string extra = "" )
@@ -97,11 +97,11 @@ public static class ToolgunTools
 	}
 
 	[McpTool( "toolgun_rig" )]
-	[Description( "Rig an unrigged humanoid mesh (FBX, OBJ, glTF or GLB): fit a skeleton, skin it and write a rigged, skinned s&box character, with a ragdoll and hitboxes. Runs toolgun rig." )]
+	[Description( "Rig the mesh of a person, an animal or any other creature (FBX, OBJ, glTF or GLB): fit a skeleton, skin it and write a rigged, skinned s&box character, with a ragdoll and hitboxes. Or keep the skeleton it has and skin it anew (profile existing). Runs toolgun rig." )]
 	public static Task<string> Rig(
 		[Description( "The mesh. " + PathHelp )] string file,
 		[Description( "The .vmdl to write, relative to the project's Assets or absolute (an .fbx, .gltf, .glb or .obj path writes that format instead)." )] string output,
-		[Description( "The skeleton and proportions: citizen, human-male or human-female." )] string profile = "human-male",
+		[Description( "A person's skeleton: citizen, human-male or human-female. A creature's: auto (told from its shape), quadruped, winged-humanoid, bird, dragon, spider, insect, snake or generic. existing keeps the skeleton the file has, and its clips still play." )] string profile = "human-male",
 		[Description( "Also fit a ragdoll and hitboxes." )] bool ragdoll = true,
 		[Description( ExtraHelp + " e.g. '--fingers 5,5 --pose a1'." )] string extra = "",
 		[Description( "Use meshoptimizer to reorder vertices and triangles on export, without decimation." )] bool meshopt = false,
@@ -274,11 +274,11 @@ public static class ToolgunTools
 	}
 
 	[McpTool( "toolgun_character" )]
-	[Description( "From a mesh and some clips to a finished character in one go: rigs the mesh, puts every clip on it with loops and footsteps, adds a ragdoll (and a face and sway if asked) and checks every clip. Answers with what each step said and the faults found. Videos are captured with models whose licence allows noncommercial use only: tell the user before you pass any. Runs toolgun character." )]
+	[Description( "From a mesh and some clips to a finished character in one go: rigs the mesh, puts every clip on it with loops and footsteps, adds a ragdoll (and a face and sway if asked) and checks every clip. Answers with what each step said and the faults found. When a step fails, mend what it names and call it again with the same arguments: it goes on from there. Videos are captured with models whose licence allows noncommercial use only: tell the user before you pass any. Runs toolgun character." )]
 	public static Task<string> Character(
 		[Description( "The mesh. " + PathHelp )] string file,
 		[Description( "The new .vmdl to write, relative to the project's Assets or absolute." )] string output,
-		[Description( "human-male, human-female, citizen, a creature (auto, quadruped, spider, insect, bird, dragon, snake, generic) or existing to keep the skeleton it has." )] string profile = "human-male",
+		[Description( "human-male, human-female, citizen, a creature (auto, quadruped, winged-humanoid, bird, dragon, spider, insect, snake, generic) or existing to keep the skeleton it has. Empty takes human-male for a person and auto for anything else." )] string profile = "",
 		[Description( "Clip files or folders of them, comma separated: FBX, BVH, GLB, glTF, VRM or DMX." )] string clips = "",
 		[Description( "Videos of a person, comma separated. Noncommercial use only." )] string videos = "",
 		[Description( "A head with facial shapes to copy, or citizen." )] string face = "",
@@ -286,7 +286,9 @@ public static class ToolgunTools
 		[Description( "Print the steps and licences without making anything." )] bool dryRun = false,
 		[Description( ExtraHelp )] string extra = "" )
 	{
-		var args = new List<string> { "character", Required( file, "file" ), "--to", Cli.Output( Required( output, "output" ), ".vmdl" ), "--profile", profile.Trim() };
+		var args = new List<string> { "character", Required( file, "file" ), "--to", Cli.Output( Given( output, "output" ), ".vmdl" ) };
+		if ( !string.IsNullOrWhiteSpace( profile ) )
+			args.AddRange( ["--profile", profile.Trim()] );
 		if ( !string.IsNullOrWhiteSpace( clips ) )
 			args.AddRange( ["--clips", string.Join( ",", Many( clips, "clips" ) )] );
 		if ( !string.IsNullOrWhiteSpace( videos ) )
@@ -359,7 +361,7 @@ public static class ToolgunTools
 		[Description( ExtraHelp )] string extra = "" )
 	{
 		var to = string.IsNullOrWhiteSpace( folder ) ? throw new ToolgunError( "Give folder" ) : folder.Trim();
-		var args = new List<string> { "anim", "film", Required( model, "model" ), "--to", Path.IsPathRooted( to ) ? to : Path.GetFullPath( Path.Combine( Cli.Project, to ) ) };
+		var args = new List<string> { "anim", "film", Required( model, "model" ), "--to", Cli.Inside( to, Cli.Project ) };
 		if ( !string.IsNullOrWhiteSpace( clips ) )
 			args.AddRange( ["--clips", clips.Trim()] );
 		if ( !string.IsNullOrWhiteSpace( only ) )
@@ -444,7 +446,7 @@ public static class ToolgunTools
 	{
 		var args = new List<string> { "anim", "duo", Required( first, "first" ) };
 		if ( !string.IsNullOrWhiteSpace( second ) )
-			args.Add( second.Trim() );
+			args.Add( Cli.Resolve( second ) );
 		if ( !string.IsNullOrWhiteSpace( clips ) )
 			args.AddRange( ["--clips", clips.Trim()] );
 		if ( !string.IsNullOrWhiteSpace( offset ) )
@@ -491,12 +493,13 @@ public static class ToolgunTools
 	}
 
 	[McpTool( "toolgun_collide_fit" )]
-	[Description( "Make a prop's collision follow what it draws: convex hulls that leave the space under a table, in a bucket or between two legs free. Writes into the model's VMDL (backed up first) or a new one. Not for ragdolls. Runs toolgun collide fit." )]
+	[Description( "Make a prop's collision follow what it draws: convex hulls that leave the space under a table, in a bucket or between two legs free. Collision that is within the limit already is left alone. Writes into the model's VMDL (backed up first) or a new one. Not for ragdolls. Runs toolgun collide fit." )]
 	public static Task<string> CollideFit(
 		[Description( "The model. " + PathHelp )] string model,
 		[Description( "A new .vmdl. Empty writes into the model's VMDL." )] string output = "",
 		[Description( "The most it may be off, in centimetres. 0 takes it from the model's size." )] float within = 0f,
 		[Description( "The most hulls. 0 lets toolgun choose." )] int maxHulls = 0,
+		[Description( "Make new hulls although the collision is within the limit." )] bool force = false,
 		[Description( "Fit and report without writing anything." )] bool dryRun = false,
 		[Description( ExtraHelp )] string extra = "" )
 	{
@@ -507,6 +510,8 @@ public static class ToolgunTools
 			args.AddRange( ["--within", within.ToString( CultureInfo.InvariantCulture )] );
 		if ( maxHulls > 0 )
 			args.AddRange( ["--max-hulls", maxHulls.ToString( CultureInfo.InvariantCulture )] );
+		if ( force )
+			args.Add( "--force" );
 		if ( dryRun )
 			args.Add( "--dry-run" );
 		args.AddRange( Cli.Split( extra ) );
@@ -559,7 +564,7 @@ public static class ToolgunTools
 	[McpTool( "toolgun_command" )]
 	[Description( "Run any other of toolgun's commands for assets on the open project, exactly as on the command line, e.g. 'retarget duo ...', 'hold fit ...', 'retarget stock --search walk'. Run it with 'COMMAND --help' first: each command prints its own options. Use the tool of its own where there is one." )]
 	public static Task<string> Command(
-		[Description( "The command and its arguments without 'toolgun'. Paths absolute, or relative to the project folder." )] string arguments )
+		[Description( "The command and its arguments without 'toolgun'. Paths absolute, or relative to the project folder and inside it." )] string arguments )
 	{
 		var args = Cli.Split( arguments ).ToList();
 		if ( args.Count == 0 )
@@ -572,12 +577,12 @@ public static class ToolgunTools
 	}
 
 	[McpTool( "toolgun_lod" )]
-	[Description( "Make levels of detail and collision for a model: each level keeps a share of the triangles with UVs, normals and skin weights intact, and collision is convex hulls, one hull, a box, a sphere or a capsule. Writes into the model's VMDL (backed up first) or a new one. Runs toolgun lod." )]
+	[Description( "Make levels of detail and collision for a model: each level keeps a share of the triangles with UVs, normals and skin weights intact, and collision is hulls that follow the mesh, convex hulls, one hull, a box, a sphere or a capsule. Writes into the model's VMDL (backed up first) or a new one. Runs toolgun lod." )]
 	public static Task<string> Lod(
 		[Description( "The model: a VMDL, FBX, glTF/GLB, OBJ or DMX. " + PathHelp )] string model,
 		[Description( "A new .vmdl that pulls the model in, relative to the project's Assets or absolute. Empty writes into the model's VMDL. A mesh file needs it." )] string output = "",
 		[Description( "The share of triangles each level keeps, comma separated, e.g. 0.5,0.25,0.12 (the default)." )] string levels = "",
-		[Description( "hulls, hull, box, sphere, capsule or none. Empty lets toolgun choose (none for a skinned model)." )] string collision = "",
+		[Description( "follow (hulls that leave hollows and gaps free), hulls, hull, box, sphere, capsule or none. Empty lets toolgun choose (none for a skinned model)." )] string collision = "",
 		[Description( "Make and report without writing anything." )] bool dryRun = false,
 		[Description( ExtraHelp + " e.g. '--hulls 8 --surface metal'." )] string extra = "" )
 	{
@@ -617,7 +622,7 @@ public static class ToolgunTools
 	{
 		var args = new List<string> { "material", "convert" };
 		args.AddRange( Many( sources, "sources" ) );
-		args.AddRange( ["--to", Cli.Output( Required( output, "output" ), "" ), "--target", target.Trim(), "--size", size.Trim()] );
+		args.AddRange( ["--to", Cli.Output( Given( output, "output" ), "" ), "--target", target.Trim(), "--size", size.Trim()] );
 		if ( models )
 			args.Add( "--models" );
 		if ( dryRun )
@@ -665,7 +670,7 @@ public static class ToolgunTools
 		[Description( "Transfer and report without writing anything." )] bool dryRun = false,
 		[Description( ExtraHelp + " e.g. '--target-front -y'." )] string extra = "" )
 	{
-		var args = new List<string> { "face", "transfer", Source( source ), Required( target, "target" ), "--to", Cli.Output( Required( output, "output" ), ".vmdl" ) };
+		var args = new List<string> { "face", "transfer", Source( source ), Required( target, "target" ), "--to", Cli.Output( Given( output, "output" ), ".vmdl" ) };
 		if ( !string.IsNullOrWhiteSpace( only ) )
 			args.AddRange( ["--only", only.Trim()] );
 		if ( dryRun )
@@ -692,13 +697,10 @@ public static class ToolgunTools
 
 	static readonly string[] AssetCommands = ["anim", "arm", "body", "character", "check", "cloth", "collide", "convert", "face", "gibs", "guide", "hold", "import", "lod", "material", "ragdoll", "retarget", "rig", "shader", "sway", "walk", "weapon"];
 
+	static string Given( string text, string name ) => string.IsNullOrWhiteSpace( text ) ? throw new ToolgunError( $"Give {name}" ) : text;
+
 	// A path the tool must have, resolved.
-	static string Required( string path, string name )
-	{
-		if ( string.IsNullOrWhiteSpace( path ) )
-			throw new ToolgunError( $"Give {name}" );
-		return Cli.Resolve( path );
-	}
+	static string Required( string path, string name ) => Cli.Resolve( Given( path, name ) );
 
 	// citizen means the install's Citizen; anything else is a path.
 	static string Source( string source ) => source?.Trim().Equals( "citizen", StringComparison.OrdinalIgnoreCase ) == true ? "citizen" : Required( source, "source" );
