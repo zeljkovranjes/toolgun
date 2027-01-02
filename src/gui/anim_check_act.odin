@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 
@@ -11,16 +12,28 @@ import "../usecases"
 import clay "../vendor/clay"
 
 // What the Animation check window does with the clips, one panel at a time under
-// the findings: films of them, and their steps and blows as events in the model.
+// the findings: a clip mended so that a body of its weight could do it, films of
+// them, and their steps and blows as events in the model.
 
 Anim_Act :: enum {
 	None,
+	Weight,
 	Film,
 	Sounds,
 }
 
 Anim_Acts :: struct {
 	open:    Anim_Act,
+	// The chosen clip mended, and whether it or the drawn one plays.
+	strength: f32,
+	kilos:   Field,
+	carrier: int,
+	bone:    Field,
+	mending: ^Job,
+	mended:  ^Job,
+	see:     int,
+	// It is being written, or what came of that.
+	keeping: ^Job,
 	// Every clip, not only the one chosen.
 	all:     int,
 	views:   bit_set[usecases.Film_View],
@@ -35,11 +48,12 @@ Anim_Acts :: struct {
 }
 
 @(private = "file")
-ACT_NAMES := [Anim_Act]string{.None = "", .Film = "Film…", .Sounds = "Sound events…"}
+ACT_NAMES := [Anim_Act]string{.None = "", .Weight = "Fix weight…", .Film = "Film…", .Sounds = "Sounds…"}
 
 @(private = "file")
 ACT_TIPS := [Anim_Act]string {
 	.None   = "",
+	.Weight = "Moves the body so that its feet can bear it. The drawn clip stays as it is.",
 	.Film   = "Makes a video, a sheet of stills or a GIF of clips.",
 	.Sounds = "Finds steps, landings and hits, and writes them into the model as events.",
 }
@@ -56,6 +70,7 @@ EVENT_NAMES := [domain.Anim_Event_Kind]string{.Step = "Step", .Land = "Landing",
 anim_acts_start :: proc() {
 	a := &app.anim_check.acts
 	a.views, a.outputs = {.Front, .Side}, {.Mp4, .Sheet}
+	a.strength = 1
 }
 
 anim_actions :: proc() {
@@ -64,7 +79,7 @@ anim_actions :: proc() {
 		return
 	}
 	a := &s.acts
-	if row(SPACE_2) {
+	if row(SPACE_1) {
 		for name, act in ACT_NAMES {
 			if act == .None {
 				continue
@@ -79,6 +94,8 @@ anim_actions :: proc() {
 	}
 	switch a.open {
 	case .None:
+	case .Weight:
+		anim_weight_panel(a)
 	case .Film:
 		anim_film_panel(a)
 	case .Sounds:
@@ -93,6 +110,130 @@ anim_act_clips :: proc(job: ^Job, a: ^Anim_Acts) {
 	if a.all == 0 {
 		job.anim.names = job_strings(job, {clips[app.anim_check.clip].name})
 	}
+}
+
+@(private = "file")
+anim_weight_panel :: proc(a: ^Anim_Acts) {
+	t := ui.theme
+	body := anim_session().body
+	idle := a.mending == nil && (a.keeping == nil || job_done(a.keeping))
+	if row() {
+		label("Strength", t.text_muted, SIZE_SMALL, wrap = .None)
+		if v, changed := slider("anim-strength", a.strength); changed {
+			a.strength = v
+		}
+		label(fmt.tprintf("%3.0f %%", a.strength * 100), t.text_muted, SIZE_SMALL, .Mono, .None)
+	}
+	text := strings.trim_space(field_text(&a.kilos))
+	kilos, is_number := strconv.parse_f32(text)
+	valid := text == "" || is_number && kilos > 0
+	if row() {
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			label("Carries", t.text_muted, SIZE_SMALL, wrap = .None)
+		}
+		_ = field("anim-load", &a.kilos, "0", invalid = !valid, width = 72)
+		label("kg", t.text_muted, SIZE_SMALL, wrap = .None)
+	}
+	carrier := ""
+	if text != "" {
+		choices := make([dynamic]string, context.temp_allocator)
+		for hand in body.hands[:min(len(body.hands), 3)] {
+			append(&choices, hand.slot)
+		}
+		hands := len(choices)
+		append(&choices, "Bone")
+		a.carrier = min(a.carrier, hands)
+		if hands > 0 {
+			_ = segmented("anim-carrier", choices[:], &a.carrier)
+		}
+		if a.carrier < hands {
+			carrier = body.skeleton.bones[body.hands[a.carrier].bone].name
+		} else {
+			carrier = strings.trim_space(field_text(&a.bone))
+			known := domain.find_bone(body.skeleton, carrier) >= 0
+			valid &&= known
+			_ = field("anim-carrier-bone", &a.bone, "bone that carries it", invalid = carrier != "" && !known)
+		}
+	}
+	if button("anim-mend", a.mending != nil ? "Working…" : "Try it", enabled = idle && valid && anim_take_shown() != nil) {
+		anim_mend_start(text == "" ? "" : fmt.tprintf("%s@%s", text, carrier))
+	}
+	if a.mended == nil {
+		return
+	}
+	m := &a.mended.anim.mended
+	switch {
+	case !a.mended.ok:
+		anim_act_said(a.mended)
+		return
+	case m.before.skipped != "":
+		muted(fmt.tprintf("Not weighed: %s", m.before.skipped), SIZE_SMALL)
+		return
+	case !m.changed:
+		muted(len(m.before.findings) == 0 ? "Its weight is right as it is." : "No better pose was found near the drawn one.", SIZE_SMALL)
+		return
+	}
+	if segmented("anim-see", {"Drawn", "Mended"}, &a.see) {
+		ui.again = true
+	}
+	muted(fmt.tprintf("Out of balance: %s, now %d", presenters.plural(m.before.frames_short, "frame", "frames"), m.after.frames_short), SIZE_SMALL)
+	muted(fmt.tprintf("The body moves %.0f mm at most", domain.anim_mm(body, m.moved)), SIZE_SMALL)
+	if a.keeping != nil && job_done(a.keeping) {
+		if a.keeping.ok {
+			severity(.Success, "Kept", SIZE_SMALL)
+			for file in a.keeping.anim.kept {
+				muted(break_long_words(filepath.base(file), .Regular, pxu(SIZE_SMALL), px(240)), SIZE_SMALL)
+			}
+		}
+		anim_act_said(a.keeping)
+		if a.keeping.ok {
+			return
+		}
+	}
+	busy := a.keeping != nil && !job_done(a.keeping)
+	if button("anim-keep", busy ? "Writing…" : "Keep", enabled = !busy) {
+		anim_keep_start()
+	}
+	if hovered(clay.ID("anim-keep")) {
+		tooltip(anim_session().source.kind == .VMDL ? "Adds it to the model beside the drawn one, with _balanced behind its name. The model is backed up." : "Writes it to a new file beside the model.", .Regular)
+	}
+}
+
+@(private = "file")
+anim_mend_start :: proc(load: string) {
+	s := &app.anim_check
+	a := &s.acts
+	anim_mended_drop()
+	s.chosen = true
+	job := job_new(.Anim_Mend)
+	job.anim.clip, job.anim.body_no = s.clip, s.body_no
+	job.anim.load, job.anim.strength = job_text(job, load), a.strength
+	reads := [2]^Job{s.bodied, s.opened}
+	a.mending = s.bodied != nil ? job_go_reading(job, ..reads[:]) : job_go_reading(job, s.opened)
+}
+
+@(private = "file")
+anim_keep_start :: proc() {
+	s := &app.anim_check
+	a := &s.acts
+	job_drop(&a.keeping)
+	job := job_new(.Anim_Keep)
+	job.path, job.engine = job_text(job, s.path), app.engine
+	reads := [3]^Job{a.mended, s.bodied != nil ? s.bodied : s.opened, s.opened}
+	a.keeping = job_go_reading(job, ..reads[:])
+}
+
+// A mended clip is of no use once another is chosen or the body is another.
+anim_mended_drop :: proc() {
+	s := &app.anim_check
+	a := &s.acts
+	if s.pose_of != nil && s.pose_of == a.mended {
+		s.pose_of = nil
+	}
+	job_drop(&a.mending)
+	job_drop(&a.mended)
+	job_drop(&a.keeping)
+	a.see = 0
 }
 
 @(private = "file")
@@ -281,6 +422,10 @@ anim_sounds_start :: proc(a: ^Anim_Acts) {
 
 anim_acts_poll :: proc() {
 	a := &app.anim_check.acts
+	if job_done(a.mending) {
+		a.mended, a.mending = a.mending, nil
+		a.see = a.mended.ok && a.mended.anim.mended.changed ? 1 : 0
+	}
 	if job_done(a.filming) {
 		a.filmed, a.filming = a.filming, nil
 	}
@@ -297,6 +442,41 @@ anim_act_run :: proc(job: ^Job, s: usecases.Services) {
 	j := &job.anim
 	notes := make([dynamic]string)
 	#partial switch job.kind {
+	case .Anim_Mend:
+		session := job.reads[0].anim.session
+		loads: [1]domain.Anim_Load
+		if j.load != "" {
+			loads[0], job.error = usecases.anim_load(session, j.load)
+			if job.error != "" {
+				return
+			}
+		}
+		take, note, read := anim_take_of(s, session, j.clip)
+		if !read {
+			job.error = note
+			return
+		}
+		j.mended = domain.anim_balance(session.body, take, j.load != "" ? loads[:] : nil, {j.strength})
+		j.take = domain.anim_take(session.body, j.mended.clip, take.loops)
+		j.balance = anim_balance(session.body, j.mended.after)
+		job.ok = true
+	case .Anim_Keep:
+		session := job.reads[1].anim.session
+		engine := job.engine.? or_else {}
+		clip := job.reads[0].anim.mended.clip
+		to := job.path
+		if session.source.kind != .VMDL {
+			// Beside the model and never over a file that is there.
+			name := strings.concatenate({"_", usecases.convert_file_name(clip.name), usecases.ANIM_BALANCED})
+			to = usecases.anim_made_path(job.path, name)
+			for n := 2; s.files.kind(to) != .Missing; n += 1 {
+				to = usecases.anim_made_path(job.path, fmt.tprintf("%s_%d", name, n))
+			}
+		}
+		said: []string
+		j.kept, said, job.error = usecases.anim_write_clips(s, session, {clip}, to, usecases.ANIM_BALANCED, false, engine.path)
+		append(&notes, ..said)
+		job.ok = job.error == ""
 	case .Anim_Film:
 		session := job.reads[0].anim.session
 		film: ^usecases.Film

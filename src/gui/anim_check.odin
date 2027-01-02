@@ -53,6 +53,12 @@ Anim_Job :: struct {
 	films:    []usecases.Film_File,
 	sounds:   usecases.Event_Sounds,
 	heard:    usecases.Events_Write_Result,
+	// A clip mended for its weight, with what the body carries ("" nothing, or
+	// KG@BONE) and how far the mending goes; then the files it was kept in.
+	load:     string,
+	strength: f32,
+	mended:   domain.Anim_Balanced,
+	kept:     []string,
 	notes:    []string,
 }
 
@@ -188,7 +194,7 @@ anim_check_open_window :: proc() {
 anim_check_window_closed :: proc() {
 	s := &app.anim_check
 	mesh_canvas_release(&s.canvas)
-	for job in ([12]^^Job{&s.opening, &s.bodying, &s.checking, &s.clipping, &s.shown, &s.checked, &s.bodied, &s.opened, &s.acts.filming, &s.acts.filmed, &s.acts.writing, &s.acts.written}) {
+	for job in ([15]^^Job{&s.opening, &s.bodying, &s.checking, &s.clipping, &s.shown, &s.checked, &s.bodied, &s.opened, &s.acts.filming, &s.acts.filmed, &s.acts.writing, &s.acts.written, &s.acts.mending, &s.acts.mended, &s.acts.keeping}) {
 		job_drop(job)
 	}
 	virtual.arena_destroy(&s.view.arena)
@@ -198,7 +204,7 @@ anim_check_window_closed :: proc() {
 
 anim_check_busy :: proc() -> bool {
 	s := &app.anim_check
-	return jobs_busy(s.opening, s.bodying, s.checking, s.clipping, s.acts.filming, s.acts.writing) && !anim_check_shot_enough() || anim_check_shot_pending()
+	return jobs_busy(s.opening, s.bodying, s.checking, s.clipping, s.acts.filming, s.acts.writing, s.acts.mending, s.acts.keeping) && !anim_check_shot_enough() || anim_check_shot_pending()
 }
 
 // The model shown, once read, with the body the contract gives it.
@@ -292,7 +298,7 @@ anim_check_job_run :: proc(job: ^Job, s: usecases.Services) {
 			return
 		}
 		j.take = take
-		j.balance = anim_balance(session.body, take)
+		j.balance = anim_balance(session.body, domain.anim_weight(session.body, take))
 		j.events = domain.anim_events(session.body, take)
 		job.ok = true
 	}
@@ -300,7 +306,6 @@ anim_check_job_run :: proc(job: ^Job, s: usecases.Services) {
 
 // One clip of the model, or why there is none. Clips of one name are told apart
 // by their place.
-@(private = "file")
 anim_take_of :: proc(s: usecases.Services, session: usecases.Anim_Session, index: int) -> (take: domain.Anim_Take, note: string, ok: bool) {
 	name := session.source.clips[index].name
 	before := 0
@@ -612,6 +617,7 @@ anim_choose_clip :: proc(clip: int) {
 		s.clip, s.finding, s.time, s.spread = clip, -1, 0, {}
 	}
 	job_drop(&s.clipping)
+	anim_mended_drop()
 	job := job_new(.Anim_Clip)
 	job.anim.clip, job.anim.body_no = clip, s.body_no
 	reads := [2]^Job{s.bodied, s.opened}
@@ -643,8 +649,18 @@ anim_fps :: proc() -> f32 {
 
 // The clip that plays, once it is read.
 anim_take_shown :: proc() -> ^domain.Anim_Take {
+	job := anim_seen()
+	return job != nil ? &job.anim.take : nil
+}
+
+// The reading of the chosen clip that plays: as it was drawn, or mended.
+anim_seen :: proc() -> ^Job {
 	s := &app.anim_check
-	return s.shown != nil && s.shown.anim.clip == s.clip ? &s.shown.anim.take : nil
+	if s.shown == nil || s.shown.anim.clip != s.clip {
+		return nil
+	}
+	a := &s.acts
+	return a.open == .Weight && a.see == 1 && a.mended != nil && a.mended.ok ? a.mended : s.shown
 }
 
 anim_length :: proc(take: ^domain.Anim_Take) -> f32 {
@@ -664,7 +680,6 @@ anim_stamp :: proc(files: []string) -> (sum: i64) {
 }
 
 // The model, the files it is made of and those its clips are in.
-@(private = "file")
 anim_watch :: proc() {
 	s := &app.anim_check
 	source := anim_session().source

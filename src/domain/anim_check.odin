@@ -370,6 +370,35 @@ anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 	}
 }
 
+// Soles this close to the lowest one (a share of the body's size) press on the
+// ground with it.
+@(private = "file")
+PRESSES :: f32(.02)
+
+// How a foot moves over the ground from a frame to the next: as the point of
+// its sole does that moves least, about which the rest may turn.
+@(private = "file")
+anim_sole_move :: proc(body: Anim_Body, take: Anim_Take, foot: Anim_Foot, frame: int, lowest: f32) -> (move: [3]f32) {
+	up := body.profile.up
+	n := len(body.skeleton.bones)
+	flat :: proc(d, up: [3]f32) -> [3]f32 {
+		return d - up * linalg.dot(d, up)
+	}
+	belt := take.belt / (take.clip.fps > 0 ? take.clip.fps : 30)
+	// Under the ankle, too, which a foot standing flat turns about.
+	move = flat(take.world[(frame + 1) * n + foot.bone].translation - take.world[frame * n + foot.bone].translation - belt, up)
+	for i in 0 ..< len(foot.soles) {
+		at := anim_sole(body, take, foot, frame, i)
+		if linalg.dot(at, up) - lowest > PRESSES * body.size {
+			continue
+		}
+		if d := flat(anim_sole(body, take, foot, frame + 1, i) - at - belt, up); linalg.length2(d) < linalg.length2(move) {
+			move = d
+		}
+	}
+	return
+}
+
 @(private = "file")
 anim_check_feet :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, found: ^[dynamic]Anim_Finding) {
 	up := body.profile.up
@@ -390,17 +419,16 @@ anim_check_feet :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, f
 				continue
 			}
 			// The path of whatever it presses on, so that a foot may roll from
-			// heel to toe.
+			// heel to toe and turn on any point of its sole.
 			path := make([][3]f32, last - first + 1, context.temp_allocator)
 			highest, highest_at := f32(0), first
 			for f in first ..= last {
-				sole, height := anim_lowest_sole(body, take, foot, f)
+				_, height := anim_lowest_sole(body, take, foot, f)
 				if over := height - take.ground; over > highest {
 					highest, highest_at = over, f
 				}
 				if f < last {
-					d := anim_sole(body, take, foot, f + 1, sole) - anim_sole(body, take, foot, f, sole) - take.belt / fps
-					path[f - first + 1] = path[f - first] + d - up * linalg.dot(d, up)
+					path[f - first + 1] = path[f - first] + anim_sole_move(body, take, foot, f, height)
 				}
 			}
 			slide, slide_at := f32(0), first

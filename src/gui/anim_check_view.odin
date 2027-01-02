@@ -6,7 +6,6 @@ import "core:mem/virtual"
 import "core:slice"
 
 import "../domain"
-import "../formats/model"
 import clay "../vendor/clay"
 
 // The Animation check window's model: playing the clip chosen, with what the
@@ -17,11 +16,13 @@ Anim_Draw :: struct {}
 // A clip's balance frame by frame, for the view to draw.
 Anim_Balance :: struct {
 	// The middle of the whole weight.
-	centre: [][3]f32,
+	centre:  [][3]f32,
+	// Where on the ground weight and motion press together.
+	pressed: [][3]f32,
 	// The corners of what the body stands on, in order round it; none in the air.
-	stand:  [][][3]f32,
-	// The weight is not over what stands.
-	out:    []bool,
+	stand:   [][][3]f32,
+	// What stands cannot bear the weight.
+	out:     []bool,
 }
 
 // What is marked on the skin: a finding's part, or the limb chosen under Body.
@@ -42,47 +43,32 @@ Anim_Marked :: struct {
 	view:    ^Job,
 }
 
-// Where the weight is and what stands under it, from the poses alone.
-anim_balance :: proc(body: domain.Anim_Body, take: domain.Anim_Take, allocator := context.allocator) -> (b: Anim_Balance) {
-	frames, n := take.clip.frames, len(body.skeleton.bones)
-	if body.kilos <= 0 || frames == 0 {
+// A clip's weighing as the view draws it.
+anim_balance :: proc(body: domain.Anim_Body, report: domain.Anim_Weigh_Report, allocator := context.allocator) -> (b: Anim_Balance) {
+	if report.skipped != "" {
 		return
 	}
-	b.centre = make([][3]f32, frames, allocator)
-	b.stand = make([][][3]f32, frames, allocator)
-	b.out = make([]bool, frames, allocator)
+	b.centre, b.pressed = report.centre, report.pressed
+	b.stand = make([][][3]f32, len(report.support), allocator)
+	b.out = make([]bool, len(report.support), allocator)
+	most := domain.anim_limits(body.contract.limits).balance
 	up := body.profile.up
-	along := linalg.normalize(body.profile.forward - up * linalg.dot(body.profile.forward, up))
-	across := linalg.cross(up, along)
-	for f in 0 ..< frames {
-		for m in body.masses {
-			b.centre[f] += model.transform_point(take.world[f * n + m.bone], m.at) * (m.kilos / body.kilos)
-		}
-		points := make([dynamic][2]f32, context.temp_allocator)
-		for foot, i in body.feet {
-			for run in take.stands[i] {
-				if f < run.first || f > run.last {
-					continue
-				}
-				for s in 0 ..< max(len(foot.soles), 1) {
-					p := domain.anim_sole(body, take, foot, f, s)
-					append(&points, [2]f32{linalg.dot(p, along), linalg.dot(p, across)})
-				}
-			}
-		}
-		round := anim_outline(points[:])
-		if len(round) == 0 {
+	along, across := domain.anim_ground_axes(body)
+	for touches, f in report.support {
+		if report.air[f] || len(touches) == 0 {
 			continue
 		}
+		points := make([][2]f32, len(touches), context.temp_allocator)
+		for touch, i in touches {
+			points[i] = {linalg.dot(touch.at, along), linalg.dot(touch.at, across)}
+		}
+		ground := up * linalg.dot(report.pressed[f], up)
+		round := anim_outline(points)
 		b.stand[f] = make([][3]f32, len(round), allocator)
 		for p, i in round {
-			b.stand[f][i] = along * p.x + across * p.y + up * take.ground
+			b.stand[f][i] = along * p.x + across * p.y + ground
 		}
-		at := [2]f32{linalg.dot(b.centre[f], along), linalg.dot(b.centre[f], across)}
-		for p, i in round {
-			side := round[(i + 1) % len(round)] - p
-			b.out[f] ||= side.x * (at.y - p.y) - side.y * (at.x - p.x) < 0
-		}
+		b.out[f] = report.lack[f] > most
 	}
 	return
 }
@@ -169,10 +155,10 @@ anim_view_pose :: proc() {
 	view := &s.view
 	take := anim_take_shown()
 	anim_mark()
-	if take == nil || take.clip.bone_count != len(view.world) || s.pose_of == s.shown && s.pose_time == s.time {
+	if take == nil || take.clip.bone_count != len(view.world) || s.pose_of == anim_seen() && s.pose_time == s.time {
 		return
 	}
-	s.pose_of, s.pose_time = s.shown, s.time
+	s.pose_of, s.pose_time = anim_seen(), s.time
 	domain.clip_pose(take.clip, s.time, view.local)
 	pose_world(view, view.source.skeleton.bones)
 	view_skin(view)
@@ -262,7 +248,7 @@ anim_view_panel :: proc() {
 		_ = checkbox("anim-balance", &s.balance)
 		label("Balance", t.text, SIZE_SMALL, wrap = .None)
 		if hovered(clay.ID("anim-balance")) {
-			tooltip("Where the weight is over what it stands on. Red: out of balance.", .Regular)
+			tooltip("Where the weight presses, and what it stands on. Red: what stands cannot bear it.", .Regular)
 		}
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("anim-reset-view", "Reset view", size = SIZE_SMALL) {
@@ -335,20 +321,24 @@ anim_draw :: proc(box: clay.BoundingBox) {
 	draw_floor(view, rows, origin, scale, to_fcolor(t.floor))
 	take := anim_take_shown()
 	frame := 0
-	if take != nil && s.pose_of == s.shown {
+	seen := anim_seen()
+	if take != nil && s.pose_of == seen {
 		frame = clamp(int(math.round(s.time * take.clip.fps)), 0, take.clip.frames - 1)
-		if s.shown.anim.body_no == s.body_no {
+		if seen.anim.body_no == s.body_no {
 			anim_draw_stands(session.body, take^, frame, rows, origin, scale)
 		}
 		if s.balance {
-			anim_draw_ground(&s.shown.anim.balance, frame, rows, origin, scale)
+			anim_draw_ground(&seen.anim.balance, take.ground, frame, rows, origin, scale)
 		}
 	}
 	if len(view.triangles) > 0 {
 		mesh_canvas_model(&s.canvas, view, rows, origin, scale, box)
 	}
-	if take != nil && s.pose_of == s.shown && s.balance {
-		anim_draw_weight(&s.shown.anim.balance, take.ground, frame, rows, origin, scale)
+	if take != nil && s.pose_of == seen {
+		anim_draw_other(seen, frame, rows, origin, scale)
+	}
+	if take != nil && s.pose_of == seen && s.balance {
+		anim_draw_weight(&seen.anim.balance, take.ground, frame, rows, origin, scale)
 	}
 	if s.marked.at >= 0 && s.marked.at < len(view.joints) {
 		p, _ := project(rows, origin, scale, view.look, view.joints[s.marked.at])
@@ -399,14 +389,13 @@ anim_draw_stands :: proc(body: domain.Anim_Body, take: domain.Anim_Take, frame: 
 // On the floor, under the model: the way the weight goes over the clip, and the
 // outline of what stands.
 @(private = "file")
-anim_draw_ground :: proc(b: ^Anim_Balance, frame: int, rows: [3][3]f32, origin: [2]f32, scale: f32) {
+anim_draw_ground :: proc(b: ^Anim_Balance, ground: f32, frame: int, rows: [3][3]f32, origin: [2]f32, scale: f32) {
 	if len(b.centre) == 0 {
 		return
 	}
 	s := &app.anim_check
 	view := &s.view
 	t := ui.theme
-	ground := s.shown.anim.take.ground
 	faint := to_fcolor(t.text_muted)
 	faint.a = .7
 	last: [2]f32
@@ -438,9 +427,35 @@ anim_draw_weight :: proc(b: ^Anim_Balance, ground: f32, frame: int, rows: [3][3]
 	color := to_fcolor(b.out[frame] ? t.error : t.text)
 	at := b.centre[frame]
 	top, _ := project(rows, origin, scale, view.look, at)
-	foot, _ := project(rows, origin, scale, view.look, at + view.up * (ground - linalg.dot(at, view.up)))
+	// In the air nothing is pressed on: only the centre and how high it is.
+	stands := len(b.stand[frame]) > 0
+	foot, _ := project(rows, origin, scale, view.look, stands ? b.pressed[frame] : at + view.up * (ground - linalg.dot(at, view.up)))
 	stroke(top, foot, max(1, px(1)), color)
-	disc(foot, px(6), to_fcolor(t.background))
-	disc(foot, px(4.5), color)
+	if stands {
+		disc(foot, px(6), to_fcolor(t.background))
+		disc(foot, px(4.5), color)
+	}
 	ring(top, px(4), px(1.5), color)
+}
+
+// Over the model: the bones of the clip it is compared with, drawn or mended.
+@(private = "file")
+anim_draw_other :: proc(seen: ^Job, frame: int, rows: [3][3]f32, origin: [2]f32, scale: f32) {
+	s := &app.anim_check
+	other := seen == s.shown ? s.acts.mended : s.shown
+	if s.acts.open != .Weight || other == nil || !other.ok || other == seen || frame >= other.anim.take.clip.frames {
+		return
+	}
+	view := &s.view
+	color := to_fcolor(ui.theme.active)
+	bones := anim_session().body.skeleton.bones
+	pose := other.anim.take.world[frame * len(bones):][:len(bones)]
+	for bone, b in bones {
+		if bone.parent < 0 || !view.weighted[b] || !view.weighted[bone.parent] {
+			continue
+		}
+		from, _ := project(rows, origin, scale, view.look, pose[bone.parent].translation)
+		to, _ := project(rows, origin, scale, view.look, pose[b].translation)
+		stroke(from, to, px(1.5), color)
+	}
 }

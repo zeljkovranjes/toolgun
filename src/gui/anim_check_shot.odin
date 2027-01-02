@@ -16,7 +16,7 @@ import "core:sync"
 //   --anim-angle A        front, side or orbit; --anim-yaw DEGREES turns the orbit
 //   --anim-balance on     the balance view
 //   --anim-body on        Body and Limits open
-//   --anim-act A          film or sounds: that panel open
+//   --anim-act A          weight, film or sounds: that panel open
 //   --anim-film-to DIR    films made into it, as if it had been chosen
 //   --anim-done N         not after the whole check, but once N clips are checked
 @(private = "file")
@@ -73,7 +73,7 @@ anim_check_shot_start :: proc() {
 		s.camera.angle = .Free
 	}
 	s.balance = anim_shot.balance == "on"
-	s.acts.open = anim_shot.act == "film" ? .Film : anim_shot.act == "sounds" ? .Sounds : .None
+	s.acts.open = anim_shot.act == "weight" ? .Weight : anim_shot.act == "film" ? .Film : anim_shot.act == "sounds" ? .Sounds : .None
 	s.closed.body, s.closed.limits = anim_shot.body != "on", anim_shot.body != "on"
 	if anim_shot.model == "" {
 		anim_shot.phase = 3
