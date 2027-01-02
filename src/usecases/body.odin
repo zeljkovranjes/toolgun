@@ -241,7 +241,7 @@ body_make :: proc(services: Services, path: string, request: Body_Request, engin
 	result.notes = kept_notes[:]
 	if !request.dry_run {
 		for b in backups {
-			if !services.files.copy_file(b[0], b[1]) {
+			if !backup_copy(services, b[0], b[1]) {
 				return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", b[0], b[1])
 			}
 		}
@@ -429,6 +429,17 @@ body_ragdoll :: proc(s: Services, at, made_of: string, request: Body_Request, en
 		return
 	}
 	append(notes, ..ragdoll.notes)
+	contract := filepath.base(anim_contract_path(at, context.temp_allocator))
+	switch {
+	case session.weight > 0 && options.total_mass > 0 && abs(session.weight - options.total_mass) > .01 * session.weight:
+		append(notes, fmt.aprintf("it weighs %.4g kg now, but %s says %.4g kg, which the next run and the checks of its clips go by: correct \"weight_kg\" there", options.total_mass, contract, session.weight))
+	case session.weight <= 0 && options.total_mass <= 0 && options.density <= 0 && !ragdoll.humanoid:
+		winged := false
+		for limb in options.limbs {
+			winged ||= limb.kind == .Wing
+		}
+		append(notes, fmt.aprintf("its weight of %.4g kg is a guess from its size: %s. Give its own with --mass KG, or for good as \"weight_kg\" in %s", ragdoll.total_mass, winged ? "half of what so much flesh weighs, as it has wings" : "what so much flesh weighs. Much fur, a shell or a hollow body make it less", contract))
+	}
 	written: Ragdoll_Write_Result
 	if written, error = ragdoll_write(s, session, ragdoll, {no_backup = true}, engine_path); error != "" {
 		return

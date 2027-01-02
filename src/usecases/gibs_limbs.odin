@@ -178,6 +178,19 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 				// An end: on through the middle of its skin.
 				to = from + 2 * (sum / f32(held) - from)
 			}
+			cut: domain.Fracture_Slice
+			ok := false
+			if l.parent >= 0 && l.named >= 0 && session.named[l.named].kind == .Head {
+				// A crest or a beak pulls the middle of a head's skin to one side
+				// of the way its neck comes: then it is cut across the neck, where
+				// that is thinnest below the skull.
+				neck := rest[limbs[l.parent].bone]
+				if linalg.dot(linalg.normalize0(to - from), linalg.normalize0(from - neck)) < .5 {
+					cut, ok = domain.fracture_limb_slice(points[:], indices[:], name, (neck + from) / 2, from, 0, loose = true)
+					// Without a neck that is thinner than it, it is the body.
+					ok &&= cut.reach.x < LIMB_STUBBY * furthest && cut.reach.x < .5 * linalg.length(from - neck)
+				}
+			}
 			// How thick it is past its joint, but for the widest few points.
 			way := linalg.normalize0(to - from)
 			apart := make([dynamic]f32)
@@ -205,7 +218,9 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 					append(&around, ..indices[t:][:3])
 				}
 			}
-			cut, ok := domain.fracture_limb_slice(points[:], around[:], name, from, to, girth)
+			if !ok {
+				cut, ok = domain.fracture_limb_slice(points[:], around[:], name, from, to, girth)
+			}
 			if !ok {
 				cut, ok = domain.fracture_limb_slice(points[:], indices[:], name, from, to, girth)
 			}

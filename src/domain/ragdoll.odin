@@ -304,7 +304,8 @@ Ragdoll_Hitbox :: struct {
 }
 
 Ragdoll_Mode :: enum u8 {
-	// Humanoid when the mapping finds an upright humanoid, chains otherwise.
+	// Humanoid when the mapping finds an upright humanoid whose arms are no
+	// wings, chains otherwise.
 	Auto,
 	Humanoid,
 	Chain,
@@ -328,6 +329,9 @@ RAGDOLL_SURFACE :: vmdl.PHYSICS_SURFACE
 RAGDOLL_DENSITY :: 900
 // How far a hinge's axis may tip, in degrees.
 RAGDOLL_HINGE_PLAY :: 5
+// What a body with wings weighs of that: its bones are hollow and much of its
+// size is feathers.
+RAGDOLL_WINGED :: f32(.5)
 RAGDOLL_PERCENTILE :: 0.7
 // A humanoid's mass at the default density: a person of RAGDOLL_PERSON_MASS
 // kilograms at RAGDOLL_PERSON_HEIGHT metres, scaled by the cube of the height,
@@ -484,6 +488,7 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	}
 
 	humanoid := false
+	profile := build_profile(skeleton, mapping, context.temp_allocator)
 	switch options.mode {
 	case .Humanoid:
 		if missing := humanoid_missing(mapping); missing != "" {
@@ -492,7 +497,7 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 		humanoid = true
 	case .Chain:
 	case .Auto:
-		humanoid = humanoid_missing(mapping) == "" && upright(rig, mapping)
+		humanoid = humanoid_missing(mapping) == "" && upright(rig, mapping) && !arms_are_wings(profile, mapping)
 	}
 
 	// What sways keeps its hitboxes: its skin, and the bones they are on.
@@ -589,6 +594,11 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	} else {
 		chain_bodies(skeleton, rig, points[:], strongest[:], &body_bone, &body_part, &body_side)
 	}
+	neck := neck_bones(skeleton, rig, mapping, profile, strongest[:], options.swayed)
+	if humanoid && neck.length < RAGDOLL_LONG_NECK * height {
+		neck.bones = nil
+	}
+	neck_bodies(neck, &body_bone, &body_part, &body_side)
 	limbs := make([dynamic]Named_Limb, 0, len(options.limbs), context.temp_allocator)
 	for limb in options.limbs {
 		if !humanoid || limb.kind == .Tail || limb.kind == .Wing {
@@ -757,7 +767,7 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 		}
 		body.vertices = len(local)
 		axis: [3]f32
-		limb := body.part == .Upper_Arm || body.part == .Forearm || body.part == .Thigh || body.part == .Calf || (!humanoid && child_count[i] == 1 && body.parent >= 0)
+		limb := body.part == .Upper_Arm || body.part == .Forearm || body.part == .Thigh || body.part == .Calf || body.part == .Neck || (!humanoid && child_count[i] == 1 && body.parent >= 0)
 		if limb && child_body[i] >= 0 {
 			axis = bone_local(frame, world[bodies[child_body[i]].bone].translation)
 		}
@@ -798,6 +808,12 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 		cube := unit_meters * unit_meters * unit_meters * density
 		if volume, closed := skin_volume(meshes, total / cube); closed {
 			flesh = volume * cube
+		}
+		for limb in limbs {
+			if limb.kind == .Wing {
+				flesh *= RAGDOLL_WINGED
+				break
+			}
 		}
 	}
 	// Jointed bodies within RAGDOLL_MASS_RATIO of each other: the lighter one
@@ -911,6 +927,7 @@ ragdoll_build :: proc(skeleton: Skeleton, meshes: []Mesh, mapping: Bone_Mapping,
 	if len(limbs) > 0 {
 		limb_joints(&result, skeleton, rig, world, limbs[:], options.poses)
 	}
+	neck_joints(&result, skeleton, world, neck, height, options.poses)
 	return result, ""
 }
 
@@ -934,6 +951,18 @@ upright :: proc(rig: Rig, mapping: Bone_Mapping) -> bool {
 	d := rig.position[head] - rig.position[hips]
 	l := linalg.length(d)
 	return l > 0 && linalg.dot(d / l, rig.up) > 0.7
+}
+
+// Whether what the mapping takes for arms is a pair of wings: a bird with its
+// head up is no person.
+@(private)
+arms_are_wings :: proc(profile: Body_Profile, mapping: Bone_Mapping) -> bool {
+	for limb in profile.limbs {
+		if limb.role == .Wing && (slice.contains(limb.chain.bones, mapping.bones[.Upper_Arm_L]) || slice.contains(limb.chain.bones, mapping.bones[.Upper_Arm_R])) {
+			return true
+		}
+	}
+	return false
 }
 
 // Sorts the body lists by bone index, parents first.
