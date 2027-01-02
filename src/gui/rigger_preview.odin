@@ -721,22 +721,22 @@ rigger_legend :: proc(width: f32) {
 			}
 		}
 	}
-	hint := "Drag to orbit"
+	hint := "Drag to turn"
 	if s.aim != .None {
 		hint = "Click the model"
 	} else if showing_pose() && s.camera.show_bones {
-		hint = "Drag joints to pose"
+		hint = "Drag joints to bend them"
 	} else if !showing_pose() && s.working == nil && s.saving == nil {
 		if s.wizard.creature == .None && s.wizard.step == .Centerline && s.camera.angle == .Front && !s.view.hide_line {
-			hint = rigger_show_points ? "Drag points or centerline" : "Drag centerline"
+			hint = rigger_show_points ? "Drag points or the middle line" : "Drag the middle line"
 		} else if rigger_show_points {
 			hint = "Drag points to move"
 		}
 	}
 	if width >= 610 {
-		hint = fmt.tprintf("%s   ·   Drag background to orbit   ·   Shift+drag to pan   ·   Wheel to zoom   ·   F to frame", hint)
+		hint = fmt.tprintf("%s   ·   Drag beside it to turn   ·   Shift+drag to move   ·   Wheel to zoom   ·   F for what is chosen", hint)
 	} else if width >= 360 {
-		hint = fmt.tprintf("%s   ·   Shift+drag to pan   ·   Wheel to zoom", hint)
+		hint = fmt.tprintf("%s   ·   Shift+drag to move   ·   Wheel to zoom", hint)
 	}
 	label(hint, t.text_muted, SIZE_SMALL)
 }

@@ -370,7 +370,7 @@ arm_mapping_rows :: proc(rig: domain.Arm_Skeleton, mapping: domain.Hand_Mapping,
 
 // The row chip the library's dock shows for a source.
 arm_review_text :: proc(mapping: domain.Hand_Mapping) -> string {
-	return mapping.needs_review ? "Needs review" : "Mapped"
+	return mapping.needs_review ? "Check its bones" : "Bones found"
 }
 
 arm_side_text :: proc(s: Maybe(domain.Hand_Side)) -> string {

@@ -272,7 +272,7 @@ weapon_page_attach :: proc() {
 	}
 	section_label("Attachments")
 	if !weapon.is_firearm(session.setup.type) {
-		muted("Attachments go on guns. Choose another Kind if this is one.", SIZE_SMALL)
+		muted("Attachments go on guns. If this is one, choose its Kind under Weapon.", SIZE_SMALL)
 		return
 	}
 	list := weapon_attachments()
@@ -458,7 +458,7 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 		v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.fields[f])))
 		low, high := range(f)
 		ok &&= v >= low && v <= high
-		if field(fmt.tprintf("weapon-attach-%v", f), &s.fields[f], "0", invalid = !ok, width = 54) {
+		if field(fmt.tprintf("weapon-attach-%v", f), &s.fields[f], "0", invalid = !ok, width = 46) {
 			v, ok = strconv.parse_f32(strings.trim_space(field_text(&s.fields[f])))
 			if !ok || v < low || v > high {
 				return
@@ -493,15 +493,15 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 	}
 	if row(SPACE_1) {
 		caption("Move")
-		number(.X, "X", index)
-		number(.Y, "Y", index)
-		number(.Z, "Z", index)
+		number(.X, "X in", index)
+		number(.Y, "Y in", index)
+		number(.Z, "Z in", index)
 	}
 	if row(SPACE_1) {
 		caption("Turn")
-		number(.Pitch, "P", index)
-		number(.Yaw, "Y", index)
-		number(.Roll, "R", index)
+		number(.Pitch, "P°", index)
+		number(.Yaw, "Y°", index)
+		number(.Roll, "R°", index)
 	}
 	if _, made := weapon.attach_made(part.source); !made && part.slot != .Muzzle && part.slot != .Side {
 		// Which end of a file is its front only the user can tell.
@@ -515,7 +515,7 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 		caption("Size")
 		number(.Scale, "×", index)
 		if part.slot == .Sight {
-			number(.Aim, "Eye height", index)
+			number(.Aim, "Eye height (in)", index)
 		}
 	}
 	if part.slot == .Sight && (part.effect == .Cross || part.effect == .Dot) {
@@ -534,26 +534,26 @@ attach_details :: proc(session: ^usecases.Weapon_Session, index: int) {
 			if model != nil && model.error == "" {
 				lens := weapon.attach_lens(&model.model, part)
 				if lens.found {
-					muted(fmt.tprintf("Magnified in its lens, %s in wide.", presenters.short_number(lens.radius * 2)), SIZE_SMALL)
+					muted(fmt.tprintf("Larger in its lens, %s in wide.", presenters.short_number(lens.radius * 2)), SIZE_SMALL)
 				} else {
-					label("No lens was found: set its place and width.", t.warning, SIZE_SMALL)
+					label("No lens was found. Set its place and width.", t.warning, SIZE_SMALL)
 				}
 			}
 			if row(SPACE_1) {
 				caption("Lens")
-				number(.Lens_X, "X", index)
-				number(.Lens_Y, "Y", index)
-				number(.Lens_Z, "Z", index)
+				number(.Lens_X, "X in", index)
+				number(.Lens_Y, "Y in", index)
+				number(.Lens_Z, "Z in", index)
 			}
 			if row(SPACE_1) {
 				caption("")
-				number(.Lens_Size, "Width, 0 for its own", index)
+				number(.Lens_Size, "Width (in), 0: its own", index)
 			}
 			attach_file_row("weapon-attach-lens", "Glass", part.lens_file, "Round", "Choose a lens model…", .Weapon_Attach_Lens, index)
 			if model != nil && part.lens_file == model.lens_file && model.lens_error != "" {
 				label(fmt.tprintf("The round lens is shown: the file could not be used, %s", model.lens_error), t.error, SIZE_SMALL)
 			}
-			label("Reticle", t.text_muted, SIZE_SMALL, wrap = .None)
+			label("Cross in the lens", t.text_muted, SIZE_SMALL, wrap = .None)
 			styles: [len(weapon.Reticle)]string
 			for names, style in weapon.RETICLES {
 				styles[int(style)] = names[1]

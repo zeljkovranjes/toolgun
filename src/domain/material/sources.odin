@@ -859,6 +859,38 @@ group_texture_sets :: proc(images: []string, folder_of: proc(path: string) -> st
 	return out[:]
 }
 
+// How the engine an image comes from reads it, as its import settings say.
+Image_Use :: struct {
+	// A normal map, and one whose green channel is turned round (DirectX).
+	normal, flip: bool,
+	// A picture of its own, whatever its name ends in.
+	sprite:       bool,
+	// Numbers, not colours (sRGB is off).
+	data:         bool,
+}
+
+// A material from one image: its colour, or what its settings or its name say
+// it is. Only a normal map is known by its name alone, as a colour texture may
+// well be called door_metal or speed_bump.
+from_image :: proc(path, source, name: string, use: Image_Use = {}) -> Material {
+	named := role_from_name(path)
+	role, convention := Role.Color, named.convention
+	switch {
+	case use.normal:
+		role = .Normal
+		if convention == .Unknown {
+			convention = use.flip ? .DirectX : .OpenGL
+		}
+	case use.sprite:
+	case named.role == .Normal, use.data && named.role != .None:
+		role = named.role
+	}
+	files := make([dynamic]Set_File)
+	append(&files, Set_File{path = path, role = role, convention = role == .Normal || role == .Bump ? convention : .Unknown})
+	return from_set({name = name, files = files}, source)
+}
+
+
 // A material from a texture set. Two normal maps (Poly Haven's GL and DX)
 // keep the OpenGL one.
 from_set :: proc(set: Texture_Set, source: string) -> Material {

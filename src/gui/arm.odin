@@ -637,7 +637,7 @@ arm_blocked :: proc(only := -1) -> string {
 			return fmt.tprintf("%s could not be read: remove it or read it again.", name)
 		}
 		if arm_file_mapping(i).needs_review && (only >= 0 || arm_file_ticked(i)) {
-			return fmt.tprintf("Review the mapping of %s (Mapping…).", name)
+			return fmt.tprintf("Check the bones of %s: press Bones… beside it.", name)
 		}
 	}
 	if files == 0 {
@@ -654,11 +654,11 @@ arm_blocked :: proc(only := -1) -> string {
 	case path == "" || s.target == nil:
 		return "Looking for the install's FPS arms…"
 	case !job_done(s.target):
-		return "Reading the target…"
+		return "Reading the arms…"
 	case !s.target.ok:
-		return "The target could not be read."
+		return "The arms could not be read."
 	case arm_target_mapping().needs_review:
-		return "Review the target's mapping (Mapping…)."
+		return "Check the bones of the arms: press Bones… under them."
 	}
 	if s.options.weapon_compatible {
 		for &f, i in s.files {
@@ -965,7 +965,7 @@ arm_side :: proc(api: bool) {
 					request, _ := arm_request()
 					copy_text(presenters.arm_request_json(request, context.temp_allocator))
 				}
-				tip("The command needs this file for mappings that are not saved.")
+				tip("The command needs this file for bones you set and did not keep.")
 			}
 		}
 		if side_foot() {
@@ -1328,7 +1328,7 @@ arm_conversion :: proc() {
 		}
 		arm_report_list("Notes", report.notes, false)
 		if column(SPACE_1) {
-			heading("What cannot be baked")
+			heading("What the clips cannot hold")
 			if row(SPACE_2) {
 				glyph(.Info, SIZE_SMALL)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {

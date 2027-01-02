@@ -82,7 +82,7 @@ public sealed class CleanWindow : MovieWindow
 			{
 				_again = false;
 				var movie = Movie;
-				Say( "Working...", true );
+				Say( "Working…", true );
 				string Number( float v ) => v.ToString( "0.###", CultureInfo.InvariantCulture );
 				var why = await HoldToolgun.Run( "hold", "clean", Path.Combine( HoldCharacter.Root, _id ), "--feet", Number( _feet.Value ), "--calm", Number( _calm.Value ) );
 				if ( !this.IsValid() )

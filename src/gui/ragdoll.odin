@@ -694,7 +694,7 @@ ragdoll_blocked :: proc() -> string {
 	case s.opening != nil:
 		return "Reading the model…"
 	case session == nil:
-		return "Open a rigged model first."
+		return "Open a model with bones first."
 	}
 	if _, problem := ragdoll_options(); problem != "" {
 		return problem
@@ -888,6 +888,10 @@ ragdoll_header :: proc() {
 		work_status(problem, .Error)
 	case s.writing != nil:
 		work_status("Saving…")
+	case s.fitted && s.fit_error != "":
+		// Of a file that did not open: the ragdoll shown is another's.
+		work_status(s.fit_error, .Error)
+		line_passes(&s.fit_error)
 	case:
 		work_status(ragdoll_blocked(), s.fit_error != "" ? .Error : .None)
 	}
@@ -998,7 +1002,7 @@ ragdoll_overlay :: proc() {
 	case s.opening != nil:
 		text = fmt.tprintf("Reading %s…", filepath.base(s.path))
 	case ragdoll_session() == nil:
-		text = "Open a rigged model to preview its ragdoll."
+		text = "Open a model with bones to see its ragdoll."
 	}
 	if text != "" {
 		if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
@@ -1012,7 +1016,7 @@ ragdoll_overlay :: proc() {
 		info = fmt.tprintf("%s · %s · %s", h.key, h.surface, h.tags != "" ? h.tags : "no tags")
 	} else if s.list == .Bodies && s.selected >= 0 && s.selected < len(s.ragdoll.bodies) {
 		b := s.ragdoll.bodies[s.selected]
-		info = fmt.tprintf("%s · %s · %s · %s", b.name, presenters.ragdoll_shape_name(b.shape), presenters.ragdoll_size_text(b), b.surface)
+		info = fmt.tprintf("%s · %s · %s · %s", b.name, presenters.ragdoll_shape_name(b.shape), presenters.ragdoll_size_text(b, s.ragdoll.unit_meters), b.surface)
 	}
 	if info != "" {
 		if clay.UI()({
@@ -1426,7 +1430,7 @@ ragdoll_hitbox_editor :: proc(h: domain.Ragdoll_Hitbox) {
 	s := &app.ragdoll
 	edit := ragdoll_hitbox_edit(h.key)
 	if column(SPACE_2) {
-		muted(fmt.tprintf("%s · %s", presenters.ragdoll_shape_name(h.shape), presenters.ragdoll_hitbox_size(h)), SIZE_SMALL)
+		muted(fmt.tprintf("%s · %s", presenters.ragdoll_shape_name(h.shape), presenters.ragdoll_hitbox_size(h, s.ragdoll.unit_meters)), SIZE_SMALL)
 		changed := false
 		if surface, picked := ragdoll_surface("ragdoll-hitbox-surface", edit.surface, h.surface); picked {
 			edit.surface = surface
@@ -1492,7 +1496,7 @@ ragdoll_body_editor :: proc(i: int) {
 		}
 	}
 	if column(SPACE_2) {
-		muted(fmt.tprintf("%s · %s", presenters.ragdoll_shape_name(b.shape), presenters.ragdoll_size_text(b)), SIZE_SMALL)
+		muted(fmt.tprintf("%s · %s", presenters.ragdoll_shape_name(b.shape), presenters.ragdoll_size_text(b, s.ragdoll.unit_meters)), SIZE_SMALL)
 		changed := false
 		if surface, picked := ragdoll_surface("ragdoll-body-surface", edit.surface, b.surface); picked {
 			edit.surface = surface
@@ -1507,10 +1511,10 @@ ragdoll_body_editor :: proc(i: int) {
 				changed |= adjust("ragdoll-swing", "Swing (°)", &edit.swing, j.swing, 1, 1, 120)
 				changed |= adjust("ragdoll-twist", "Twist (°)", &edit.twist, j.twist_max, 1, 1, 120)
 			case .Hinge:
-				changed |= adjust("ragdoll-flex", "Flexion (°)", &edit.flex_max, j.max_angle + j.rest_bend, 1, 1, 175)
+				changed |= adjust("ragdoll-flex", "Bends (°)", &edit.flex_max, j.max_angle + j.rest_bend, 1, 1, 175)
 			}
 		} else {
-			muted("The root body: it has no joint above it.", SIZE_SMALL)
+			muted("The first body. It hangs on no other, so it has no joint.", SIZE_SMALL)
 		}
 		if field_text(&s.mass_bone) != b.name {
 			field_set(&s.mass_bone, b.name)

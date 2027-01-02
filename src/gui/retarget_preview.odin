@@ -573,7 +573,7 @@ retarget_center :: proc() {
 						}
 						if both {
 							if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}}}) {
-								label(side == .Source ? "Source" : "Target", t.text_muted, SIZE_SMALL, .Semibold, .None)
+								label(PREVIEW_SIDES[side == .Source ? 0 : 1], t.text_muted, SIZE_SMALL, .Semibold, .None)
 							}
 						}
 					}
@@ -590,7 +590,7 @@ retarget_center :: proc() {
 }
 
 @(private)
-PREVIEW_SIDES := [?]string{"Source", "Target"}
+PREVIEW_SIDES := [?]string{"Animation", "Character"}
 @(private)
 PREVIEW_ANGLES := [?]string{"Front", "Side", "Orbit"}
 
@@ -710,7 +710,7 @@ preview_overlay :: proc(rig: ^Retarget_Rig) {
 			if role := rig.role_of[hover]; role >= 0 {
 				label(presenters.role_label(domain.Role(role)), t.bones[presenters.role_group(domain.Role(role))], SIZE_SMALL, .Semibold, .None)
 			} else {
-				label("No role", t.text_muted, SIZE_SMALL, wrap = .None)
+				label("No part of the body", t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
 	}
@@ -731,7 +731,7 @@ preview_legend :: proc() {
 		}
 		if row(SPACE_1) {
 			swatch(t.bone, 8)
-			label("No role", t.text_muted, SIZE_SMALL, wrap = .None)
+			label("Other bones", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 	}
 }
@@ -778,12 +778,10 @@ timeline :: proc(rig: ^Retarget_Rig) {
 		extras_play_controls(clip)
 		// E opens the clip editor too, unless a field (here or in a column
 		// laid out after this one) is being typed in.
-		if button("retarget-edit-clip", "Edit clip…", enabled = clip != nil) || clip != nil && !ui.text_field && !ui.text_input && key_pressed(sdl.K_E) {
+		if button("retarget-edit-clip", "Edit clip…", enabled = clip != nil) || clip != nil && !ui.text_field && act(.Edit_Clip) {
 			clip_editor_start(rig.clip)
 		}
-		if hovered(clay.ID("retarget-edit-clip")) {
-			tooltip("Trims, cuts and splits it (E)", .Regular)
-		}
+		act_tip(clay.ID("retarget-edit-clip"), .Edit_Clip, "Trims, cuts and splits it")
 	}
 	if edits != nil && len(edits.done) > 0 {
 		muted(presenters.trims_text(edits.done[:]), SIZE_SMALL)

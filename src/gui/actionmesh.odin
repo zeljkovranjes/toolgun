@@ -9,6 +9,7 @@ import "core:sync"
 import sdl "vendor:sdl3"
 
 import "../domain"
+import "../presenters"
 import "../usecases"
 import clay "../vendor/clay"
 
@@ -396,10 +397,10 @@ actionmesh_frame :: proc() {
 			if row() {
 				heading("A video or words, by ActionMesh")
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-				if link("actionmesh-web-demo", "Open web demo", size = SIZE_SMALL) {
+				if link("actionmesh-web-demo", "Try it on the web", size = SIZE_SMALL) {
 					open_url(ACTIONMESH_DEMO_URL)
 				}
-				if link("actionmesh-setup-guide", "Setup guide", size = SIZE_SMALL) {
+				if link("actionmesh-setup-guide", "How to install it", size = SIZE_SMALL) {
 					open_url(ACTIONMESH_REPO_URL)
 				}
 				if !running && close_button("actionmesh-close") {
@@ -412,7 +413,7 @@ actionmesh_frame :: proc() {
 			}) {
 				if banner(.Warning) {
 					glyph(.Warning, SIZE_SMALL)
-					banner_body("actionmesh-license", "Meta licenses ActionMeshV2 and its generated outputs for noncommercial research only.")
+					banner_body("actionmesh-license", "Meta allows ActionMesh and what it makes only for research that is not commercial.")
 				}
 				if running {
 					actionmesh_running_view()
@@ -433,18 +434,18 @@ actionmesh_frame :: proc() {
 actionmesh_running_view :: proc() {
 	p := &actionmesh_panel
 	job := p.job
-	status := "Generating 4D animation with ActionMeshV2…"
+	status := "ActionMesh is making the animation…"
 	if job.actionmesh.install {
-		status = "Downloading and verifying model weights…"
+		status = "Getting the models…"
 	} else if p.mode == .Extract || strings.equal_fold(filepath.ext(job.actionmesh.input), ".glb") {
-		status = "Extracting from the animated GLB…"
+		status = "Reading the animation out of the GLB…"
 	} else if job.actionmesh.hosted {
-		status = "Uploading and generating on Meta’s Hugging Face Space…"
+		status = "Meta's computer is making the animation…"
 	}
 	body(status)
 	progress_bar(-1)
 	if row() {
-		label("Output log", ui.theme.text_muted, SIZE_SMALL, .Semibold, .None)
+		label("What it says", ui.theme.text_muted, SIZE_SMALL, .Semibold, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if link("actionmesh-copy-log", "Copy log", size = SIZE_SMALL) {
 			copy_text(log_text(job))
@@ -480,7 +481,7 @@ actionmesh_outcome_view :: proc() {
 	}
 	r := job.actionmesh
 	if r.install {
-		label("ActionMeshV2 model files verified", ui.theme.success)
+		label("The models are ready", ui.theme.success)
 		muted(r.models, SIZE_SMALL)
 		return
 	}
@@ -492,7 +493,7 @@ actionmesh_outcome_view :: proc() {
 	}
 	if banner(.Success) {
 		glyph(.Success)
-		banner_body("actionmesh-success", fmt.tprintf("Finished %s", filepath.base(preview)))
+		banner_body("actionmesh-success", fmt.tprintf("Saved %s", filepath.base(preview)))
 	}
 	if r.standard {
 		for i := len(job.log) - 1; i >= 0; i -= 1 {
@@ -507,7 +508,7 @@ actionmesh_outcome_view :: proc() {
 			open_path(r.output)
 		}
 		if r.standard || !r.morph && (r.motion || r.mesh || !strings.equal_fold(filepath.ext(r.input), ".glb")) {
-			if button("actionmesh-open-retargeter", "Preview in Retargeter", .Primary) {
+			if button("actionmesh-open-retargeter", "Open in Retargeter", .Primary) {
 				retarget_open_source(preview)
 				app.retarget.camera.show_mesh = true
 				app.retarget.camera.show_bones = r.standard
@@ -542,10 +543,10 @@ actionmesh_outcome_view :: proc() {
 		append(&outputs, "render.mp4")
 	}
 	if len(outputs) > 0 {
-		muted(fmt.tprintf("Outputs in %s: %s", r.output, strings.join(outputs[:], ", ", context.temp_allocator)), SIZE_SMALL)
+		muted(fmt.tprintf("In %s: %s", r.output, strings.join(outputs[:], ", ", context.temp_allocator)), SIZE_SMALL)
 	}
 	if r.morph && !r.standard {
-		muted("Morph target GLB uses vertex animation (no skeleton for Retargeter).", SIZE_SMALL)
+		muted("It has no bones, so the Retargeter cannot use it.", SIZE_SMALL)
 	}
 	if row() {
 		if link("actionmesh-toggle-log", p.show_log ? "Hide log" : "Show log", size = SIZE_SMALL) {
@@ -565,7 +566,7 @@ actionmesh_controls :: proc(room: f32) {
 	p := &actionmesh_panel
 	t := ui.theme
 	mode := int(p.mode)
-	if segmented("actionmesh-mode", {"Video / Frames → 4D", "Extract from .glb"}, &mode) {
+	if segmented("actionmesh-mode", {"From a video", "From a .glb it made"}, &mode) {
 		p.mode = Actionmesh_Mode(mode)
 		field_set(&p.input, "")
 		if !p.output_edited {field_set(&p.output, "")}
@@ -579,26 +580,26 @@ actionmesh_controls :: proc(room: f32) {
 					p.limit = 301
 				}
 			}
-			body("Upload to Meta’s Hugging Face Space")
+			body("Let Meta's computer do it")
 		}
 		if p.hosted {
-			muted("Sends video and optional mesh to facebook/ActionMeshV2. Requires pip install gradio_client.", SIZE_SMALL)
+			muted("Sends your video, and the mesh if you chose one, to facebook/ActionMeshV2 on Hugging Face. Python needs gradio_client.", SIZE_SMALL)
 		} else {
-			muted("Local: ActionMeshV2 Python environment with CUDA or experimental AMD ROCm. On macOS, use the hosted Space or drop a GLB.", SIZE_SMALL)
-			if button("actionmesh-install", "Download / verify models · 19.86 GB", enabled = field_text(&p.python) != "" && field_text(&p.models) != "") {
+			muted("On this computer it needs ActionMesh installed with Python, and an NVIDIA card. AMD is a trial. On a Mac, let Meta's computer do it.", SIZE_SMALL)
+			if button("actionmesh-install", "Download or check models · 19.86 GB", enabled = field_text(&p.python) != "" && field_text(&p.models) != "") {
 				actionmesh_start({install = true, python = field_text(&p.python), models = field_text(&p.models)})
 			}
 		}
 	} else {
-		muted("Drop a GLB ActionMeshV2 made, skinned or with morph targets. FBX export runs locally without Blender, Python or CUDA.", SIZE_SMALL)
+		muted("Makes FBX files out of it. It needs nothing else installed.", SIZE_SMALL)
 	}
 
 	divider()
 	if p.mode == .Generate {
-		section_label("Input video or frames folder")
+		section_label("Video, or a folder of pictures")
 		if clay.UI(clay.ID("actionmesh-input-row"))({layout = {sizing = {grow(), fit()}, childGap = pxu(GAP), childAlignment = {y = .Center}}}) {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				changed := field("actionmesh-input", &p.input, "Drop video, frames folder, or animated.glb", path = true)
+				changed := field("actionmesh-input", &p.input, "Drop it here or choose it", path = true)
 				path := strings.trim_space(field_text(&p.input))
 				complete := path != "" && (strings.equal_fold(filepath.ext(path), ".glb") || actionmesh_is_video_ext(filepath.ext(path)) || app.services.files.kind(path) == .Directory)
 				enter := ui.focus == clay.ID("actionmesh-input").id && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER))
@@ -614,7 +615,7 @@ actionmesh_controls :: proc(room: f32) {
 			}
 		}
 		if row() {
-			label("Optional posed mesh (.glb / .obj)", t.text_muted, SIZE_SMALL, .Semibold, .None)
+			label("Your own mesh, if you have one (.glb, .obj)", t.text_muted, SIZE_SMALL, .Semibold, .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if field_text(&p.asset) != "" && link("actionmesh-asset-clear", "Clear", size = SIZE_SMALL) {
 				field_set(&p.asset, "")
@@ -622,17 +623,17 @@ actionmesh_controls :: proc(room: f32) {
 		}
 		if clay.UI(clay.ID("actionmesh-asset-row"))({layout = {sizing = {grow(), fit()}, childGap = pxu(GAP), childAlignment = {y = .Center}}}) {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				_ = field("actionmesh-asset", &p.asset, "Generated from first frame if blank (Y-up)", path = true)
+				_ = field("actionmesh-asset", &p.asset, "Empty: made from the first picture", path = true)
 			}
 			if button("actionmesh-asset-browse", "Browse…") {
 				dialog_open_file(.Actionmesh_Asset)
 			}
 		}
 	} else {
-		section_label("Animated GLB")
+		section_label("The .glb")
 		if clay.UI(clay.ID("actionmesh-input-row"))({layout = {sizing = {grow(), fit()}, childGap = pxu(GAP), childAlignment = {y = .Center}}}) {
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-				changed := field("actionmesh-input", &p.input, "Drop animated.glb or browse", path = true)
+				changed := field("actionmesh-input", &p.input, "Drop it here or choose it", path = true)
 				path := strings.trim_space(field_text(&p.input))
 				complete := path != "" && (strings.equal_fold(filepath.ext(path), ".glb") || actionmesh_is_video_ext(filepath.ext(path)) || app.services.files.kind(path) == .Directory)
 				enter := ui.focus == clay.ID("actionmesh-input").id && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_KP_ENTER))
@@ -647,7 +648,7 @@ actionmesh_controls :: proc(room: f32) {
 	}
 
 	if row() {
-		label("Output folder", t.text_muted, SIZE_SMALL, .Semibold, .None)
+		label("Save in", t.text_muted, SIZE_SMALL, .Semibold, .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if p.output_edited && strings.trim_space(field_text(&p.input)) != "" && link("actionmesh-output-auto", "Auto", size = SIZE_SMALL) {
 			p.output_edited = false
@@ -656,7 +657,7 @@ actionmesh_controls :: proc(room: f32) {
 	}
 	if clay.UI(clay.ID("actionmesh-output-row"))({layout = {sizing = {grow(), fit()}, childGap = pxu(GAP), childAlignment = {y = .Center}}}) {
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-			if field("actionmesh-output", &p.output, "Output folder (no overwrites)", path = true) {
+			if field("actionmesh-output", &p.output, "A new folder", path = true) {
 				p.output_edited = true
 			}
 		}
@@ -667,46 +668,46 @@ actionmesh_controls :: proc(room: f32) {
 
 	if p.mode == .Generate {
 		divider()
-		section_label("Generation")
+		section_label("How it is made")
 		format := p.morph ? 1 : 0
-		if segmented("actionmesh-format", {"Skinned (bones)", "Morph targets"}, &format) {
+		if segmented("actionmesh-format", {"With bones", "Without bones"}, &format) {
 			p.morph = format == 1
 		}
-		muted(p.morph ? "The GLB keeps exact vertex motion. Use Convert to Standard Rig for skeletal FBXs." : "The GLB approximates vertex motion with joints specific to this mesh, not anatomical bones.", SIZE_SMALL)
+		muted(p.morph ? "Follows the shape exactly. For bones, tick Give it usual bones below." : "Its bones are made for this mesh alone and are not those of a body.", SIZE_SMALL)
 		if p.hosted {
 			if row() {
-				_ = actionmesh_int_scrub("actionmesh-stride", "Stride", &p.stride, 1, 1, 4)
-				_ = actionmesh_int_scrub("actionmesh-limit", "Max frames", &p.limit, 1, 0, 301)
+				_ = actionmesh_int_scrub("actionmesh-stride", "Every nth frame", &p.stride, 1, 1, 4)
+				_ = actionmesh_int_scrub("actionmesh-limit", "Most frames", &p.limit, 1, 0, 301)
 			}
 			_ = actionmesh_int_scrub("actionmesh-seed", "Seed", &p.seed, 1, 0, 999999)
-			muted("Hosted Space supports stride 1–4 and max frames 0 (up to 301) or 16–301.", SIZE_SMALL)
+			muted("Meta's computer takes 16 to 301 frames. 0 takes as many as it can.", SIZE_SMALL)
 		} else {
 			if row() {
-				_ = actionmesh_int_scrub("actionmesh-start", "Start frame", &p.start, 1, 0, 100000)
-				_ = actionmesh_int_scrub("actionmesh-stride", "Stride", &p.stride, 1, 1, 30)
+				_ = actionmesh_int_scrub("actionmesh-start", "First frame", &p.start, 1, 0, 100000)
+				_ = actionmesh_int_scrub("actionmesh-stride", "Every nth frame", &p.stride, 1, 1, 30)
 			}
 			if row() {
-				_ = actionmesh_int_scrub("actionmesh-limit", "Max frames (0 = all)", &p.limit, 1, 0, 10000)
+				_ = actionmesh_int_scrub("actionmesh-limit", "Most frames, 0: all", &p.limit, 1, 0, 10000)
 				_ = actionmesh_int_scrub("actionmesh-seed", "Seed", &p.seed, 1, 0, 999999)
 			}
-			_ = scrub("actionmesh-fps", "FPS override (0 = auto)", &p.fps, 1, 0, 240)
+			_ = scrub("actionmesh-fps", "Frames a second, 0: as the video", &p.fps, 1, 0, 240)
 			if row() {
-				_ = check("actionmesh-low-vram", "Low VRAM (offload models to CPU between steps)", &p.low_vram)
+				_ = check("actionmesh-low-vram", "Use less graphics memory, and take longer", &p.low_vram)
 			}
 			if row() {
-				_ = check("actionmesh-save-frames", "Save per-frame meshes (frames/)", &p.save_frames)
+				_ = check("actionmesh-save-frames", "Also save the mesh of every frame", &p.save_frames)
 			}
 		}
 	}
 
 	divider()
-	section_label("Native FBX exports")
+	section_label("FBX files")
 	if row() {
-		_ = check("actionmesh-standard", "Convert to Standard Rig", &p.standard)
+		_ = check("actionmesh-standard", "Give it usual bones (standard.fbx)", &p.standard)
 	}
 	if p.standard {
-		muted("standard.fbx combines mesh and motion on named bones. Separate FBXs use the same fit. Auto detects creatures. For people, choose Humanoid (requires s&box).", SIZE_SMALL)
-		section_label("Anatomy")
+		muted("The mesh and its motion, on bones with the usual names. Auto is for animals. For a person choose Human, which needs s&box.", SIZE_SMALL)
+		section_label("What it is")
 		@(static) groups := [2][5]domain.Creature_Kind{
 			{.Auto, .None, .Quadruped, .Winged_Humanoid, .Bird},
 			{.Dragon, .Spider, .Insect, .Snake, .Generic},
@@ -715,7 +716,7 @@ actionmesh_controls :: proc(room: f32) {
 			choices: [len(group)]string
 			selected := -1
 			for kind, j in group {
-				choices[j] = domain.CREATURE_NAMES[kind]
+				choices[j] = presenters.rig_creature_label(kind)
 				if kind == p.anatomy {selected = j}
 			}
 			if segmented(i == 0 ? "actionmesh-anatomy" : "actionmesh-anatomy-more", choices[:], &selected) {
@@ -726,49 +727,49 @@ actionmesh_controls :: proc(room: f32) {
 	skinned_allowed := p.standard || p.mode == .Extract || !p.morph
 	motion_val := skinned_allowed && p.motion
 	if row() {
-		if check("actionmesh-motion", "Animation FBX (animation.fbx)", &motion_val, enabled = skinned_allowed) {
+		if check("actionmesh-motion", "Only the motion (animation.fbx)", &motion_val, enabled = skinned_allowed) {
 			p.motion = motion_val
 		}
 	}
 	mesh_val := skinned_allowed && p.mesh
 	if row() {
-		if check("actionmesh-mesh", "Skinned mesh FBX (mesh.fbx)", &mesh_val, enabled = skinned_allowed) {
+		if check("actionmesh-mesh", "Only the mesh with its bones (mesh.fbx)", &mesh_val, enabled = skinned_allowed) {
 			p.mesh = mesh_val
 		}
 	}
 	if row() {
-		_ = check("actionmesh-static", "Static mesh FBX (static.fbx)", &p.static_mesh)
+		_ = check("actionmesh-static", "Only the mesh, without bones (static.fbx)", &p.static_mesh)
 	}
 	divider()
-	section_label("Optional Blender outputs")
+	section_label("With Blender")
 	if row() {
-		_ = check("actionmesh-blend", "Blender scene (animated.blend)", &p.blend)
+		_ = check("actionmesh-blend", "A Blender file (animated.blend)", &p.blend)
 	}
 	if row() {
-		_ = check("actionmesh-render", "Render animation MP4 (render.mp4)", &p.render)
+		_ = check("actionmesh-render", "A video of it (render.mp4)", &p.render)
 	}
 	if p.render {
-		muted("Uses upstream repo/rendering/render_mesh_blender.py (requires repo checkout and Blender).", SIZE_SMALL)
+		muted("This needs the ActionMesh folder and Blender.", SIZE_SMALL)
 		if row() {
-			_ = scrub("actionmesh-azimuth", "Azimuth (°)", &p.azimuth, 5, -180, 180)
-			_ = scrub("actionmesh-elevation", "Elevation (°)", &p.elevation, 5, -89, 89)
+			_ = scrub("actionmesh-azimuth", "From the side (°)", &p.azimuth, 5, -180, 180)
+			_ = scrub("actionmesh-elevation", "From above (°)", &p.elevation, 5, -89, 89)
 		}
 		if row() {
 			_ = actionmesh_int_scrub("actionmesh-size", "Size (px)", &p.size, 64, 128, 2048)
-			_ = actionmesh_int_scrub("actionmesh-samples", "Samples", &p.samples, 4, 1, 256)
+			_ = actionmesh_int_scrub("actionmesh-samples", "Quality", &p.samples, 4, 1, 256)
 		}
 	}
 
 	divider()
-	if (p.mode == .Generate || p.blend || p.render) && disclosure("actionmesh-setup", "Tools & environment", &p.setup_closed) {
+	if (p.mode == .Generate || p.blend || p.render) && disclosure("actionmesh-setup", "Where its programs are", &p.setup_closed) {
 		needs_repo := (p.mode == .Generate && !p.hosted) || p.render
 		needs_python := p.mode == .Generate
 		needs_blender := p.blend || p.render
 		if needs_repo {
-			label(p.render && (p.mode == .Extract || p.hosted) ? "ActionMeshV2 repo (for Render MP4)" : "ActionMeshV2 repo folder (ACTIONMESHV2_DIR)", t.text_muted, SIZE_SMALL, .Semibold, .None)
+			label(p.render && (p.mode == .Extract || p.hosted) ? "ActionMesh folder, for the video" : "ActionMesh folder (ACTIONMESHV2_DIR)", t.text_muted, SIZE_SMALL, .Semibold, .None)
 			if clay.UI(clay.ID("actionmesh-repo-row"))({layout = {sizing = {grow(), fit()}, childGap = pxu(GAP), childAlignment = {y = .Center}}}) {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					_ = field("actionmesh-repo", &p.repo, "Path to ActionMeshV2 checkout", path = true)
+					_ = field("actionmesh-repo", &p.repo, "The folder it was downloaded to", path = true)
 				}
 				if button("actionmesh-repo-browse", "Browse…") {
 					dialog_open_folder(.Actionmesh_Repo, field_text(&p.repo))
@@ -776,10 +777,10 @@ actionmesh_controls :: proc(room: f32) {
 			}
 		}
 		if needs_python && !p.hosted {
-			label("Model weights folder", t.text_muted, SIZE_SMALL, .Semibold, .None)
+			label("Folder of the models", t.text_muted, SIZE_SMALL, .Semibold, .None)
 			if row() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					_ = field("actionmesh-models", &p.models, "Local model weights", path = true)
+					_ = field("actionmesh-models", &p.models, "Where they are, or go", path = true)
 				}
 				if button("actionmesh-models-browse", "Browse…") {
 					dialog_open_folder(.Actionmesh_Models, field_text(&p.models))
@@ -787,10 +788,10 @@ actionmesh_controls :: proc(room: f32) {
 			}
 		}
 		if needs_python {
-			label(p.hosted ? "Python executable (gradio_client)" : "Python executable (ActionMeshV2 env)", t.text_muted, SIZE_SMALL, .Semibold, .None)
+			label(p.hosted ? "Python with gradio_client" : "Python that ActionMesh was installed with", t.text_muted, SIZE_SMALL, .Semibold, .None)
 			if clay.UI(clay.ID("actionmesh-python-row"))({layout = {sizing = {grow(), fit()}, childGap = pxu(GAP), childAlignment = {y = .Center}}}) {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					_ = field("actionmesh-python", &p.python, "python executable (TOOLGUN_PYTHON)", path = true)
+					_ = field("actionmesh-python", &p.python, "python, or TOOLGUN_PYTHON", path = true)
 				}
 				if button("actionmesh-python-browse", "Browse…") {
 					dialog_open_file(.Actionmesh_Python)
@@ -798,10 +799,10 @@ actionmesh_controls :: proc(room: f32) {
 			}
 		}
 		if needs_blender {
-			label("Blender executable (.blend and MP4 only)", t.text_muted, SIZE_SMALL, .Semibold, .None)
+			label("Blender", t.text_muted, SIZE_SMALL, .Semibold, .None)
 			if clay.UI(clay.ID("actionmesh-blender-row"))({layout = {sizing = {grow(), fit()}, childGap = pxu(GAP), childAlignment = {y = .Center}}}) {
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
-					_ = field("actionmesh-blender", &p.blender, "blender executable (TOOLGUN_BLENDER)", path = true)
+					_ = field("actionmesh-blender", &p.blender, "blender, or TOOLGUN_BLENDER", path = true)
 				}
 				if button("actionmesh-blender-browse", "Browse…") {
 					dialog_open_file(.Actionmesh_Blender)
@@ -834,7 +835,7 @@ actionmesh_footer :: proc(running: bool, room: f32) {
 	if problem != "" {
 		muted(break_long_words(problem, .Regular, pxu(SIZE_SMALL), room), SIZE_SMALL)
 	}
-	primary := p.mode == .Extract ? "Extract" : (p.hosted ? "Generate on Space" : "Generate")
+	primary := p.mode == .Extract ? "Save the files" : "Make the animation"
 	if main_button("actionmesh-run", primary, enabled = problem == "") {
 		if re_run_auto {
 			field_set(&p.output, check_req.output)

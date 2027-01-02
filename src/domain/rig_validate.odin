@@ -601,7 +601,7 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 			add_issue(&r, "frame", "Invalid bone orientation or position.", true, b.role)
 		}
 		if b.deform && body_count > 0 && rig_validation_joint_distance_sq(geometry, b.position) > height * height * .15 * .15 {
-			add_issue(&r, "joint-placement", fmt.aprintf("%s is too far from the character. Check its landmark.", b.role), true, b.role)
+			add_issue(&r, "joint-placement", fmt.aprintf("%s is too far from the character. Check its point.", b.role), true, b.role)
 		}
 		definition: ^Rig_Bone_Definition
 		for &d in rig.profile.bones {
@@ -654,7 +654,7 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 				seen += {1}
 			}
 			if abs(sum - 1) > .0001 && !(2 in seen) {
-				add_issue(&r, "normalization", "Weights do not sum to one.", true)
+				add_issue(&r, "normalization", "The weights of a point do not add up to one.", true)
 				seen += {2}
 			}
 		}
@@ -694,11 +694,11 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 		for w in rig.weights[p][v] {
 			bone := rig.bones[w.bone]
 			if !bone.deform {
-				add_issue(&r, "nondeforming-influence", "Skinning references a non-deforming bone.", true, bone.role)
+				add_issue(&r, "nondeforming-influence", "The skin follows a bone that is not for skin.", true, bone.role)
 				break
 			}
 			if w.weight > .05 && rig_distance(point, rig_closest_on_segment(point, bone.position, ends[w.bone])) > rig_skinning_locality_limit(&locality, int(w.bone), point) {
-				add_issue(&r, "weight-region", fmt.aprintf("Mesh '%s' is influenced by a distant anatomical region (%s).", mesh.name, bone.role), true, bone.role)
+				add_issue(&r, "weight-region", fmt.aprintf("Mesh '%s' follows a far part of the body (%s).", mesh.name, bone.role), true, bone.role)
 				break
 			}
 		}
@@ -763,12 +763,12 @@ rig_validator_validate :: proc(character: ^Rig_Character, rig: ^Rig_Generated, f
 		}
 		append(&r.stress_tests, test)
 		if test.reversed_triangles > 0 {
-			add_issue(&r, "surface-reversal", fmt.aprintf("%s: %d surface triangles reverse orientation.", pose.name, test.reversed_triangles), false, pose.role)
+			add_issue(&r, "surface-reversal", fmt.aprintf("%s: %d triangles turn inside out.", pose.name, test.reversed_triangles), false, pose.role)
 		}
 		if test.non_finite_vertices > 0 || test.non_finite_measurements > 0 {
-			add_issue(&r, "deformation", fmt.aprintf("%s: deformation produced non-finite coordinates or measurements.", pose.name), true, pose.role)
+			add_issue(&r, "deformation", fmt.aprintf("%s: the skin goes to no place that can be drawn.", pose.name), true, pose.role)
 		} else if test.maximum_stretch > 4 || test.minimum_area_ratio < .025 {
-			add_issue(&r, "deformation", fmt.aprintf("%s: unsafe deformation (stretch %.2f, area ratio %.3f).", pose.name, test.maximum_stretch, test.minimum_area_ratio), true, pose.role)
+			add_issue(&r, "deformation", fmt.aprintf("%s: the skin stretches or folds (stretch × %.2f, area × %.3f).", pose.name, test.maximum_stretch, test.minimum_area_ratio), true, pose.role)
 		}
 	}
 	return

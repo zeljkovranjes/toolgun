@@ -169,6 +169,9 @@ Usage:
   toolgun hold start FILE --to FOLDER [--clip NAME] [--from SECONDS] [--until SECONDS] [--engine DIR]
   toolgun hold fit FOLDER [--item FILE.hold_item.json] [--action drink|eat|call|look|smoke|read|aim|carry|carry-both] [--round]
   toolgun hold save FOLDER --to NEW.fbx|.glb|.gltf [--item FILE.hold_item.json] [--overwrite]
+  toolgun hold keep FOLDER [--item 1|2]
+  toolgun hold send FILE --to PROJECT [--character NAME] [--clip NAME] [--from SECONDS] [--until SECONDS] [--engine DIR]
+  toolgun hold clean FOLDER [--feet 0..1] [--calm 0..1] [--engine DIR]
   toolgun guide [creature|person]
   toolgun character FILE --to NEW.vmdl [--profile human-male|human-female|citizen|CREATURE|existing]
                           [--clips FILE|FOLDER,...] [--videos FILE|FOLDER,...] [--face HEAD] [--sway]
@@ -529,6 +532,21 @@ person is rigged as human-male and anything else as auto. All that can be looked
 looked at before the first step. When a step fails, what is done stays: mend what it
 names and run the same command again, and it goes on from that step.
 --dry-run prints the steps and what the licence of each model it uses allows.
+
+hold puts an item into the hands of a character in a motion, as the window Movie Maker
+does. hold item reads a model once and writes what is known of it: what it is, where the
+hands go and where it is used (--use, --type and --action say so when that is found
+wrong). hold start puts a motion, or --from to --until of it, into a FOLDER to work in,
+and a character of the movie in s&box has such a folder already. hold fit finds when the
+item is held and used, closes the hands around it and writes that into the FOLDER;
+--action says what the character does with it, and --round turns the item the other way
+round. hold save writes the result as an animation with a bone that carries the item.
+hold keep saves the hands as they are set in the FOLDER with the item, for every
+character; --item 2 is the second item there. hold send puts a clip onto a character of
+the movie that is open in s&box, at the playhead: press Apply there. --character names it
+when the movie has more than one. hold clean takes sliding feet (--feet) and shaking
+(--calm) out of the motion of a character of the movie, by its FOLDER; 0 takes nothing,
+1 takes the most, and both are 0.5 when left out.
 
 guide prints the order of work for a whole new creature or person, and what each
 step has to reach: for an agent, or anybody, who is asked for more than one tool.
@@ -895,7 +913,7 @@ this s&box doesn't have keeps the shader at High (sbox-public has none for
 fog). A post process's Render calls it (an existing component is patched, else
 NameEffect.cs is written); a material shader gets a scene system. --bench
 writes Editor/ShaderQuality NameQualityBench.cs: in play mode, Editor > toolgun
-> Measure ... tiers reads s&box's GPU profiler pass by pass over 300 frames at
+> Measure ... levels reads s&box's GPU profiler pass by pass over 300 frames at
 each tier, without the shader and at High again, at 1920x1080, and saves each
 tier's picture. toolgun finds the passes the shader changes and shows each
 tier's GPU time in them with its spread, what it saves against High (or that

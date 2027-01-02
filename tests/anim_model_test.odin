@@ -387,4 +387,7 @@ clips_with_colons_in_their_bones_fit_their_own_model :: proc(t: ^testing.T) {
 	both := model.Skeleton{bones = {{name = "a_b"}, {name = "a:b"}}}
 	testing.expect_value(t, model.find_bone(both, "a:b"), 1)
 	testing.expect_value(t, model.find_bone(both, "a_b"), 0)
+	turned := model.Skeleton{bones = {{name = "a:b"}, {name = "a_b"}}}
+	testing.expect(t, usecases.same_bones(both, both) && !usecases.same_bones(both, turned))
+	testing.expect(t, usecases.same_bones({bones = {{name = "a:b"}}}, {bones = {{name = "a_b"}}}))
 }

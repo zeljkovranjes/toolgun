@@ -28,7 +28,7 @@ actionmesh_binding :: proc(s: Services, source: ^domain.Rig_Character, kind: dom
 	w := domain.rig_wizard_make(nil)
 	if kind == .None {
 		lookup := find_engines(s,"",search = false)
-		if len(lookup.installs) == 0 {return {},kind,"Humanoid fitting needs the s&box Citizen reference. Choose your install in Settings."}
+		if len(lookup.installs) == 0 {return {},kind,"A person is fitted with s&box's Citizen, and s&box was not found. Choose its folder on the page s&box install."}
 		w.profile,error = rig_load_profile(s,.Citizen,lookup.installs[0].path)
 		if error != "" {return}
 		domain.rig_humanoid_normalize(&work,exact = false)

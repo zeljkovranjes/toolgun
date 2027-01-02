@@ -562,7 +562,6 @@ weapon_type_name :: proc(t: Weapon_Type) -> string {
 weapon_type_label :: proc(t: Weapon_Type) -> string {
 	#partial switch t {
 	case .Smg: return "SMG"
-	case .Sniper: return "Sniper Rifle"
 	case .Unarmed: return "Fists"
 	}
 	return weapon_type_name(t)

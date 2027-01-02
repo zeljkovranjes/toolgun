@@ -552,16 +552,9 @@ convert_godot_materials :: proc(im: ^Godot_Import, progress: ^Progress) {
 				append(&im.result.errors, fmt.aprintf("%s: no readable texture", entry.path))
 				continue
 			}
-			set := mat.Texture_Set {
-				name   = entry.name,
-				folder = filepath.dir(path),
-			}
-			set.files = make([dynamic]mat.Set_File)
-			append(&set.files, mat.Set_File{path = path, role = .Color})
 			// Its file sits in .godot/imported in a pack: the material goes
 			// where the texture's res:// path is.
-			m = mat.from_set(set, godot_disk_path(im.src, entry.path, im.src.allocator))
-			m.name = entry.name
+			m = mat.from_image(path, godot_disk_path(im.src, entry.path, im.src.allocator), entry.name)
 		}
 		built[i] = len(session.materials)
 		append(&session.materials, m)

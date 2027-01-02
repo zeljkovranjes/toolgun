@@ -1247,7 +1247,7 @@ weapon_page_stats :: proc() {
 	}
 	setup := &session.setup
 	if !weapon.stats_apply(setup.type) {
-		muted("An item has no attack. Choose another Kind to give it stats.", SIZE_SMALL)
+		muted("An item has no attack. Choose another Kind under Weapon.", SIZE_SMALL)
 		return
 	}
 	if setup.type == .Throwable && setup.throw_kind != .Explode {
@@ -1382,7 +1382,7 @@ weapon_page_animations :: proc() {
 		section_label("Actions")
 		rows := presenters.weapon_role_rows(session, context.temp_allocator)
 		if len(rows) == 0 {
-			muted("No clip plays an action: the weapon rests in its reference pose.", SIZE_SMALL)
+			muted("No clip plays an action, so the weapon stays still.", SIZE_SMALL)
 		}
 		for r in rows {
 			if row(SPACE_3) {
@@ -1407,9 +1407,9 @@ weapon_page_animations :: proc() {
 			}
 		}
 		if played == 0 {
-			muted("Uses character holdtype animations.", SIZE_SMALL)
+			muted("The character's own animations for this hold play.", SIZE_SMALL)
 		} else {
-			muted("Upper-body sequences: b_attack, b_reload, b_deploy.", SIZE_SMALL)
+			muted("Your game plays them with b_attack, b_reload and b_deploy.", SIZE_SMALL)
 		}
 		project := weapon_project()
 		if button("weapon-stock-download", app.weapon.stocking != nil ? "Downloading…" : "Download stock animations", enabled = project != "" && app.weapon.stocking == nil) {
@@ -1417,7 +1417,7 @@ weapon_page_animations :: proc() {
 			job.weapon.bake = {project = job_text(job, project)}
 			app.weapon.stocking = job_go(job)
 		}
-		if project == "" && link("weapon-stock-project", "Choose an export project…", size = SIZE_SMALL) {
+		if project == "" && link("weapon-stock-project", "Choose a project…", size = SIZE_SMALL) {
 			dialog_open_folder(.Weapon_Project, field_text(&app.weapon.project))
 		}
 		if app.weapon.stock_note != "" {

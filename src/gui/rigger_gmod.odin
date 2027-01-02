@@ -38,7 +38,7 @@ rigger_gmod_panel :: proc() {
 		if len(s.gmod_models) > 0 {
 			heading("Re-rig a model")
 			choice_menu(&s.gmod_menu, "gmod-model", &s.gmod_open, s.gmod_choices, &s.gmod_selected, rigger_field_width())
-			muted("Review the joints, choose a Toolgun armature in Rig, then save as VMDL.", SIZE_SMALL)
+			muted("Check the points, choose a body under Becomes, then save as VMDL.", SIZE_SMALL)
 			if button("gmod-rig", "Re-rig selected model", .Primary) {
 				rigger_open_extracted(s.gmod_models[s.gmod_selected])
 				return

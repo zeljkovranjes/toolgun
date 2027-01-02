@@ -2154,19 +2154,19 @@ frame_alignment :: proc(onto: []model.Bone, skeleton: model.Skeleton, scale: f32
 	// an FBX may already be in the model's units.
 	ratios := make([dynamic]f32, context.temp_allocator)
 	for b, i in skeleton.bones {
-		for o, k in onto {
-			if model.same_bone_name(o.name, b.name) {
-				append(&pairs, [2][3]f32{source[i].translation * scale, target[k].translation})
-				if b.parent >= 0 && o.parent >= 0 {
-					// As they are in the model: a scaled armature has its
-					// bones' offsets in a unit of its own.
-					from := linalg.length(source[i].translation - source[b.parent].translation) * scale
-					to := linalg.length(target[k].translation - target[o.parent].translation)
-					if from > 1e-4 && to > 1e-4 {
-						append(&ratios, to / from)
-					}
-				}
-				break
+		k := model.find_bone({bones = onto}, b.name)
+		if k < 0 {
+			continue
+		}
+		o := onto[k]
+		append(&pairs, [2][3]f32{source[i].translation * scale, target[k].translation})
+		if b.parent >= 0 && o.parent >= 0 {
+			// As they are in the model: a scaled armature has its
+			// bones' offsets in a unit of its own.
+			from := linalg.length(source[i].translation - source[b.parent].translation) * scale
+			to := linalg.length(target[k].translation - target[o.parent].translation)
+			if from > 1e-4 && to > 1e-4 {
+				append(&ratios, to / from)
 			}
 		}
 	}

@@ -630,15 +630,7 @@ unreal_build_material :: proc(im: ^Unreal_Import, key: string, embedded: ^map[st
 		if file == "" {
 			return
 		}
-		set := mat.Texture_Set {
-			name   = filepath.stem(file),
-			folder = filepath.dir(file),
-		}
-		set.files = make([dynamic]mat.Set_File)
-		append(&set.files, mat.Set_File{path = file, role = .Color})
-		m = mat.from_set(set, file)
-		m.name = strings.clone(filepath.stem(file))
-		return m, true
+		return mat.from_image(file, file, strings.clone(filepath.stem(file))), true
 	}
 	chain := unreal_material_chain(im, key)
 	if len(chain) == 0 {

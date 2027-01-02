@@ -1038,7 +1038,7 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 	affected := make([dynamic]string)
 	if source.kind != target.kind {
 		result.verdict = .Incompatible
-		append(&reasons, fmt.aprintf("The source is %s and the target %s: their limbs do not correspond, so the motion has nowhere to go. Patch matching (step 6) will retarget between different body plans.", kind_name(source.kind), kind_name(target.kind)))
+		append(&reasons, fmt.aprintf("The animation is for %s and the character is %s: their arms and legs are not alike. It can be built from the character's own clips instead (Fit, or --mode patch).", kind_name(source.kind), kind_name(target.kind)))
 		for limb in source.limbs {
 			append(&affected, limb_name(limb))
 		}
@@ -1048,7 +1048,7 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 	if source.creature != .None || target.creature != .None {
 		if (source.creature == .Snake) != (target.creature == .Snake) {
 			result.verdict = .Incompatible
-			append(&reasons, "One rig is a limbless snake or worm and the other has a different anatomy. Patch matching (step 6) is meant for different body plans.")
+			append(&reasons, "One of the two is a snake or a worm without limbs. It can be built from the character's own clips instead (Fit, or --mode patch).")
 			for limb in source.limbs {
 				append(&affected, limb_name(limb))
 			}
@@ -1060,7 +1060,7 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 		}
 		if (source.creature == .Generic) != (target.creature == .Generic) && source.kind == .Other && target.kind == .Other && leg_count(source) == 0 && leg_count(target) == 0 {
 			result.verdict = .Incompatible
-			append(&reasons, "One rig is an arbitrary branching creature and the other has a different body plan. Patch matching (step 6) is meant for different anatomies.")
+			append(&reasons, "One of the two has a body of no known kind. It can be built from the character's own clips instead (Fit, or --mode patch).")
 			for limb in source.limbs {
 				append(&affected, limb_name(limb))
 			}
@@ -1074,7 +1074,7 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 	// Legs carry the body: a different number of them is a different plan.
 	if source_legs, target_legs := leg_count(source), leg_count(target); source_legs != target_legs {
 		result.verdict = .Incompatible
-		append(&reasons, fmt.aprintf("The source has %d legs and the target %d: their legs do not correspond one to one. Patch matching (step 6) will retarget between different leg layouts.", source_legs, target_legs))
+		append(&reasons, fmt.aprintf("The animation is for %d legs and the character has %d. It can be built from the character's own clips instead (Fit, or --mode patch).", source_legs, target_legs))
 		for limb in source.limbs {
 			if limb.role == .Leg {
 				append(&affected, limb_name(limb))
@@ -1103,10 +1103,10 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 		}
 	}
 	if len(affected) > 0 {
-		append(&reasons, fmt.aprintf("The target has no %s: that motion is dropped.", strings.join(affected[:], ", ")))
+		append(&reasons, fmt.aprintf("The character has no %s: that motion is left out.", strings.join(affected[:], ", ")))
 	}
 	if len(missing_on_source) > 0 {
-		append(&reasons, fmt.aprintf("The source has no %s: on the target it stays at rest.", strings.join(missing_on_source[:], ", ")))
+		append(&reasons, fmt.aprintf("The animation has no %s: on the character it stays still.", strings.join(missing_on_source[:], ", ")))
 	}
 	if source.kind == .Humanoid {
 		fingers, roles := 0, make([dynamic]string, context.temp_allocator)
@@ -1120,11 +1120,11 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 			}
 		}
 		if fingers > 0 {
-			append(&reasons, fmt.aprintf("The target has fewer finger bones than the source: %d finger roles are dropped.", fingers))
+			append(&reasons, fmt.aprintf("The character has fewer finger bones: the motion of %d is left out.", fingers))
 			append(&affected, "fingers")
 		}
 		if len(roles) > 0 {
-			append(&reasons, fmt.aprintf("The target lacks %s: their motion goes to the bones around them.", strings.join(roles[:], ", ")))
+			append(&reasons, fmt.aprintf("The character has no %s: their motion goes to the bones around them.", strings.join(roles[:], ", ")))
 			append(&affected, ..roles[:])
 		}
 	}
@@ -1133,7 +1133,7 @@ compatibility :: proc(source, target: Body_Profile, source_mapping, target_mappi
 		result.verdict = len(affected) > 0 ? .Compatible_With_Losses : .Compatible
 	case shared == 0 && len(source.limbs) > 0:
 		result.verdict = .Incompatible
-		append(&reasons, "No limb of the source has a match on the target.")
+		append(&reasons, "No arm or leg of the animation fits one of the character.")
 	case len(affected) > 0:
 		result.verdict = .Compatible_With_Losses
 	case:

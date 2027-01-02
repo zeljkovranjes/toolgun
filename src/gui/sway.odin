@@ -299,7 +299,7 @@ sway_add_bone :: proc(name: string) -> string {
 	}
 	chain, ok := domain.sway_chain_from(session.source.skeleton, session.source.meshes, s.chains[:], bone, s.height, virtual.arena_allocator(&s.arena))
 	if !ok {
-		return "Choose a non-control bone with a parent to hang from."
+		return "Choose a bone that hangs on another one and is no helper."
 	}
 	domain.sway_set_preset(&chain, .Hair, s.height)
 	append(&s.chains, chain)
@@ -431,7 +431,7 @@ sway_blocked :: proc() -> string {
 	case s.opening != nil:
 		return "Reading the model…"
 	case session == nil:
-		return "Open a rigged model first."
+		return "Open a model with bones first."
 	case s.soft.unread:
 		return "The model was written but could not be read again. Open it once more."
 	case len(s.chains) == 0:
@@ -446,7 +446,7 @@ sway_blocked :: proc() -> string {
 			return "The new model must be a .vmdl."
 		}
 		if _, bones := domain.sway_counts(s.chains[:]); bones == 0 {
-			return "Every chain is switched off."
+			return "Every part is off."
 		}
 	}
 	return ""
@@ -818,6 +818,9 @@ sway_header :: proc() {
 	switch {
 	case s.error != "":
 		work_status(s.error, .Error)
+		if s.opened != nil {
+			line_passes(&s.error)
+		}
 	case s.writing != nil:
 		work_status("Saving…")
 	case sway_blocked() == "" && s.outdated != "":
@@ -903,7 +906,7 @@ sway_overlay :: proc() {
 	case s.opening != nil:
 		text = fmt.tprintf("Reading %s…", filepath.base(s.path))
 	case sway_session() == nil:
-		text = "Open a rigged model to find its loose bones."
+		text = "Open a model with bones to find its loose parts."
 	}
 	if text != "" {
 		if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
@@ -964,7 +967,7 @@ sway_result :: proc() {
 		result := job.sway.result
 		file, notes = result.model_file, result.notes
 		if result.bones > 0 {
-			text = fmt.tprintf("%s now sways %s in %s", filepath.base(file), presenters.plural(result.bones, "bone", "bones"), presenters.plural(result.swayed, "chain", "chains"))
+			text = fmt.tprintf("%s now sways %s in %s", filepath.base(file), presenters.plural(result.bones, "bone", "bones"), presenters.plural(result.swayed, "loose part", "loose parts"))
 		} else {
 			text = fmt.tprintf("%s sways nothing now", filepath.base(file))
 		}
@@ -1040,11 +1043,11 @@ sway_chains_panel :: proc() {
 	if row() {
 		section_label("Loose parts")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("sway-detect", "Detect again", size = SIZE_SMALL) {
+		if link("sway-detect", "Find again", size = SIZE_SMALL) {
 			sway_detect(true)
 		}
 		if hovered(clay.ID("sway-detect")) {
-			tooltip("Finds the chains again. Those you changed stay as they are.", .Regular)
+			tooltip("Finds the parts again. Those you changed stay as they are.", .Regular)
 		}
 	}
 	of := List_Of {
@@ -1127,7 +1130,7 @@ sway_chain_editor :: proc() {
 				muted(fmt.tprintf("Taken for %s by %s.", strings.to_lower(presenters.SWAY_PRESET_NAMES[c.preset], context.temp_allocator), c.reason), SIZE_SMALL)
 			}
 		} else {
-			label(fmt.tprintf("%d chains", count), t.text, SIZE_SMALL, .Semibold)
+			label(fmt.tprintf("%d loose parts", count), t.text, SIZE_SMALL, .Semibold)
 		}
 		// Its colour in the list and over the model: the preset's, or one picked.
 		if row(SPACE_1) {
@@ -1213,7 +1216,7 @@ sway_chain_editor :: proc() {
 			case hold.loose:
 				muted("It hangs loose. More damping settles it sooner.", SIZE_SMALL)
 			case:
-				muted("Stiffness is how fast it swings back to its pose; raise it if the chain sags in s&box. Damping 1 settles without swinging past; less overshoots and wobbles.", SIZE_SMALL)
+				muted("Stiffness is how fast it swings back to its pose. Raise it if the part sags in s&box. With Damping 1 it settles without swinging past. With less it wobbles.", SIZE_SMALL)
 			}
 		}
 		if count != 1 {
@@ -1250,7 +1253,7 @@ sway_chain_editor :: proc() {
 							return
 						}
 						if hovered(clay.ID("sway-cut", u32(k))) {
-							tooltip("Cuts the chain in two before this bone, so each part has its own settings.", .Regular)
+							tooltip("Cuts the part in two before this bone, so each has its own settings.", .Regular)
 						}
 					}
 					if c.settings.on {
@@ -1324,14 +1327,14 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		changed, chosen = true, true
 	}
 	if !shared && !changed {
-		muted("These chains have different joints. Choose one to give it to all of them.", SIZE_SMALL)
+		muted("These parts have different joints. Choose one to give it to all of them.", SIZE_SMALL)
 		return
 	}
 	muted(presenters.SWAY_JOINT_HELP[h.joint], SIZE_SMALL)
 	#partial switch h.joint {
 	case .Conical:
-		changed |= scrub("sway-swing", "Furthest lean (degrees)", &h.swing, 1, domain.SWAY_SWING_RANGE[0], domain.SWAY_SWING_RANGE[1])
-		changed |= scrub("sway-twist", "Furthest twist (degrees)", &h.twist, 1, domain.SWAY_TWIST_RANGE[0], domain.SWAY_TWIST_RANGE[1])
+		changed |= scrub("sway-swing", "Furthest lean (°)", &h.swing, 1, domain.SWAY_SWING_RANGE[0], domain.SWAY_SWING_RANGE[1])
+		changed |= scrub("sway-twist", "Furthest twist (°)", &h.twist, 1, domain.SWAY_TWIST_RANGE[0], domain.SWAY_TWIST_RANGE[1])
 	case .Revolute, .Prismatic:
 		// The way each axis moves this chain, in words.
 		rig := domain.analyze(sway_session().source.skeleton, context.temp_allocator)
@@ -1378,7 +1381,7 @@ sway_joint_editor :: proc(c: domain.Sway_Chain) {
 		case .Width:
 			low, high = "Furthest shut", "Furthest open"
 		}
-		unit := h.joint == .Prismatic ? "cm" : "degrees"
+		unit := h.joint == .Prismatic ? "cm" : "°"
 		step: f32 = h.joint == .Prismatic ? 0.5 : 1
 		reach := domain.sway_reach(h.joint)
 		// Shown as distances, so neither needs a minus sign.

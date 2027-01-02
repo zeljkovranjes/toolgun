@@ -22,7 +22,7 @@ import "../usecases"
 //   --sway-shake SECONDS  the test shake as it stands after that long
 //   --sway-clip NAME      a clip playing instead; --sway-shake is its moment
 //   --sway-to PATH        a new model to write
-//   --sway-write on       Write sway
+//   --sway-write on       Save sway
 @(private = "file")
 sway_shot: struct {
 	model, angle, yaw, set, select, filter, cut, shake, clip, to, write: string,

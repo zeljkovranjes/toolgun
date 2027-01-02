@@ -1077,7 +1077,7 @@ retarget_get_menu :: proc() {
 	if s.get_open && (ui.menu_esc || ui.pressed && !hovered(panel) && !hovered(id)) {
 		s.get_open = false
 	}
-	if dropdown_button(id, "From") {
+	if dropdown_button(id, "Get animations") {
 		s.get_open = !s.get_open
 	}
 	if !s.get_open {
@@ -1430,7 +1430,7 @@ radio :: proc(on: bool) {
 STOCK_LIST_WIDTH :: 300
 
 @(private = "file")
-COPY_FOLDER_PROBLEM :: "To copy this target, browse to a folder inside your s&box project's Assets."
+COPY_FOLDER_PROBLEM :: "To make a copy of it, choose a folder in your project's Assets."
 
 // Only replace untouched defaults on a target change. The folder is relative
 // to the open project's Assets; without a project the user browses instead.
@@ -1949,16 +1949,6 @@ retarget_right :: proc() {
 	}
 }
 
-@(private = "file")
-TAB_NAMES := [Retarget_Tab]string {
-	.Mapping = "Map",
-	.Body    = "Body",
-	.Options = "Options",
-	.Clips   = "Timing",
-	.Export  = "Export",
-	.Files   = "Files",
-}
-
 // Why Convert cannot run yet ("" when it can): it writes the picked clips,
 // retargeted onto the target, where the Output panel says.
 @(private = "file")
@@ -1970,7 +1960,7 @@ convert_problem :: proc() -> string {
 	case !rigs_ready():
 		return "Still reading."
 	case s.rigger_target && (source == nil || len(source.clips) == 0):
-		return "Choose From, then Stock clips. Or save the character without any."
+		return "Choose Get animations, then Stock clips. Or save the character without any."
 	case source == nil:
 		return stock_picker_shown() ? "Tick the animations you want." : "Open an animation."
 	case rig_source(onto) == nil:

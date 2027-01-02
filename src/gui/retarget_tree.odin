@@ -125,7 +125,7 @@ retarget_tree :: proc() {
 	source := rig_source(rig)
 	if source == nil {
 		if rig.loading == nil {
-			muted(s.side == .Source ? "No source rig" : "No target rig", SIZE_SMALL)
+			muted(s.side == .Source ? "No animation" : "No character", SIZE_SMALL)
 		}
 		return
 	}
@@ -241,7 +241,7 @@ retarget_tree :: proc() {
 		path_line("retarget-tree-name", bones[i].name, t.text)
 		if row(SPACE_1) {
 			role := rig.role_of[i]
-			label(role < 0 ? "Unmapped" : presenters.role_label(domain.Role(role)), t.text_muted, SIZE_SMALL)
+			label(role < 0 ? "No part of the body" : presenters.role_label(domain.Role(role)), t.text_muted, SIZE_SMALL)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 			if s.side == .Target && !adjusting_bones() && link("retarget-adjust-selected", "Adjust", size = SIZE_SMALL) {
 				adjust_open(i)

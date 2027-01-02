@@ -392,19 +392,19 @@ rig_stage_text :: proc(stage: domain.Rig_Stage, done, total: int) -> string {
 	case .Import:
 		return "Reading the file…"
 	case .Body:
-		return "Detecting the body points…"
+		return "Finding the points of the body…"
 	case .Hands:
-		return counted("Detecting the hands", done, total, "hand")
+		return counted("Finding the hands", done, total, "hand")
 	case .Skinning:
 		return counted("Skinning", done, total, "bone")
 	case .Heat:
-		return counted("Weighting by heat diffusion", done, total, "bone")
+		return counted("Weighting the skin", done, total, "bone")
 	case .Validation:
-		return counted("Bending the joints through stress poses", done, total, "pose")
+		return counted("Trying how it bends", done, total, "pose")
 	case .Repair:
-		return "Repairing the weights…"
+		return "Mending the weights…"
 	case .Proxy:
-		return "Simplifying the dense mesh…"
+		return "Making a light copy of the mesh…"
 	case .Transfer:
 		return "Carrying the weights to the full mesh…"
 	}
@@ -465,13 +465,13 @@ rig_save_blocked :: proc(report: domain.Rig_Validation_Report) -> string {
 		return fmt.tprintf("Saving is blocked: %s %s", plural(errors, "error", "errors"), errors == 1 ? "remains" : "remain")
 	}
 	if len(report.stress_tests) == 0 && !report.authored {
-		return "Saving is blocked: the rig was not stress-tested"
+		return "Saving is blocked: the rig was not tried in any pose"
 	}
 	return ""
 }
 
 // What to do about errors, under the summary.
-RIG_ERRORS_NEXT :: "Move the points at the joints named above, then generate again."
+RIG_ERRORS_NEXT :: "Move the points at the joints named above, then make it again."
 
 // "12,400": a count with its thousands grouped (rule WD7).
 thousands :: proc(n: int) -> string {
@@ -640,7 +640,7 @@ rig_saved_text :: proc(files: []string, folder: string) -> string {
 
 // "Sway in fox.vmdl: 113 bones in 31 chains": what the Save step's sway wrote.
 rig_sway_text :: proc(chains, bones: int, file: string) -> string {
-	return fmt.tprintf("Sway in %s: %s in %s", file, plural(bones, "bone", "bones"), plural(chains, "chain", "chains"))
+	return fmt.tprintf("Sway in %s: %s in %s", file, plural(bones, "bone", "bones"), plural(chains, "loose part", "loose parts"))
 }
 
 // "Ragdoll in michelle.vmdl: 16 bodies, 15 joints, 18 hitboxes, 83.3 kg":

@@ -525,16 +525,15 @@ preview_toolbar :: proc() {
 	t := ui.theme
 	d := preview_data()
 	if preview.first == 0 {
-		if property_row("FOV") {
+		if property_row("View (°)") {
 			if clay.UI()({layout = {sizing = {fixed(56), fit()}}}) {
 				fov, ok := strconv.parse_f32(strings.trim_space(field_text(&preview.fov)))
 				_ = field("arm-preview-fov", &preview.fov, "75", invalid = !ok || fov < 35 || fov > 120)
 			}
-			label("degrees", t.text_muted, SIZE_SMALL, wrap = .None)
 			has_camera := d != nil && d.camera_bone >= 0
-			_ = check("arm-preview-authored", "Authored camera", &preview.authored, enabled = has_camera)
+			_ = check("arm-preview-authored", "The file's own camera", &preview.authored, enabled = has_camera)
 			if d != nil && !has_camera {
-				label("No camera bone", t.text_muted, SIZE_SMALL, wrap = .None)
+				label("It has none", t.text_muted, SIZE_SMALL, wrap = .None)
 			}
 		}
 	}
@@ -549,7 +548,7 @@ preview_toolbar :: proc() {
 		if row := model_list_menu(.Arm_Weapon, "arm-preview-weapons", "Weapons of this project", 176); row != nil {
 			arm_preview_weapon(row.path)
 		}
-		_ = check("arm-preview-ghost", "Show source", &preview.ghost)
+		_ = check("arm-preview-ghost", "Show the old arms", &preview.ghost)
 		_ = check("arm-preview-skeleton", "Skeleton only", &preview.skeleton)
 		_ = check("arm-preview-wire", "Wireframe", &ui.wireframe)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
@@ -601,9 +600,9 @@ preview_canvas :: proc() {
 			text := ""
 			switch {
 			case preview.making != nil && preview.shown == nil:
-				text = "Baking the clip onto the target…"
+				text = "Moving the clip onto your arms…"
 			case arm_target_of() == nil:
-				text = "Choose a target to preview the clip on it."
+				text = "Choose your arms to see the clip on them."
 			case preview.shown != nil && !preview.shown.ok:
 				text = preview.shown.error
 			}
@@ -614,10 +613,10 @@ preview_canvas :: proc() {
 			}
 			if preview.making != nil && preview.shown != nil {
 				if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .LeftTop, parent = .LeftTop}, offset = {px(SPACE_2), px(SPACE_2)}}, backgroundColor = t.raised, cornerRadius = clay.CornerRadiusAll(px(CORNER))}) {
-					label("Baking again…", t.text_muted, SIZE_SMALL, wrap = .None)
+					label("Moving it again…", t.text_muted, SIZE_SMALL, wrap = .None)
 				}
 			}
-			hint := preview.first == 0 ? "Drag to look around · wheel to move forward · Home resets" : "Drag to orbit · wheel to zoom · Home resets"
+			hint := preview.first == 0 ? "Drag to look around · wheel to move forward · Home resets" : "Drag to turn · wheel to zoom · Home resets"
 			if clay.UI()({layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1)}, floating = {attachTo = .Parent, attachment = {element = .RightBottom, parent = .RightBottom}, offset = {-px(SPACE_2), -px(SPACE_2)}}}) {
 				label(hint, t.text_muted, SIZE_SMALL, wrap = .None)
 			}
@@ -641,7 +640,7 @@ preview_legend :: proc() {
 			swatch(t.border_strong, "Weapon")
 		}
 		if preview.ghost {
-			swatch(t.warning, "Source (ghost)")
+			swatch(t.warning, "The old arms")
 		}
 	}
 }

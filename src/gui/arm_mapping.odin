@@ -190,7 +190,7 @@ popup_hands :: proc(allocator := context.temp_allocator) -> (hands: []usecases.A
 			}
 			q, ok := domain.arm_palm_frame({v[0], v[1], v[2]}, {v[3], v[4], v[5]})
 			if !good || !ok {
-				palm_error = fmt.tprintf("%s palm: forward and dorsal must be numbers, not zero and not parallel.", domain.HAND_SIDE_NAMES[side])
+				palm_error = fmt.tprintf("%s palm: Forward and Back have to be numbers, not all 0 and not the same way.", domain.HAND_SIDE_NAMES[side])
 			} else {
 				palms[side] = q
 			}
@@ -275,7 +275,7 @@ arm_mapping_popup :: proc() {
 			popup_close()
 			return
 		}
-		name := popup.file < 0 ? fmt.tprintf("Target: %s", filepath.base(app.arm.target_path)) : fmt.tprintf("Source: %s", filepath.base(app.arm.files[popup.file].path))
+		name := popup.file < 0 ? fmt.tprintf("Your arms: %s", filepath.base(app.arm.target_path)) : fmt.tprintf("The clips: %s", filepath.base(app.arm.files[popup.file].path))
 		_, _, palm_error := popup_hands()
 		if clay.UI(clay.ID("arm-mapping-overlay"))({
 			layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_3)},
@@ -291,7 +291,7 @@ arm_mapping_popup :: proc() {
 					layout = {sizing = {grow(), fixed(36)}, padding = pad(SPACE_3, 0), childGap = pxu(SPACE_3), childAlignment = {y = .Center}},
 					border = {color = t.divider, width = {bottom = 1}},
 				}) {
-					heading("Hand mapping")
+					heading("Bones of the hands")
 					if clay.UI()({layout = {sizing = {grow(), fit()}}, clip = {horizontal = true}}) {
 						label(elide(name, .Regular, pxu(SIZE_SMALL), ui.width - px(396), from_start = true), t.text_muted, SIZE_SMALL, .Regular, .None)
 					}
@@ -310,7 +310,7 @@ arm_mapping_popup :: proc() {
 							}
 						}
 						if popup.saved != "" {
-							arm_banner(.Success, fmt.tprintf("Saved rig preset: %s", popup.saved))
+							arm_banner(.Success, fmt.tprintf("Kept for this skeleton: %s", popup.saved))
 						}
 						for issue in popup.made.issues {
 							text := issue.message
@@ -331,7 +331,7 @@ arm_mapping_popup :: proc() {
 					border = {color = t.divider, width = {top = 1}},
 				}) {
 					usable := !popup.dirty && popup.error == "" && palm_error == "" && popup.saving == nil
-					if button("arm-mapping-save", popup.saving != nil ? "Saving…" : "Save rig preset", enabled = usable) || usable && key_pressed(sdl.K_S, CTRL) {
+					if button("arm-mapping-save", popup.saving != nil ? "Saving…" : "Keep for this skeleton", enabled = usable) || usable && key_pressed(sdl.K_S, CTRL) {
 						popup_save()
 					}
 					label("Ctrl+S", t.text_muted, SIZE_SMALL, wrap = .None)
@@ -339,7 +339,7 @@ arm_mapping_popup :: proc() {
 					if button("arm-mapping-cancel", "Cancel", enabled = popup.saving == nil) {
 						popup_close()
 					}
-					if button("arm-mapping-use", "Use mapping", .Primary, enabled = usable) || usable && (act(.Main)) {
+					if button("arm-mapping-use", "Use these bones", .Primary, enabled = usable) || usable && (act(.Main)) {
 						popup_apply(false)
 						popup_close()
 					}
@@ -383,7 +383,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 			}
 		}
 		if !e.present {
-			muted("This hand keeps its original pose.", SIZE_SMALL)
+			muted("This hand stays as it is.", SIZE_SMALL)
 			return
 		}
 		bone_row(width, "Wrist", &e.wrist, false, base + 1)
@@ -402,13 +402,13 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 			}
 			if disclosure(fmt.tprintf("arm-digit-%d", id), name, &d.closed) {
 				if d.role == .Extra {
-					if property_row("Slot") {
-						if field(fmt.tprintf("arm-digit-slot-%d", id), &d.slot, "Slot name") {
+					if property_row("Name") {
+						if field(fmt.tprintf("arm-digit-slot-%d", id), &d.slot, "Its name") {
 							popup.dirty = true
 						}
 					}
 				}
-				bone_row(width, "Metacarpal", &d.metacarpal, true, id + 1)
+				bone_row(width, "In the palm", &d.metacarpal, true, id + 1)
 				drop := -1
 				for &joint, j in d.segments {
 					if bone_row(width, fmt.tprintf("Joint %d", j + 1), &joint, false, id + 10 + u32(j), removable = true) {
@@ -427,7 +427,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 						popup.dirty = true
 					}
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-					if link("arm-digit-remove", "Remove digit", index = id, size = SIZE_SMALL, plain = true) {
+					if link("arm-digit-remove", "Remove finger", index = id, size = SIZE_SMALL, plain = true) {
 						remove = k
 					}
 				}
@@ -450,7 +450,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 				popup.dirty = true
 			}
 		}
-		if button("arm-digit-add", "Add extra digit", index = u32(side)) {
+		if button("arm-digit-add", "Add another finger", index = u32(side)) {
 			d := Edit_Digit{role = .Extra}
 			d.segments = make([dynamic]string, virtual.arena_allocator(&popup.arena))
 			append(&d.segments, popup_text(next_child(rig, e.wrist)))
@@ -459,15 +459,15 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 			popup.dirty = true
 		}
 		divider()
-		if check("arm-palm-on", "Manual palm directions", &e.palm_on, index = u32(side)) {
+		if check("arm-palm-on", "Set how the palm lies", &e.palm_on, index = u32(side)) {
 			popup.dirty = true
 		}
 		if e.palm_on {
-			muted("Model XYZ · Forward points to the knuckles, dorsal out of the back of the hand.", SIZE_SMALL)
+			muted("In the model's X, Y and Z. Forward goes to the knuckles, Back out of the back of the hand.", SIZE_SMALL)
 			for k in 0 ..< 2 {
 				if row() {
 					if clay.UI()({layout = {sizing = {fixed(64), fit()}}}) {
-						label(k == 0 ? "Forward" : "Dorsal", t.text_muted, SIZE_SMALL, wrap = .None)
+						label(k == 0 ? "Forward" : "Back", t.text_muted, SIZE_SMALL, wrap = .None)
 					}
 					for c in 0 ..< 3 {
 						if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
@@ -581,7 +581,7 @@ bone_picker_list :: proc(rig: domain.Arm_Skeleton) {
 	}) {
 		scroll := clay.ID("arm-bone-scroll")
 		focus_on(clay.ID("arm-bone-filter"))
-		if field("arm-bone-filter", &popup.filter, "Filter bones") {
+		if field("arm-bone-filter", &popup.filter, "Search bones") {
 			popup.pick, popup.reveal = 0, false
 			if data := clay.GetScrollContainerData(scroll); data.found {
 				data.scrollPosition.y = 0

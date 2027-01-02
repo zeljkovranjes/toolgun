@@ -83,15 +83,15 @@ Duo_Number_Spec :: struct {
 
 @(private = "file")
 DUO_NUMBERS := [Duo_Number]Duo_Number_Spec {
-	.World_Scale       = {"Shared scale", "Scales the pair's shared motion; 0 for the mean of both root scales.", 0, 100},
-	.Contact_Near      = {"Contact distance", "Surfaces this close (a fraction of the height) and moving together touch.", 0, 1},
-	.Contact_Speed     = {"Contact speed", "Heights a second the closest points may move against each other.", 0, 100},
-	.Point_Blend       = {"Goal blend", "Seconds a meeting point blends in and out.", 0, 10},
-	.Max_Lean          = {"Spine lean", "Degrees the spine may lean for a goal past the arm's reach.", 0, 90},
-	.Max_Shift         = {"Hips shift", "How far the hips may move along the ground, the last resort.", 0, 10},
-	.Mesh_Acceleration = {"Acceleration", "The interaction mesh's acceleration weight.", 0, 1000},
-	.Mesh_Bones        = {"Bone lengths", "The interaction mesh's bone-length weight.", 0, 1000},
-	.Point_Max_Seconds = {"Point contact", "Auto: contacts up to this many seconds meet at points.", 0, 1000},
+	.World_Scale       = {"Travel ×", "How far the two go and stand apart, against the animation. 0 finds it from both bodies.", 0, 100},
+	.Contact_Near      = {"Touch within", "How near two bodies have to be to touch, as a share of the height.", 0, 1},
+	.Contact_Speed     = {"Touch speed", "They touch only when they move against each other slower than this, in body heights a second.", 0, 100},
+	.Point_Blend       = {"Ease in, out (s)", "How long a hand takes to come to its place, and to leave it.", 0, 10},
+	.Max_Lean          = {"Lean (°)", "How far the back may lean when an arm is too short.", 0, 90},
+	.Max_Shift         = {"Step aside", "How far the hips may move when leaning is not enough, as a share of the height.", 0, 10},
+	.Mesh_Acceleration = {"Smoothness", "How much quick changes are avoided.", 0, 1000},
+	.Mesh_Bones        = {"Bone lengths", "How much the bones keep their length.", 0, 1000},
+	.Point_Max_Seconds = {"Short touch (s)", "Auto takes One point for touches up to this long.", 0, 1000},
 }
 
 @(private = "file")
@@ -473,22 +473,22 @@ duo_right :: proc() {
 @(private = "file")
 duo_settings :: proc() {
 	d := &app.retarget.duo
-	if disclosure("duo-world", "Shared world", &d.closed[0]) {
-		_ = check("duo-own-offsets", "Own offsets", &d.options.world.own_offsets)
+	if disclosure("duo-world", "Where they stand", &d.closed[0]) {
+		_ = check("duo-own-offsets", "Each by its own size", &d.options.world.own_offsets)
 		duo_numbers({.World_Scale})
 	}
-	if disclosure("duo-contacts", "Contacts", &d.closed[1]) {
+	if disclosure("duo-contacts", "Where they touch", &d.closed[1]) {
 		mode := int(d.options.mode)
-		if choices("duo-mode-choice", {"Auto", "Points", "Mesh"}, &mode) {
+		if choices("duo-mode-choice", {"Auto", "One point", "Whole body"}, &mode) {
 			d.options.mode = domain.Duo_Mode(mode)
 		}
-		tip("Auto uses points for a few short contacts and a mesh for long or frequent ones.")
+		tip("One point suits a few short touches, such as a handshake. Whole body suits long ones, such as a hug. Auto chooses.")
 		duo_numbers({.Contact_Near, .Contact_Speed, .Point_Max_Seconds})
 	}
-	if disclosure("duo-point", "Point goals", &d.closed[2]) {
+	if disclosure("duo-point", "For One point", &d.closed[2]) {
 		duo_numbers({.Point_Blend, .Max_Lean, .Max_Shift})
 	}
-	if disclosure("duo-mesh", "Interaction mesh", &d.closed[3]) {
+	if disclosure("duo-mesh", "For Whole body", &d.closed[3]) {
 		duo_numbers({.Mesh_Acceleration, .Mesh_Bones})
 	}
 	if disclosure("duo-result", "Result", &d.closed[4]) {
@@ -518,7 +518,7 @@ duo_report :: proc() {
 	d := &app.retarget.duo
 	t := ui.theme
 	if d.run != nil && !job_done(d.run) {
-		muted("Retargeting both characters…", SIZE_SMALL)
+		muted("Moving both over…", SIZE_SMALL)
 	}
 	if d.run != nil && job_done(d.run) && !d.run.ok {
 		label(d.run.error, t.error, SIZE_SMALL)
@@ -528,36 +528,33 @@ duo_report :: proc() {
 		if d.run != nil {
 			return
 		}
-		tip("Choose both slots and press Retarget both.")
+		tip("Choose both characters, then press Move both over.")
 		return
 	}
 	r := job.duo_result
 	w := r.report.world
 	rows := [][]string {
 		{"Frames", fmt.tprintf("%d at %.0f fps", r.frames, r.fps)},
-		{"Shared scale", fmt.tprintf("%.3f", w.scale)},
-		{"Root scales", fmt.tprintf("A %.3f, B %.3f", w.root_scales[.A], w.root_scales[.B])},
-		{"Hips moved", fmt.tprintf("A %.2f, B %.2f", w.moved[.A], w.moved[.B])},
-		{"Solve", fmt.tprintf("%.0f ms (setup %.0f ms)", r.solve_seconds * 1000, r.setup_seconds * 1000)},
+		{"Travel", fmt.tprintf("× %.3f", w.scale)},
+		{"Alone", fmt.tprintf("A × %.3f, B × %.3f", w.root_scales[.A], w.root_scales[.B])},
 	}
 	key_values(rows, label_width = 96)
 	m := r.report
-	mode := m.mode == .Mesh ? "Interaction mesh" : "Point contacts"
+	mode := m.mode == .Mesh ? "Whole body" : "One point"
 	key_values([][]string{
-		{"Contacts", fmt.tprint(len(m.contacts))},
-		{"Mode", fmt.tprintf("%s%s", mode, m.chosen ? " (auto)" : "")},
-		{"Contact miss", fmt.tprintf("%.3f -> %.3f", m.point.miss_before, m.point.miss_after)},
-		{"Hands inside", fmt.tprintf("%d -> %d frames", m.check_before.penetrating, m.check.penetrating)},
+		{"Touches", fmt.tprint(len(m.contacts))},
+		{"Done by", fmt.tprintf("%s%s", mode, m.chosen ? " (Auto)" : "")},
+		{"Hands inside", fmt.tprintf("%d frames before, %d now", m.check_before.penetrating, m.check.penetrating)},
 	}, label_width = 96)
 	for side in domain.Duo_Side {
 		slot := r.slots[side]
 		report := r.report.slots[side]
 		name := presenters.DUO_SIDE_NAMES[side]
 		if slot.identity {
-			muted(fmt.tprintf("%s: onto itself, unchanged", name), SIZE_SMALL)
+			muted(fmt.tprintf("%s: on its own bones, unchanged", name), SIZE_SMALL)
 		} else if .Final_Check in report.passes_run {
 			c := report.check
-			muted(fmt.tprintf("%s: %d of %d frames penetrate after the passes", name, c.penetrating, c.frames), SIZE_SMALL)
+			muted(fmt.tprintf("%s: skin inside skin in %d of %d frames", name, c.penetrating, c.frames), SIZE_SMALL)
 		}
 	}
 }
@@ -597,7 +594,7 @@ duo_center :: proc() {
 			if clay.UI(canvas)({layout = {sizing = {grow(), grow()}}, custom = {customData = draw}}) {
 				if d.shown == nil {
 					if clay.UI()({layout = {sizing = {fit(), fit()}}, floating = {attachTo = .Parent, attachment = {element = .CenterCenter, parent = .CenterCenter}}}) {
-						muted(d.run != nil && !job_done(d.run) ? "Retargeting…" : "Choose what each of them does, and onto whom.")
+						muted(d.run != nil && !job_done(d.run) ? "Moving both over…" : "Choose what each of them does, and onto whom.")
 					}
 				}
 			}
@@ -725,7 +722,7 @@ duo_contact_rows :: proc(frame, frames: int) {
 	}
 	contacts := d.shown.duo_result.report.contacts
 	if len(contacts) == 0 {
-		muted("No contact between the two on the source.", SIZE_SMALL)
+		muted("The two do not touch in the animation.", SIZE_SMALL)
 		return
 	}
 	for c, i in contacts[:min(len(contacts), 8)] {

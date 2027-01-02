@@ -982,6 +982,23 @@ arm_model_source_rests_at_compiled_bind :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+arm_clips_keep_their_own_names :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	same :: proc(t: ^testing.T, clips: []usecases.Arm_Named, model: string, want: []string) {
+		got := usecases.arm_clip_names(clips, model)
+		for name, i in want {
+			testing.expect_value(t, got[i], name)
+		}
+	}
+	same(t, {{"/a/rifle.fbx", "Armature|Fire"}, {"/a/rifle.fbx", "Reload empty"}, {"/a/rifle.fbx", "BindPose"}}, "", {"Fire", "Reload_empty", "BindPose_2"})
+	// Two of one name are told apart by their files, then by a number.
+	same(t, {{"/a/rifle.fbx", "Fire"}, {"/a/pistol.fbx", "fire"}, {"/b/pistol.fbx", "fire"}}, "", {"rifle_Fire", "pistol_fire", "pistol_fire_2"})
+	// A model made before has the path's key in its names, and its graph too.
+	old := strings.concatenate({usecases.arm_source_key("/a/rifle.fbx"), "_Fire"})
+	same(t, {{"/a/rifle.fbx", "Fire"}, {"/a/rifle.fbx", "Draw"}}, strings.concatenate({`name = "`, old, `"`}), {old, "Draw"})
+}
+
 // s&box's resource compiler crashed on a baked clip named
 // …_Fire_06_delta_30bd5d4133930924.dmx: it reads the number ending a DMX's
 // name. A content key ending in a digit takes an x; one ending in a letter

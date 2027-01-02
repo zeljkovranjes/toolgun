@@ -162,7 +162,7 @@ shader_quality_text :: proc(q: ^usecases.Shader_Quality, allocator := context.te
 			fmt.sbprintf(&b, "%s\n", line)
 		}
 	} else if q.bench_folder != "" {
-		fmt.sbprintf(&b, "\nNot measured yet: write the bench with --bench, then in s&box press Play and run Editor → toolgun → Measure %s tiers.\n", plan.shader)
+		fmt.sbprintf(&b, "\nNot measured yet: write the bench with --bench, then in s&box press Play and run Editor → toolgun → Measure %s levels.\n", plan.shader)
 	}
 	if len(q.tuned) > 0 {
 		strings.write_string(&b, "\nTuned from the bench:\n")
@@ -197,7 +197,7 @@ shader_quality_text :: proc(q: ^usecases.Shader_Quality, allocator := context.te
 // What the entry point costs as written: only what it reaches, through the
 // includes, on its dearest path.
 shader_total_text :: proc(a: ^sq.Analysis, allocator := context.temp_allocator) -> string {
-	return fmt.aprintf("As written, %s does %s and %s per %s on its dearest path: only code it calls, the dearer branch of each if, loops bounded at run time (lights, probe volumes) once.", a.entry, plural(a.taps, "texture read", "texture reads"), plural(a.iterations, "loop pass", "loop passes"), a.kind == .Compute ? "thread" : "pixel", allocator = allocator)
+	return fmt.aprintf("As written, %s does %s and %s for each %s at most. Loops over lights and the like count once.", a.entry, plural(a.taps, "texture read", "texture reads"), plural(a.iterations, "loop pass", "loop passes"), a.kind == .Compute ? "thread" : "pixel", allocator = allocator)
 }
 
 value_word :: proc(kind: sq.Part_Kind, v: int) -> string {
@@ -230,7 +230,7 @@ saving_text :: proc(bench: ^sq.Bench, c: ^sq.Bench_Case) -> string {
 	if s.measurable {
 		return fmt.tprintf("%.3f ms (%.0f%%, noise %.3f)", s.ms, 100 * s.ms / max(sq.case_cost(bench, high), 1e-9), s.noise)
 	}
-	return fmt.tprintf("none measurable (%+.3f, noise %.3f)", s.ms, s.noise)
+	return fmt.tprintf("not measurably (%+.3f, noise %.3f)", s.ms, s.noise)
 }
 
 // A line for each tier that is not measurably faster than High, and how far
@@ -249,9 +249,9 @@ bench_verdicts :: proc(bench: ^sq.Bench, allocator := context.temp_allocator) ->
 		}
 	}
 	if len(slow) > 0 {
-		append(&lines, fmt.aprintf("Not measurably faster than High: %s. Their savings are within the noise, so they only cost picture quality here.", strings.join(slow[:], ", ")))
+		append(&lines, fmt.aprintf("Not measurably faster than High: %s. They only make the picture worse here.", strings.join(slow[:], ", ")))
 	}
-	append(&lines, fmt.aprintf("High measured again at the end moved %.3f ms; a saving must beat that and the 95%% interval of the difference.", bench.drift))
+	append(&lines, fmt.aprintf("High was measured twice and differed by %.3f ms. Only more than that counts as faster.", bench.drift))
 	return lines[:]
 }
 
