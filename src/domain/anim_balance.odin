@@ -3,7 +3,6 @@ package domain
 import "core:math"
 import "core:math/linalg"
 import "core:slice"
-import "core:strings"
 
 import "../formats/model"
 
@@ -34,6 +33,20 @@ Anim_Balanced :: struct {
 	// are because nothing within reach carries them.
 	left:          []Anim_Finding,
 	given_up:      int,
+	// Why a clip with something wrong stays as it was drawn, and what the
+	// mending that spoils least would have brought with it.
+	kept:          Balance_Kept,
+	worse:         []Anim_Finding,
+}
+
+Balance_Kept :: enum u8 {
+	None,
+	// Nothing near the drawn pose could be held much better.
+	No_Better,
+	// Mended it would have a fault it has not now.
+	Worse,
+	// Mended it would no longer join the clips it joins.
+	Joins,
 }
 
 // How long before an end lifts the weight is off it, and after it is down
@@ -73,6 +86,18 @@ ROUNDS :: 4
 // The farthest a limb is turned to part it, and the body in the air, in radians.
 @(private = "file")
 TURN_MOST :: f32(.5)
+
+// Shares of the strength asked for that are tried in turn, when more of it
+// brings a fault the clip had not.
+@(private = "file")
+WEAKER := [?]f32{1, .6, .35}
+// How near together two faults are one, in seconds.
+@(private = "file")
+SAME_FAULT :: f32(.15)
+// How far a pose that others join may move, as a share of what a join may be
+// off.
+@(private = "file")
+JOINED :: f32(.2)
 
 // The most an end on the ground may move, as a share of the size.
 @(private = "file")
@@ -123,8 +148,8 @@ Balance_Work :: struct {
 	// Frames that no rule is kept on any more.
 	let_go:  []bool,
 	centre:  [][3]f32,
-	// What the drawn clip lacks on its first and its last frame.
-	ends:    [2]f32,
+	// The frames that stay as they are drawn.
+	kept:    []int,
 	// How deep each pair of parts is in each other as drawn, frame by frame,
 	// so that only what the layer does is undone.
 	drawn:   []f32,
@@ -135,75 +160,121 @@ Balance_Work :: struct {
 	world:   []Transform,
 }
 
-anim_balance :: proc(body: Anim_Body, take: Anim_Take, loads: []Anim_Load, options: Anim_Balance_Options, allocator := context.allocator) -> (result: Anim_Balanced) {
+// A clip with nothing wrong stays as it is, and so does one that could only be
+// mended by spoiling something else. joined are frames at which other clips go
+// on from this one or into it: their poses stay.
+anim_balance :: proc(body: Anim_Body, take: Anim_Take, loads: []Anim_Load, options: Anim_Balance_Options, allocator := context.allocator, joined: []int = nil) -> (result: Anim_Balanced) {
 	result.clip = take.clip
 	result.before = anim_weight(body, take, loads, allocator)
 	result.after = result.before
 	result.left = result.before.findings
 	result.shift = make([][3]f32, take.clip.frames, allocator)
-	if result.before.skipped != "" {
+	if result.before.skipped != "" || len(result.before.findings) == 0 {
 		return
 	}
-	drawn := balance_trembling(body, take, nil)
-	untouched := result
-	fewest := max(int)
-	for slower in SLOWER {
-		tried := untouched
-		trembles := balance_try(body, take, loads, options.strength, slower, drawn, &tried, allocator)
-		if trembles < fewest {
-			result, fewest = tried, trembles
+	// A clip begins and ends in the pose of the one it joins, if that pose
+	// stands; where it is known to join one, whether it stands or not.
+	frames := take.clip.frames
+	kept := slice.clone_to_dynamic(joined, context.temp_allocator)
+	for f in ([2]int{0, frames - 1}) {
+		if result.before.lack[f] <= anim_limits(body.contract.limits).balance && !slice.contains(kept[:], f) {
+			append(&kept, f)
 		}
-		if fewest == 0 {
+	}
+	drawn := anim_check(body, take, context.temp_allocator)
+	untouched := result
+	works: [len(SLOWER)]Balance_Work
+	for weaker in WEAKER {
+		hope := false
+		for slower, k in SLOWER {
+			w := &works[k]
+			tried := untouched
+			if w.take.clip.frames == 0 {
+				w^ = balance_solve(body, take, loads, result.before, slower, kept[:], allocator)
+			}
+			balance_lay(w, loads, options.strength * weaker, drawn, &tried, allocator)
+			if tried.changed {
+				return tried
+			}
+			hope ||= tried.kept != .No_Better
+			if result.kept == .None || (tried.kept != .No_Better && (result.kept == .No_Better || len(tried.worse) < len(result.worse))) {
+				result = tried
+			}
+		}
+		// Less of what is not worth it is not either.
+		if !hope {
 			break
 		}
 	}
 	return
 }
 
-// Solves for a layer and lays it on. Gives back how many bones tremble by it.
+// Looks for the layer.
 @(private = "file")
-balance_try :: proc(body: Anim_Body, take: Anim_Take, loads: []Anim_Load, strength, slower: f32, drawn: []Anim_Finding, result: ^Anim_Balanced, allocator := context.allocator) -> (trembles: int) {
-	frames := take.clip.frames
-	w := balance_work(body, take, loads, result.before, allocator)
-	w.slow = SLOW * slower
-	for _ in 0 ..< ROUNDS {
-		result.rounds += 1
-		motion := anim_motion(body, w.masses, w.kilos, w.world, frames, take.clip.fps, w.round, w.flights, context.temp_allocator)
+balance_solve :: proc(body: Anim_Body, take: Anim_Take, loads: []Anim_Load, report: Anim_Weigh_Report, slower: f32, kept: []int, allocator := context.allocator) -> (w: Balance_Work) {
+	w = balance_work(body, take, loads, report, allocator)
+	w.slow, w.kept = SLOW * slower, kept
+	for round in 1 ..= ROUNDS {
+		motion := anim_motion(body, w.masses, w.kilos, w.world, take.clip.frames, take.clip.fps, w.round, w.flights, context.temp_allocator)
 		anim_restore_travel(body, take, w.round, w.support, &motion)
 		balance_shift(&w, motion)
 		balance_spin(&w, motion)
 		balance_apply(&w, 1)
-		if result.rounds > 1 && balance_part(&w) {
+		if round > 1 && balance_part(&w) {
 			balance_apply(&w, 1)
 		}
 	}
+	return
+}
+
+// Lays strength of the layer on the clip, and takes it back where the clip is no
+// better for it or has a fault that drawn, what was found in it, does not have.
+@(private = "file")
+balance_lay :: proc(w: ^Balance_Work, loads: []Anim_Load, strength: f32, drawn: []Anim_Finding, result: ^Anim_Balanced, allocator := context.allocator) {
+	body, take := w.body, w.take
+	frames := take.clip.frames
+	result.rounds = ROUNDS
 	for gone in w.let_go {
 		result.given_up += int(gone)
 	}
 	// What stands has to stay where it is: where a limb does not reach, less
 	// of the layer is taken.
 	strength := strength
-	slipped := balance_apply(&w, strength)
+	slipped := balance_apply(w, strength)
 	for _ in 0 ..< 6 {
 		if slipped <= SLIP * body.size {
 			break
 		}
 		strength *= .7
-		slipped = balance_apply(&w, strength)
+		slipped = balance_apply(w, strength)
 	}
 	made := anim_take(body, w.clip, take.loops, context.temp_allocator)
+	made.loops, made.ground = take.loops, take.ground
 	after := anim_weight(body, made, loads, allocator)
-	shaken := balance_trembling(body, made, drawn)
-	overlaps := balance_overlaps(&w, allocator)
 
 	// For a hundredth of the weight, or a tenth of what is wrong, no clip is
 	// worth changing, nor for one thing mended by making another worse.
 	was, is := balance_score(result.before), balance_score(after)
 	if was - is < .1 * was + 1e-4 * f32(frames) || after.lack_p95 > result.before.lack_p95 + .05 || slipped > SLIP * body.size {
+		result.kept = .No_Better
 		return
 	}
-	if len(result.before.findings) == 0 && len(shaken) + len(overlaps) > 0 {
-		return len(shaken)
+	near := int(math.ceil(SAME_FAULT * take.clip.fps))
+	worse := make([dynamic]Anim_Finding, allocator)
+	append(&worse, ..anim_new_findings(drawn, anim_check(body, made, allocator), context.temp_allocator, near))
+	append(&worse, ..anim_new_findings(result.before.findings, after.findings, context.temp_allocator, near))
+	if len(worse) > 0 {
+		result.kept, result.worse = .Worse, worse[:]
+		return
+	}
+	n := len(body.skeleton.bones)
+	for f in w.kept {
+		for b in 0 ..< n {
+			if body.seen[b] && linalg.length(made.world[f * n + b].translation - take.world[f * n + b].translation) > JOINED * anim_limits(body.contract.limits).join * body.size {
+				result.kept = .Joins
+				return
+			}
+		}
 	}
 	result.after, result.clip, result.changed, result.slipped = after, w.clip, true, slipped
 	result.shift = make([][3]f32, frames, allocator)
@@ -211,37 +282,11 @@ balance_try :: proc(body: Anim_Body, take: Anim_Take, loads: []Anim_Load, streng
 		s = w.shift[f] * strength / body.meters
 		result.moved = max(result.moved, linalg.length(s))
 	}
-	left := make([dynamic]Anim_Finding, allocator)
-	append(&left, ..after.findings)
-	append(&left, ..overlaps)
-	append(&left, ..shaken)
-	slice.sort_by(left[:], proc(a, b: Anim_Finding) -> bool {
+	left := slice.clone(after.findings, allocator)
+	slice.sort_by(left, proc(a, b: Anim_Finding) -> bool {
 		return a.value / a.limit > b.value / b.limit
 	})
-	result.left = left[:]
-	return len(shaken)
-}
-
-// The bones that tremble or jolt in a clip, without those that did so then in
-// the clip it was made from.
-@(private = "file")
-balance_trembling :: proc(body: Anim_Body, take: Anim_Take, drawn: []Anim_Finding) -> []Anim_Finding {
-	// Only how bones move is asked, not what they are in.
-	bare := body
-	bare.volumes = {}
-	found := make([dynamic]Anim_Finding, context.temp_allocator)
-	search: for f in anim_check(bare, take, context.temp_allocator) {
-		if f.kind != .Shake && f.kind != .Jolt {
-			continue
-		}
-		for known in drawn {
-			if known.part == f.part && abs(known.frame - f.frame) < .15 * take.clip.fps {
-				continue search
-			}
-		}
-		append(&found, f)
-	}
-	return found[:]
+	result.left = left
 }
 
 // One number for how wrong a clip is, to tell better from worse.
@@ -262,7 +307,6 @@ balance_score :: proc(report: Anim_Weigh_Report) -> (score: f32) {
 balance_work :: proc(body: Anim_Body, take: Anim_Take, loads: []Anim_Load, report: Anim_Weigh_Report, allocator := context.allocator) -> (w: Balance_Work) {
 	frames, n := take.clip.frames, len(body.skeleton.bones)
 	w.body, w.take, w.flights, w.support, w.centre = body, take, report.flights, report.support, report.centre
-	w.ends = {report.lack[0], report.lack[frames - 1]}
 	w.masses, w.kilos = anim_carried_masses(body, loads, context.temp_allocator)
 	w.round = anim_round(body, take)
 	w.shift = make([][3]f32, frames, context.temp_allocator)
@@ -543,6 +587,7 @@ balance_part :: proc(w: ^Balance_Work) -> (changed: bool) {
 				append(&list, Anim_Wave_Rule{frame = f, see = {1 = {f64(way.x), f64(way.y), f64(way.z)}}, weight = RULE, exact = true})
 			}
 		}
+		balance_pin(w, &list)
 		wave := anim_wave(frames, w.round.frames, slow, list[:], context.temp_allocator)
 		far: f32
 		for v in wave {
@@ -558,39 +603,6 @@ balance_part :: proc(w: ^Balance_Work) -> (changed: bool) {
 		changed = true
 	}
 	return
-}
-
-// The parts the layer has left in each other by more than they may be, over
-// what they were as drawn: the worst of each pair.
-@(private = "file")
-balance_overlaps :: proc(w: ^Balance_Work, allocator := context.allocator) -> []Anim_Finding {
-	found := make([dynamic]Anim_Finding, context.temp_allocator)
-	if w.drawn == nil {
-		return nil
-	}
-	limit := anim_limits(w.body.contract.limits).through * w.body.size
-	scratch := overlap_scratch(w.body.volumes)
-	of := make([dynamic]int, context.temp_allocator)
-	for f in 0 ..< w.clip.frames {
-		for hit in frame_overlaps(w^, &scratch, w.world, f) {
-			if hit.depth <= w.drawn[pair_at(w^, f, hit)] + limit {
-				continue
-			}
-			pair := pair_at(w^, 0, hit)
-			k, known := slice.linear_search(of[:], pair)
-			if !known {
-				k = len(of)
-				append(&of, pair)
-				append(&found, Anim_Finding{kind = .Through, severity = .Fault, clip = w.clip.name, first = f, limit = anim_mm(w.body, limit)})
-			}
-			found[k].last = f
-			if value := anim_mm(w.body, hit.depth); value > found[k].value {
-				found[k].value, found[k].frame = value, f32(f)
-				found[k].part = strings.concatenate({anim_part_name(w.body, int(hit.part)), " in ", anim_part_name(w.body, int(hit.inside))}, allocator)
-			}
-		}
-	}
-	return found[:]
 }
 
 // How far the middle joint of a chain is off the line from its first to its last.
@@ -689,6 +701,27 @@ rotate_bone :: proc(skeleton: Skeleton, local, world: []Transform, bone: int, q:
 	local[bone].rotation = linalg.normalize(conj(above) * q * above * local[bone].rotation)
 }
 
+// Rules under which a layer does nothing on the frames that are kept, nor yet on
+// those beside them, so that the clip also goes on there as it did.
+@(private = "file")
+balance_pin :: proc(w: ^Balance_Work, rules: ^[dynamic]Anim_Wave_Rule) {
+	for kept in w.kept {
+		for f in kept - 1 ..= kept + 1 {
+			at := f
+			if w.round.frames > 0 {
+				at = f %% w.round.frames
+			} else if f < 0 || f >= w.clip.frames {
+				continue
+			}
+			for axis in 0 ..< 3 {
+				rule := Anim_Wave_Rule{frame = at, weight = RULE * 10, exact = true}
+				rule.see[1][axis] = 1
+				append(rules, rule)
+			}
+		}
+	}
+}
+
 // Looks for the layer of the trunk, from how the body moves with the last one.
 @(private = "file")
 balance_shift :: proc(w: ^Balance_Work, motion: Anim_Motion) {
@@ -713,11 +746,6 @@ balance_shift :: proc(w: ^Balance_Work, motion: Anim_Motion) {
 		}
 		turn = first ? now : linalg.lerp(turn, now, f32(.4))
 	}
-
-	// A clip begins and ends in the pose of the one it joins, if that pose
-	// stands.
-	limit := anim_limits(body.contract.limits).balance
-	pinned := [2]bool{w.round.frames == 0 && w.ends[0] <= limit, w.round.frames == 0 && w.ends[1] <= limit}
 
 	rules := make([dynamic]Anim_Wave_Rule, context.temp_allocator)
 	Frame :: struct {
@@ -853,17 +881,7 @@ balance_shift :: proc(w: ^Balance_Work, motion: Anim_Motion) {
 				}
 			}
 		}
-		for end, i in pinned {
-			if end {
-				for f in ([2]int{i == 0 ? 0 : frames - 1, i == 0 ? 1 : frames - 2}) {
-					for axis in 0 ..< 3 {
-						rule := Anim_Wave_Rule{frame = f, weight = RULE * 10, exact = true}
-						rule.see[1][axis] = 1
-						append(&rules, rule)
-					}
-				}
-			}
-		}
+		balance_pin(w, &rules)
 		shift := anim_wave(frames, w.round.frames, slow, rules[:], context.temp_allocator)
 		// Where it would have to go too far nothing is asked for, there and
 		// around it, and the rest is solved without.
@@ -922,6 +940,13 @@ balance_spin :: proc(w: ^Balance_Work, motion: Anim_Motion) {
 	limit := .5 * anim_limits(w.body.contract.limits).fall
 	for flight in w.flights {
 		if flight.slight || flight.spin <= limit || w.let_go[flight.first] {
+			continue
+		}
+		joined := false
+		for f in w.kept {
+			joined ||= f > flight.first && f < flight.last
+		}
+		if joined {
 			continue
 		}
 		count := flight.last - flight.first

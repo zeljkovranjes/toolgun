@@ -28,6 +28,8 @@ Imported_Character :: struct {
 	file_axes:         [3][3]f32,
 	// Centimetres per file unit.
 	source_unit_cm:    f32,
+	// The file says so itself, or its format leaves no doubt.
+	source_unit_stated: bool,
 }
 
 Source_Variants :: struct {

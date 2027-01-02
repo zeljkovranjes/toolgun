@@ -8,6 +8,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
@@ -83,6 +84,8 @@ Film :: struct {
 	codec:        Film_Codec,
 	// File names taken, so that two clips never share one.
 	taken:        [dynamic]string,
+	// The clips' files, open from one clip to the next.
+	files:        Clip_Files,
 }
 
 // Times the renderer draws finer than the picture, each way.
@@ -210,21 +213,43 @@ film_open :: proc(s: Services, session: ^Anim_Session, request: Film_Request, al
 film_close :: proc(film: ^Film) {
 	raster.pool_destroy(&film.pool)
 	film_resize(film, 0, 0, 0)
+	clip_files_close(&film.files)
 }
 
-// Films one clip, by its name, and returns what was written and what there is
-// to say; ok is false when a film asked for is not among it. What it takes to
-// do so is freed again.
-film_clip :: proc(s: Services, film: ^Film, name: string, allocator := context.allocator) -> (files: []Film_File, notes: []string, ok: bool) {
+// Films one clip and returns what was written and what there is to say; ok is
+// false when a film asked for is not among it. What it takes to do so is freed
+// again. The clip is one of the session's, by its place or its name.
+film_clip :: proc {
+	film_clip_named,
+	film_clip_at,
+}
+
+film_clip_named :: proc(s: Services, film: ^Film, name: string, allocator := context.allocator) -> (files: []Film_File, notes: []string, ok: bool) {
+	index := named_clip_index(film.session.source, name)
+	if index < 0 {
+		said := make([]string, 1, allocator)
+		said[0] = fmt.aprintf("no clip named %s", name, allocator = allocator)
+		return nil, said, false
+	}
+	return film_clip_at(s, film, index, allocator)
+}
+
+film_clip_at :: proc(s: Services, film: ^Film, index: int, allocator := context.allocator) -> (files: []Film_File, notes: []string, ok: bool) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
 	scratch := virtual.arena_allocator(&arena)
-	takes, _, take_error := anim_takes(s, film.session^, {name}, scratch, additive = true)
+	take: domain.Anim_Take
+	note: string
+	{
+		context.allocator = scratch
+		take, note, _ = anim_read(s, film.session^, &film.files, index, true)
+	}
+	name := film.session.source.clips[index].name
 	list := make([dynamic]Film_File, allocator)
 	said := make([dynamic]string, allocator)
-	if take_error != "" || len(takes) == 0 {
-		append(&said, take_error != "" ? strings.clone(take_error, allocator) : fmt.aprintf("%s cannot be read", name, allocator = allocator))
+	if note != "" {
+		append(&said, strings.clone(note, allocator))
 		return nil, said[:], false
 	}
 	ok = true
@@ -237,7 +262,7 @@ film_clip :: proc(s: Services, film: ^Film, name: string, allocator := context.a
 		append(list, file)
 		return true
 	}
-	shot := shot_of(film, takes[0], scratch)
+	shot := shot_of(film, take, scratch)
 	stem := film_name(film, name, allocator)
 	r := film.request
 	if .Mp4 in r.outputs && film.ffmpeg != "" {
@@ -547,31 +572,49 @@ film_draw :: proc(film: ^Film, shot: ^Shot, width, height: int, time: f32, round
 	}
 }
 
-// Lays a panel over the backdrop, its pixels brought together.
+// Lays a panel over the backdrop, its pixels brought together. It is most of
+// the work of a frame, so the rows are shared out.
 @(private = "file")
 film_lay :: proc(picture: model.Image, panel: raster.Target, left: int) {
+	ROWS :: 24
+	Lay :: struct {
+		picture: model.Image,
+		panel:   raster.Target,
+		left:    int,
+	}
+	lay := Lay{picture, panel, left}
+	strips := (picture.height + ROWS - 1) / ROWS
+	workers := domain.parallel_workers(strips, clamp(os.get_processor_core_count() - 1, 0, 8), 2)
+	domain.parallel_for(strips, workers, &lay, proc(data: rawptr, _, strip: int) {
+		l := (^Lay)(data)
+		for y in strip * ROWS ..< min((strip + 1) * ROWS, l.picture.height) {
+			film_lay_row(l.picture, l.panel, l.left, y)
+		}
+	})
+}
+
+@(private = "file")
+film_lay_row :: proc(picture: model.Image, panel: raster.Target, left, y: int) {
 	width := panel.width / FINER
-	for y in 0 ..< picture.height {
-		out := picture.pixels[(y * picture.width + left) * 4:][:width * 4]
-		for x in 0 ..< width {
-			out[x * 4 + 3] = 255
-			above, below := (y * panel.width + x) * FINER, ((y * FINER + 1) * panel.width) + x * FINER
-			if panel.color[above] | panel.color[above + 1] | panel.color[below] | panel.color[below + 1] == 0 {
-				// Most of a picture is its backdrop.
-				out[x * 4], out[x * 4 + 1], out[x * 4 + 2] = u8(BACKDROP.r), u8(BACKDROP.g), u8(BACKDROP.b)
-				continue
+	out := picture.pixels[(y * picture.width + left) * 4:][:width * 4]
+	for x in 0 ..< width {
+		out[x * 4 + 3] = 255
+		above, below := (y * panel.width + x) * FINER, ((y * FINER + 1) * panel.width) + x * FINER
+		if panel.color[above] | panel.color[above + 1] | panel.color[below] | panel.color[below + 1] == 0 {
+			// Most of a picture is its backdrop.
+			out[x * 4], out[x * 4 + 1], out[x * 4 + 2] = u8(BACKDROP.r), u8(BACKDROP.g), u8(BACKDROP.b)
+			continue
+		}
+		sum: [4]u32
+		for v in 0 ..< FINER {
+			for u in 0 ..< FINER {
+				p := panel.color[(y * FINER + v) * panel.width + x * FINER + u]
+				sum += {p & 0xff, p >> 8 & 0xff, p >> 16 & 0xff, p >> 24}
 			}
-			sum: [4]u32
-			for v in 0 ..< FINER {
-				for u in 0 ..< FINER {
-					p := panel.color[(y * FINER + v) * panel.width + x * FINER + u]
-					sum += {p & 0xff, p >> 8 & 0xff, p >> 16 & 0xff, p >> 24}
-				}
-			}
-			sum /= FINER * FINER
-			for c in 0 ..< 3 {
-				out[x * 4 + c] = u8(min(sum[c] + BACKDROP[c] * (255 - sum.a) / 255, 255))
-			}
+		}
+		sum /= FINER * FINER
+		for c in 0 ..< 3 {
+			out[x * 4 + c] = u8(min(sum[c] + BACKDROP[c] * (255 - sum.a) / 255, 255))
 		}
 	}
 }

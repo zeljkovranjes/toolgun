@@ -11,8 +11,9 @@ import clay "../vendor/clay"
 dropdown_button :: proc(id: clay.ElementId, text: string, width: f32 = 0, icon: Maybe(Rail_Icon) = nil, enabled := true) -> (activated: bool) {
 	t := ui.theme
 	focused := enabled && focusable(id)
-	if shot.layout != "" && enabled {
-		append(&ui.openers, id.id)
+	if shot.layout != "" {
+		append(enabled ? &ui.openers : &ui.openers_off, id.id)
+		layout_name_keep(id)
 	}
 	if enabled && clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_DOWN)) {
 		focus_on(id)

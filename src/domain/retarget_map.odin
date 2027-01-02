@@ -35,6 +35,8 @@ Rig :: struct {
 	height:   f32,
 	// Where the body's middle is across it.
 	center:   f32,
+	// A limb has its twin on the other side: the middle is not a guess.
+	paired:   bool,
 	names:    []Name,
 }
 
@@ -203,6 +205,12 @@ analyze :: proc(skeleton: Skeleton, allocator := context.allocator, up: [3]f32 =
 		}
 	}
 	find_frame(&rig, left)
+	for i in 0 ..< n {
+		if rig.count[i] > 1 && has_mirror(rig, i) {
+			rig.paired = true
+			break
+		}
+	}
 	rig.subtree_center = make([][3]f32, n)
 	copy(rig.subtree_center, rig.position)
 	for i := n - 1; i >= 0; i -= 1 {
@@ -236,11 +244,12 @@ across :: proc(rig: Rig, bone: int) -> f32 {
 }
 
 // Whether a bone and what hangs from it sit on the body's middle line: what
-// hangs from it reaches to both sides, or lies about the middle. A bone with
+// hangs from it reaches to both sides, or lies about the middle, or the body
+// goes on through it: a chest that lacks a leg hangs to one side. A bone with
 // a mirror twin among its siblings is off it however near it starts (slim
 // legs a few centimetres either side of the middle).
 is_central :: proc(rig: Rig, bone: int) -> bool {
-	limit := 0.06 * rig.height
+	limit := CENTRAL * rig.height
 	if abs(across(rig, bone)) >= limit || has_mirror(rig, bone) {
 		return false
 	}
@@ -248,7 +257,26 @@ is_central :: proc(rig: Rig, bone: int) -> bool {
 		return true
 	}
 	span := rig.subtree_span[bone]
-	return (span[0] < -limit && span[1] > limit) || abs(linalg.dot(rig.subtree_center[bone], rig.lateral) - rig.center) < limit
+	return (span[0] < -limit && span[1] > limit) || abs(linalg.dot(rig.subtree_center[bone], rig.lateral) - rig.center) < limit || goes_on(rig, bone)
+}
+
+@(private = "file")
+CENTRAL :: f32(0.06)
+
+// Whether a bone in the very middle has one under it that is on the middle
+// line too and leads to the head, or to more than itself: a neck beside the one
+// leg a chest has left.
+@(private = "file")
+goes_on :: proc(rig: Rig, bone: int) -> bool {
+	if !rig.paired || abs(across(rig, bone)) >= 0.02 * rig.height {
+		return false
+	}
+	for c in rig.children[bone] {
+		if !rig.names[c].helper && (rig.count[c] > 1 || rig.names[c].kind == .Head || rig.names[c].kind == .Neck) && is_central(rig, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether a sibling with as many bones below it stands where the bone's

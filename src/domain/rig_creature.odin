@@ -111,6 +111,7 @@ rig_creature_replace :: proc(w: ^Rig_Wizard, kind: Creature_Kind, bones: []Rig_B
 		}
 		append(&a.points, point)
 	}
+	append(&a.warnings, ..w.character.import_warnings)
 	if kind == .Generic {
 		append(&a.warnings, "Geometry branches only. Check the joint paths and add or remove bones before binding.")
 	}
@@ -193,15 +194,9 @@ creature_edited :: proc(w: ^Rig_Wizard, extra := 0) -> []Rig_Bone {
 	return bones
 }
 
-rig_creature_add_bone :: proc(w: ^Rig_Wizard, parent, name: string, allocator := context.allocator) -> (role, error: string) {
-	context.allocator = allocator
-	if w.creature == .None || w.anatomy == nil {
-		return "", "Open a creature armature first."
-	}
-	i := rig_landmark_index(w.anatomy.points[:], parent)
-	if i < 0 {
-		return "", "Select a parent joint."
-	}
+// The name a new bone gets: the one asked for, or the next free number.
+@(private = "file")
+creature_bone_name :: proc(w: ^Rig_Wizard, name: string) -> (role, error: string) {
 	role = strings.trim_space(name)
 	if role == "" {
 		for n := 1;; n += 1 {
@@ -221,7 +216,55 @@ rig_creature_add_bone :: proc(w: ^Rig_Wizard, parent, name: string, allocator :=
 	if len(role) > 128 || strings.contains_any(role, "=\r\n\t/\\\x00") {
 		return "", "Use a short bone name without slashes, equals signs or controls."
 	}
-	role = strings.clone(role)
+	return strings.clone(role), ""
+}
+
+// Puts a new bone halfway between a bone and one of its children, which then
+// hangs from it: a knee a leg lacks, one more joint in a neck.
+rig_creature_insert_bone :: proc(w: ^Rig_Wizard, parent, child, name: string, allocator := context.allocator) -> (role, error: string) {
+	context.allocator = allocator
+	if w.creature == .None || w.anatomy == nil {
+		return "", "Open a creature armature first."
+	}
+	above, below := rig_landmark_index(w.anatomy.points[:], parent), rig_landmark_index(w.anatomy.points[:], child)
+	if above < 0 || below < 0 {
+		return "", fmt.aprintf("There is no joint %s.", above < 0 ? parent : child)
+	}
+	if w.creature_bones[below].parent != above {
+		at := w.creature_bones[below].parent
+		return "", fmt.aprintf("%s does not hang from %s but from %s.", child, parent, at >= 0 ? w.creature_bones[at].name : "nothing")
+	}
+	if role, error = creature_bone_name(w, name); error != "" {
+		return
+	}
+	bones := creature_edited(w, 1)
+	copy(bones[below+1:], bones[below:len(bones)-1])
+	for &b in bones[below+1:] {
+		if b.parent >= below {
+			b.parent += 1
+		}
+	}
+	bones[below+1].parent = below
+	bones[below] = {role = role, name = role, parent = above, position = (bones[above].position+bones[below+1].position)*.5, rotation = bones[above].rotation, deform = true}
+	if error = rig_creature_replace(w, w.creature, bones, false); error != "" {
+		return "", error
+	}
+	w.anatomy.points[below].corrected = true
+	return role, ""
+}
+
+rig_creature_add_bone :: proc(w: ^Rig_Wizard, parent, name: string, allocator := context.allocator) -> (role, error: string) {
+	context.allocator = allocator
+	if w.creature == .None || w.anatomy == nil {
+		return "", "Open a creature armature first."
+	}
+	i := rig_landmark_index(w.anatomy.points[:], parent)
+	if i < 0 {
+		return "", "Select a parent joint."
+	}
+	if role, error = creature_bone_name(w, name); error != "" {
+		return
+	}
 	bones := creature_edited(w, 1)
 	b := bones[i]
 	height := w.anatomy.height

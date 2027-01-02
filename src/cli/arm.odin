@@ -31,7 +31,7 @@ arm_command :: proc(s: usecases.Services, args: []string) -> int {
 	case "mano":
 		return arm_mano_command(s, args[1:])
 	}
-	return usage_error(fmt.tprintf("unknown arm command '%s'", args[0]))
+	return unknown_command(args[0])
 }
 
 // A --project folder or .sbproj as the project folder.

@@ -59,6 +59,125 @@ LIMB_PAST :: f32(20)
 @(private = "file")
 LIMB_FRICTION_MOST :: f32(10)
 
+// How long a neck is, of the body's height, from where even a person's gets
+// bodies of its own: a dead one hangs.
+RAGDOLL_LONG_NECK :: f32(.12)
+// A neck's bones shorter than this share of the height, or of the neck, move
+// with the one before.
+@(private = "file")
+NECK_SHORT :: f32(.03)
+@(private = "file")
+NECK_MOST_BODIES :: 6
+// How far a neck bends over all its joints, in degrees.
+@(private = "file")
+NECK_BEND :: f32(120)
+
+@(private)
+Ragdoll_Neck :: struct {
+	// Those that get a body, from the chest on.
+	bones:  []int,
+	// From the first of its bones to the head.
+	length: f32,
+	// Every bone between the body and the head.
+	all:    []int,
+}
+
+// The neck: what the trunk has between its last arm, front leg or wing (or its
+// last bone called a spine) and the head.
+@(private)
+neck_bones :: proc(skeleton: Skeleton, rig: Rig, mapping: Bone_Mapping, profile: Body_Profile, strongest: []i32, swayed: []int) -> (neck: Ragdoll_Neck) {
+	trunk := make([dynamic]int, context.temp_allocator)
+	for segment in profile.trunk {
+		append(&trunk, ..segment.bones)
+	}
+	head := len(trunk) - 1
+	if at, has := slice.linear_search(trunk[:], mapping.bones[.Head]); has {
+		head = at
+	}
+	first := 0
+	for b, k in trunk {
+		held := rig.names[b].kind == .Spine || rig.names[b].kind == .Hips
+		for limb in profile.limbs {
+			#partial switch limb.role {
+			case .Arm, .Leg, .Wing:
+				held ||= skeleton.bones[limb.chain.bones[0]].parent == b
+			}
+		}
+		if held {
+			first = k + 1
+		}
+	}
+	// Hips alone say nothing of where the body ends.
+	if first < 2 && first < len(trunk) && rig.names[trunk[first]].kind != .Neck || first >= head {
+		return
+	}
+	neck.all = trunk[first:head]
+	places := rig.position
+	for b, k in trunk[first + 1:head + 1] {
+		neck.length += linalg.length(places[b] - places[trunk[first + k]])
+	}
+	least := max(NECK_SHORT * rig.height, neck.length / (NECK_MOST_BODIES + .5))
+	kept := make([dynamic]int, context.temp_allocator)
+	left := neck.length
+	for b, k in neck.all {
+		skinned := slice.contains(strongest, i32(b)) || len(strongest) == 0
+		if skinned && !slice.contains(swayed, b) && left >= least && (len(kept) == 0 || linalg.length(places[b] - places[kept[len(kept) - 1]]) >= least) {
+			append(&kept, b)
+		}
+		left -= linalg.length(places[trunk[first + k + 1]] - places[b])
+	}
+	neck.bones = kept[:]
+	return
+}
+
+// Gives a neck the bodies it is to have, in place of those its skin made.
+@(private)
+neck_bodies :: proc(neck: Ragdoll_Neck, bones: ^[dynamic]int, parts: ^[dynamic]Ragdoll_Part, sides: ^[dynamic]Side) {
+	if len(neck.bones) == 0 {
+		return
+	}
+	for i := len(bones) - 1; i >= 0; i -= 1 {
+		if slice.contains(neck.all, bones[i]) {
+			ordered_remove(bones, i)
+			ordered_remove(parts, i)
+			ordered_remove(sides, i)
+		}
+	}
+	for b in neck.bones {
+		append(bones, b)
+		append(parts, Ragdoll_Part.Neck)
+		append(sides, Side.None)
+	}
+	sorted_by_bone(bones, parts, sides)
+}
+
+// A neck bends every way, the less at each joint the more of them it has, and
+// a long one hangs as loose as a tail.
+@(private)
+neck_joints :: proc(r: ^Ragdoll, skeleton: Skeleton, world: []Transform, neck: Ragdoll_Neck, height: f32, poses: []Transform) {
+	for &j in r.joints {
+		c, p := r.bodies[j.child], r.bodies[j.parent]
+		if !slice.contains(neck.bones, c.bone) {
+			continue
+		}
+		next := -1
+		for b, i in r.bodies {
+			if b.parent == j.child && (b.part == .Neck || b.part == .Head) {
+				next = i
+			}
+		}
+		j.kind = .Cone
+		j.swing = clamp(NECK_BEND / f32(len(neck.bones)), 25, 45)
+		if swing, _, moved := limb_swung(skeleton, world, p.bone, c.bone, ragdoll_way(r.bodies, j.child, next, world), poses); moved {
+			j.swing = clamp(swing + LIMB_PAST * .5, j.swing, 75)
+		}
+		j.twist_min, j.twist_max = -20, 20
+		if neck.length >= RAGDOLL_LONG_NECK * height {
+			j.friction *= .25
+		}
+	}
+}
+
 // Puts the limbs' own bodies in the place of those found by skin alone. swayed
 // bones are Sway's. parents is the tree the bodies hang in.
 @(private)
@@ -120,11 +239,11 @@ limb_bodies :: proc(skeleton: Skeleton, world: []Transform, parents: []int, poin
 		if limb.kind != .Head {
 			for b in chain[1:] {
 				kind := read_name(skeleton.bones[b].name).kind
-				toe := kind == .Toe || kind == .Thumb || kind == .Index || kind == .Middle || kind == .Ring || kind == .Pinky
+				finger := kind == .Thumb || kind == .Index || kind == .Middle || kind == .Ring || kind == .Pinky
 				last := world[kept[len(kept) - 1]].translation
 				at := world[b].translation
 				gripping := b == end && len(limb.grips) > 0
-				if toe || under[b] < LIMB_POINTS || !gripping && (linalg.length(at - last) < LIMB_SHORT * limb.length || linalg.length(far - at) < .1 * limb.length) {
+				if finger || under[b] < LIMB_POINTS || !gripping && (linalg.length(at - last) < LIMB_SHORT * limb.length || linalg.length(far - at) < .1 * limb.length) {
 					continue
 				}
 				append(&kept, b)

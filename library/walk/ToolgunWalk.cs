@@ -159,6 +159,12 @@ public sealed class ToolgunWalk : Component
 	[Property, Group( "Steps" ), Range( 0.1f, 1 )] public float Reach { get; set; } = 0.6f;
 	/// <summary>What has one of these tags is not stood on.</summary>
 	[Property, Group( "Steps" )] public TagSet Ignore { get; set; } = new();
+	/// <summary>
+	/// The creature's own object, which is not stood on, nor is anything in it. When empty: the one above this that moves
+	/// it (a player or character controller, an agent), else its prefab or physics body, else what holds this and the
+	/// renderer.
+	/// </summary>
+	[Property, Group( "Steps" )] public GameObject Self { get; set; }
 
 	[Property, Group( "Body" ), Range( 0, 3 )] public float Bob { get; set; } = 1;
 	[Property, Group( "Body" ), Range( -3, 3 )] public float Lean { get; set; } = 1;
@@ -233,8 +239,25 @@ public sealed class ToolgunWalk : Component
 	private float[] _along, _high, _standPush, _standStrike, _airPush, _airStrike, _airHang, _airFlat;
 	private const int MostJoints = 16;
 	private readonly Vector3[] _before = new Vector3[MostJoints], _way = new Vector3[MostJoints];
-	private readonly List<SkinnedModelRenderer> _worn = new();
 	private SceneTrace _trace;
+	// What the trace was made for.
+	private GameObject _self, _parent, _root;
+
+	// What is worn on the model, and the objects that hang on its bones and attachments: looked for now and then, as
+	// they come and go.
+	private const float LookEvery = 0.2f;
+	private readonly List<SkinnedModelRenderer> _worn = new();
+	private readonly List<Hung> _hung = new();
+	private int _children;
+	private float _look;
+
+	// An object the engine put where the animation has its bone, with something of the game's on it.
+	private struct Hung
+	{
+		public GameObject Object;
+		public int Bone;
+		public Transform Local;
+	}
 
 	// How it goes now: two paces and how far from one to the other.
 	private ToolgunWalkPace _slow, _fast;
@@ -257,7 +280,7 @@ public sealed class ToolgunWalk : Component
 
 	protected override void OnDisabled() => ToolgunWalkSystem.Get( Scene )?.All.Remove( this );
 
-	/// <summary>Reads the model and what is worn on it again, as after it put on clothes, or Ignore changed.</summary>
+	/// <summary>Reads the model again, as after Ignore changed. What it wears and holds is found by itself.</summary>
 	public void Refresh() => _made = null;
 
 	/// <summary>Puts every foot under the body at once. Done by itself when the object jumps to another place.</summary>
@@ -372,11 +395,69 @@ public sealed class ToolgunWalk : Component
 		_gait = Walk.Paces[0].Gait;
 		(_slow, _fast, _between) = (Walk.Paces[0], Walk.Paces[0], 0);
 
-		_worn.Clear();
-		foreach ( var other in Body.GetComponentsInChildren<SkinnedModelRenderer>( true ) )
-			if ( other != Body && other.BoneMergeTarget == Body ) _worn.Add( other );
-		_trace = Scene.Trace.IgnoreGameObjectHierarchy( GameObject.Root ).WithoutTags( Ignore );
+		_look = 0;
+		_root = null;
 		return true;
+	}
+
+	// Traces go by what is the creature itself, which is another once it has another parent.
+	private void Trace()
+	{
+		if ( _root.IsValid() && GameObject.Root == _root && GameObject.Parent == _parent && Self == _self ) return;
+		(_root, _parent, _self) = (GameObject.Root, GameObject.Parent, Self);
+		_trace = Scene.Trace.IgnoreGameObjectHierarchy( Own() ).WithoutTags( Ignore );
+	}
+
+	private GameObject Own()
+	{
+		if ( Self.IsValid() ) return Self;
+		for ( var on = GameObject; on.IsValid() && on != Scene; on = on.Parent )
+			if ( on.GetComponent<PlayerController>( true ).IsValid() || on.GetComponent<CharacterController>( true ).IsValid() || on.GetComponent<NavMeshAgent>( true ).IsValid() ) return on;
+		for ( var on = GameObject; on.IsValid() && on != Scene; on = on.Parent )
+			if ( on.IsPrefabInstanceRoot || on.GetComponent<Rigidbody>( true ).IsValid() ) return on;
+		var both = GameObject;
+		while ( both.Parent.IsValid() && both.Parent != Scene && both != Body.GameObject && !both.IsDescendant( Body.GameObject ) ) both = both.Parent;
+		return both;
+	}
+
+	private void Look()
+	{
+		var on = Body.GameObject;
+		if ( Time.Now < _look && Time.Now > _look - 2 * LookEvery && on.Children.Count == _children ) return;
+		// Not all of a crowd on the same frame.
+		_look = Time.Now + LookEvery * Game.Random.Float( 0.75f, 1.25f );
+		_children = on.Children.Count;
+		_worn.Clear();
+		_hung.Clear();
+		Worn( on );
+		// Parents first, so that what hangs on a hand is set after what hangs on its arm.
+		foreach ( var i in _order )
+			if ( Body.GetBoneObject( i ) is var bone && Carries( bone ) ) _hung.Add( new Hung { Object = bone, Bone = i, Local = global::Transform.Zero } );
+		var attachments = _model.Attachments.All;
+		for ( var i = 0; i < attachments.Count; i++ )
+			if ( attachments[i].Bone is { } at && Body.GetAttachmentObject( attachments[i] ) is var hook && Carries( hook ) ) _hung.Add( new Hung { Object = hook, Bone = at.Index, Local = attachments[i].LocalTransform } );
+	}
+
+	private void Worn( GameObject on )
+	{
+		for ( var i = 0; i < on.Children.Count; i++ )
+		{
+			var child = on.Children[i];
+			if ( !child.IsValid() || child.Flags.Contains( GameObjectFlags.Bone ) ) continue;
+			var other = child.GetComponent<SkinnedModelRenderer>( true );
+			if ( other.IsValid() && other.BoneMergeTarget == Body ) _worn.Add( other );
+			Worn( child );
+		}
+	}
+
+	// Whether anything but more bones is on a bone's object. One that physics or the game moves is left to them.
+	private static bool Carries( GameObject on )
+	{
+		if ( !on.IsValid() || (on.Flags & (GameObjectFlags.ProceduralBone | GameObjectFlags.PhysicsBone | GameObjectFlags.Absolute)) != 0 ) return false;
+		if ( on.Components.Count > 0 ) return true;
+		for ( var i = 0; i < on.Children.Count; i++ )
+			if ( on.Children[i].IsValid() && !on.Children[i].Flags.Contains( GameObjectFlags.Bone ) ) return true;
+		return false;
 	}
 
 	private static float Turn( float x ) => x - MathF.Floor( x );
@@ -454,6 +535,8 @@ public sealed class ToolgunWalk : Component
 			_known = false;
 			return;
 		}
+		Trace();
+		Look();
 		var root = model.Transform;
 		var size = root.UniformScale;
 		var dt = Time.Delta;
@@ -702,7 +785,7 @@ public sealed class ToolgunWalk : Component
 					{
 						(foot.Stage, foot.At, foot.Facing) = (Stage.Stands, foot.Land, foot.LandFacing);
 						standing++;
-						FootDown?.Invoke( limb.Leg, foot.At, foot.Surface );
+						Down( limb.Leg, foot.At, foot.Surface );
 						break;
 					}
 					var along = Key( _along, s );
@@ -717,11 +800,11 @@ public sealed class ToolgunWalk : Component
 					var place = frame.PointToWorld( home );
 					foot.At += (place - foot.At) * Toward( dt, 0.07f ) + _goes * dt + up * (_air * dt);
 					foot.Facing = Rotation.Slerp( foot.Facing, frame.Rotation, Toward( dt, 0.1f ) );
-					if ( flies || !feels || !Feel( place, up, height, out _ ) ) break;
-					// The ground is there again.
+					if ( flies || (feels && !Feel( place, up, height, out _ )) ) break;
+					// The ground is there again, or too far away to be looked for.
 					foot.Stage = Stage.Steps;
 					(foot.From, foot.FromFacing, foot.Since, foot.Takes, foot.Peak) = (foot.At, foot.Facing, 0, 0.08f, 0);
-					Aim( ref foot, frame, up, home, height, size, goesOn ? duty * cycle * 0.5f : 0, true, false );
+					Aim( ref foot, frame, up, home, height, size, goesOn ? duty * cycle * 0.5f : 0, feels, false );
 					break;
 				}
 			}
@@ -752,6 +835,19 @@ public sealed class ToolgunWalk : Component
 		{
 			_on = on;
 			if ( on.IsValid() ) _onWas = on.WorldTransform.WithScale( 1 );
+		}
+	}
+
+	// The game's own code, which may fail: the walk goes on.
+	private void Down( ToolgunWalkLeg leg, Vector3 at, Surface surface )
+	{
+		try
+		{
+			FootDown?.Invoke( leg, at, surface );
+		}
+		catch ( Exception e )
+		{
+			Log.Error( e, $"Walk: FootDown of {GameObject.Name} failed" );
 		}
 	}
 
@@ -964,7 +1060,10 @@ public sealed class ToolgunWalk : Component
 
 		for ( var i = 0; i < count; i++ ) model.SetBoneWorldTransform( i, _pose[i] );
 		foreach ( var worn in _worn )
-			if ( worn.IsValid() && worn.SceneModel.IsValid() ) worn.SceneModel.MergeBones( model );
+			if ( worn.IsValid() && worn.BoneMergeTarget == Body && worn.SceneModel.IsValid() ) worn.SceneModel.MergeBones( model );
+		// The engine has put these where the animation has them.
+		foreach ( var hung in _hung )
+			if ( hung.Object.IsValid() ) hung.Object.WorldTransform = _pose[hung.Bone].ToWorld( hung.Local );
 	}
 
 	// How far the neck has to turn up for what it carries to be so much higher, degrees.
@@ -1081,16 +1180,30 @@ public sealed class ToolgunWalkSystem : GameObjectSystem<ToolgunWalkSystem>
 		var eye = camera.WorldPosition;
 		for ( var i = All.Count - 1; i >= 0; i-- )
 		{
-			var walk = All[i];
-			if ( !walk.IsValid() || !walk.Body.IsValid() )
+			// What one of them does on a step may take others out.
+			if ( i >= All.Count || All[i] is not { IsValid: true } walk ) continue;
+			try
 			{
-				// Its renderer is found as it steps.
-				if ( walk.IsValid() ) walk.Step( 0, true );
-				continue;
+				Step( walk, view, eye );
 			}
-			// Its shadow may be seen when it is not.
-			var bounds = walk.Body.Bounds;
-			walk.Step( bounds.Center.Distance( eye ), view.IsInside( bounds.Grow( bounds.Size.Length ), true ) );
+			catch ( Exception e )
+			{
+				// One that fails is no reason for the others to stand still.
+				Log.Error( e, $"Walk: {walk.GameObject?.Name} failed" );
+			}
 		}
+	}
+
+	private static void Step( ToolgunWalk walk, Frustum view, Vector3 eye )
+	{
+		if ( !walk.Body.IsValid() )
+		{
+			// Its renderer is found as it steps.
+			walk.Step( 0, true );
+			return;
+		}
+		// Its shadow may be seen when it is not.
+		var bounds = walk.Body.Bounds;
+		walk.Step( bounds.Center.Distance( eye ), view.IsInside( bounds.Grow( bounds.Size.Length ), true ) );
 	}
 }

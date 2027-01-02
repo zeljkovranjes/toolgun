@@ -4,6 +4,7 @@ package adapters
 import "base:runtime"
 import "core:hash/xxhash"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
@@ -238,7 +239,27 @@ set_executable :: proc(path: string) -> bool {
 absolute_path :: proc(path: string, allocator: runtime.Allocator) -> string {
 	absolute, err := os.get_absolute_path(path, allocator)
 	if err != nil {
-		return strings.clone(path, allocator)
+		// What is not there yet: its folder as the system has it, which may be
+		// missing as well, and its name.
+		when ODIN_OS == .Windows {
+			SLASHES :: `\/`
+		} else {
+			SLASHES :: "/"
+		}
+		bare := strings.trim_right(path, SLASHES)
+		if bare == "" || bare == "." {
+			return strings.clone(path, allocator)
+		}
+		at := strings.last_index_any(bare, SLASHES)
+		folder := absolute_path(at < 0 ? "." : bare[:at + 1], context.temp_allocator)
+		switch name := bare[at + 1:]; name {
+		case ".":
+			return strings.clone(folder, allocator)
+		case "..":
+			return strings.clone(filepath.dir(folder), allocator)
+		case:
+			return strings.concatenate({strings.trim_right(folder, SLASHES), "/", name}, allocator)
+		}
 	}
 	if ODIN_OS == .Windows && len(absolute) > len(`C:\`) {
 		// Windows keeps a slash at the end, the others drop it.

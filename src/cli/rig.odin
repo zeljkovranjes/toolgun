@@ -20,6 +20,7 @@ import "../usecases"
 // fits them) unless --no-ragdoll; --ragdoll says so explicitly. With --sway
 // the loose bones it kept (a tail, hair, a skirt) get bodies and soft joints
 // there too (as toolgun sway finds them).
+// --picture FILE.png draws the bones in the mesh with their names.
 // --strip-rig detects joints and solves weights from the mesh alone.
 // --up says which way of the file is up: auto finds it, keep turns nothing.
 // --joint-volume fits the elbow and knee helpers on a newly solved skin.
@@ -80,7 +81,7 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		append(&points, p)
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"profile", "facing", "up", "template", "save-template", "fingers", "centerline", "pose", "engine", "model"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "z-up", "strip-rig", "drop-extra-bones", "new-skin", "joint-volume", "gmod-compat", "extract", "fbx", "glb", "vmdl"})
+	parsed, error, ok := parse_arguments(rest[:], {"profile", "facing", "up", "template", "save-template", "fingers", "centerline", "pose", "engine", "model", "picture"}, 1, {"json", "timing", "hand-prior", "exact", "ragdoll", "no-ragdoll", "sway", "allow-deformation-errors", "meshopt", "match-height", "z-up", "strip-rig", "drop-extra-bones", "new-skin", "joint-volume", "gmod-compat", "extract", "fbx", "glb", "vmdl"}, others = {"point", "to", "attach", "add-bone", "remove-bone"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -171,13 +172,9 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 			return usage_error("Armature edits need a creature profile or --profile existing.")
 		}
 	} else {
-		for k in domain.Creature_Kind {
-			if strings.equal_fold(profile_word, domain.CREATURE_IDS[k]) {
-				request.creature = k
-			}
-		}
+		request.creature, _ = presenters.rig_creature_from_cli(profile_word)
 		if request.creature == .None {
-			return usage_error(fmt.tprintf("unknown profile '%s': use citizen, human-male, human-female or auto; see 'toolgun rig --help' for the creatures", profile_word))
+			return usage_error(unknown_word("profile", profile_word, presenters.rig_profile_words(context.temp_allocator), every = true))
 		}
 		if request.creature == .Existing && request.strip_rig {
 			return usage_error("Cannot edit a skeleton and strip it in the same run.")
@@ -351,6 +348,12 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 		}
 	}
+	picture, drawn := parsed.flags["picture"]
+	if drawn {
+		if problem := usecases.rig_picture(s, w, picture); problem != "" {
+			return failure(problem)
+		}
+	}
 	_, timing := parsed.flags["timing"]
 	if _, as_json := parsed.flags["json"]; as_json {
 		fmt.println(rig_json(w, result.timings, saved[:], missing[:], export_error))
@@ -370,6 +373,17 @@ rig_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		for line in ragdolls {
 			fmt.println(line)
+		}
+		if known && !domain.rig_report_passed(rig.report) {
+			if looks, look_error := usecases.rig_looks(s, request.path, engine_path); look_error == "" && !looks.person {
+				fmt.println("This does not look like a person: try --profile auto, or the animal's (toolgun rig --help lists them).")
+			}
+		}
+		if drawn {
+			fmt.printfln("Picture of the bones: %s", picture)
+		}
+		if len(exports) == 0 && request.save_template == "" {
+			fmt.println("Nothing saved: add --to NEW.vmdl.")
 		}
 	}
 	if export_error != "" {

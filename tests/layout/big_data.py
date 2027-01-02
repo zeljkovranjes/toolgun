@@ -88,7 +88,9 @@ def main():
     frames = lambda clip: doc["accessors"][doc["animations"][clip]["samplers"][0]["input"]]["count"]
     clips = [doc["animations"][i] for i in sorted(range(len(doc["animations"])), key=frames)[:3]]
     for count in (0, 1, 50, 2000):
-        doc["animations"] = [dict(clips[i % len(clips)], name=name(i)) for i in range(count)]
+        # Of very many only what a few bones do, or the file is a gigabyte once read.
+        few = lambda clip: dict(clip, channels=clip["channels"][:6], samplers=clip["samplers"][:max(c["sampler"] for c in clip["channels"][:6]) + 1])
+        doc["animations"] = [dict(few(clips[i % len(clips)]) if count > 50 else clips[i % len(clips)], name=name(i)) for i in range(count)]
         if not count:
             del doc["animations"]
         write_glb("%s/clips_%d.glb" % (out, count), doc, binary)

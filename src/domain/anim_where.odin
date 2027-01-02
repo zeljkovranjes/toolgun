@@ -43,7 +43,7 @@ anim_finding_bones :: proc(body: Anim_Body, f: Anim_Finding, allocator := contex
 	marked = make([]bool, len(body.skeleton.bones), allocator)
 	at = -1
 	switch f.kind {
-	case .Shake, .Jolt, .Floor, .Seam, .Join:
+	case .Shake, .Jolt, .Flip, .Floor, .Seam, .Join:
 		for b, i in body.skeleton.bones {
 			if b.name == f.part {
 				marked[i], at = true, i

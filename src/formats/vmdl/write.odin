@@ -39,7 +39,20 @@ Anim_Entry :: struct {
 	// A Prefab pulling in this ModelDoc file's nodes instead (name and the
 	// rest unused).
 	prefab:         string,
+	// Which of Toolgun's commands made it, for a later run of that to know it
+	// by; "" for a clip that is the user's from then on. ModelDoc shows a note
+	// and the compiler passes over it.
+	note:           string,
+	// The model lists an AnimFile of this name that has this note: it plays the
+	// new file, and what the user set on it stays.
+	remade:         bool,
+	// The model lists an AnimFile of this name that plays the new file, all of
+	// it, from now on: everything else on it stays.
+	swapped:        bool,
 }
+
+// What the note of a clip Toolgun made begins with.
+MADE_NOTE :: "made by toolgun: "
 
 // Root motion taken out of a clip and given to the graph (ModelDoc's
 // ExtractMotion, an AnimGraph2 clip's m_bExtractMotion): from bone ("" for
@@ -281,7 +294,8 @@ write_model :: proc(m: New_Model, allocator := context.allocator) -> string {
 
 // A model's text with clips added to its own AnimationList (made at the end
 // of its root's children when it has none): before the list's end, or for
-// the entry named replace, in that AnimFile's place. Every other byte stays.
+// the entry named replace, in that AnimFile's place, or into the AnimFile an
+// earlier run made. Every other byte stays.
 // error says what stood in the way; nothing is changed then.
 splice_animations :: proc(text: string, entries: []Anim_Entry, replace: string, root_bone: string, allocator := context.allocator) -> (result: string, error: string) {
 	context.allocator = allocator
@@ -319,6 +333,18 @@ splice_animations :: proc(text: string, entries: []Anim_Entry, replace: string, 
 	added := make([dynamic]Anim_Entry, 0, len(entries), context.temp_allocator)
 	for e in entries {
 		if replace != "" && strings.equal_fold(e.name, replace) {
+			continue
+		}
+		if e.remade || e.swapped {
+			span: [2]int
+			ok := list_at >= 0
+			if ok {
+				span, ok = find_anim_file(text, list_items[list_at], e.name)
+			}
+			if !ok {
+				return "", strings.concatenate({"VMDL: it lists no AnimFile named ", e.name, " of its own"})
+			}
+			append(&edits, Edit{span[0], span[1], e.swapped ? swapped(text[span[0]:span[1]], e.source) : remade(text[span[0]:span[1]], e, newline)})
 			continue
 		}
 		append(&added, e)
@@ -387,12 +413,53 @@ splice_animations :: proc(text: string, entries: []Anim_Entry, replace: string, 
 	return apply(text, edits[:]), ""
 }
 
+// An AnimFile an earlier run made, playing what this one did: its file, and the
+// children that came with it.
+@(private = "file")
+remade :: proc(text: string, a: Anim_Entry, newline: string) -> string {
+	a := a
+	return with_children(with_members(text, {{"source_filename", quoted(a.source)}}), a.note, has_note, has_children(a), newline, proc(w: ^Writer, data: rawptr) {
+		anim_children(w, (^Anim_Entry)(data)^)
+	}, &a)
+}
+
+// An AnimFile playing other frames in place of its own, which were cut, turned
+// round or given their rate as it was read: the new ones have that in them.
+@(private = "file")
+swapped :: proc(text, source: string) -> string {
+	return with_members(text, {{"source_filename", quoted(source)}, {"start_frame", "-1"}, {"end_frame", "-1"}, {"framerate", "-1"}, {"take", "0"}, {"reverse", "false"}})
+}
+
+@(private = "file")
+quoted :: proc(value: string) -> string {
+	w := Writer{b = strings.builder_make(context.temp_allocator)}
+	quoted_value(&w, value)
+	return strings.to_string(w.b)
+}
+
+// A node's text with the members it has of these names given other values.
+@(private = "file")
+with_members :: proc(text: string, members: [][2]string) -> string {
+	node, _ := kv3.parse(text, context.temp_allocator)
+	edits := make([dynamic]Edit, context.temp_allocator)
+	for m in members {
+		if _, member, has := member_of(node, m[0]); has {
+			if start, end, ok := kv3.member_span(text, member); ok {
+				append(&edits, Edit{start, end, m[1]})
+			}
+		}
+	}
+	return apply(text, edits[:], context.temp_allocator)
+}
+
 // The names of the AnimFiles and other named nodes a model's own text lists
 // in its AnimationList (prefabs it pulls in not included), and whether each is
 // an AnimFile.
 Listed_Node :: struct {
 	name:      string,
 	class:     string,
+	note:      string,
+	source:    string,
 }
 
 listed_animations :: proc(text: string, allocator := context.allocator) -> (nodes: []Listed_Node, error: string) {
@@ -415,7 +482,7 @@ collect_named :: proc(items: kv3.Array, out: ^[dynamic]Listed_Node, allocator :=
 	for item in items {
 		class := kv3.get_string(item, "_class")
 		if name := kv3.get_string(item, "name"); name != "" {
-			append(out, Listed_Node{strings.clone(name, allocator), strings.clone(class, allocator)})
+			append(out, Listed_Node{strings.clone(name, allocator), strings.clone(class, allocator), strings.clone(kv3.get_string(item, "note"), allocator), strings.clone(kv3.get_string(item, "source_filename"), allocator)})
 		}
 		if class == "Folder" {
 			collect_named(kv3.get_array(item, "children"), out, allocator)
@@ -1081,6 +1148,9 @@ anim_file :: proc(w: ^Writer, a: Anim_Entry, root_bone: string, last_comma := tr
 		number(w, "frame_rate", 30)
 	case:
 		str_member(w, "_class", "AnimFile")
+		if a.note != "" {
+			str_member(w, "note", a.note)
+		}
 		str_member(w, "name", a.name)
 		anim_file_fields(w, a)
 	}
@@ -1095,7 +1165,11 @@ anim_file :: proc(w: ^Writer, a: Anim_Entry, root_bone: string, last_comma := tr
 
 @(private)
 anim_file_fields :: proc(w: ^Writer, a: Anim_Entry) {
-	anim_children(w, a)
+	if has_children(a) {
+		open_array(w, "children")
+		anim_children(w, a)
+		close_array(w)
+	}
 	str_member(w, "activity_name", "")
 	number(w, "activity_weight", 1)
 	str_member(w, "weight_list_name", "")
@@ -1117,16 +1191,17 @@ anim_file_fields :: proc(w: ^Writer, a: Anim_Entry) {
 	boolean(w, "reverse", false)
 }
 
+@(private = "file")
+has_children :: proc(a: Anim_Entry) -> bool {
+	return a.extract_motion.bone != "" || len(a.footsteps) > 0 || a.subtract != "" || len(a.add_layers) > 0
+}
+
 // An AnimFile's children, as stock clips list them: the delta's subtraction
 // and layers, motion extraction, then a footstep event (AnimEvent) per foot
-// coming down. None: no children list.
-@(private)
+// coming down.
+@(private = "file")
 anim_children :: proc(w: ^Writer, a: Anim_Entry) {
 	e := a.extract_motion
-	if e.bone == "" && len(a.footsteps) == 0 && a.subtract == "" && len(a.add_layers) == 0 {
-		return
-	}
-	open_array(w, "children")
 	if a.subtract != "" {
 		open_object(w, "")
 		str_member(w, "_class", "AnimSubtract")
@@ -1143,6 +1218,9 @@ anim_children :: proc(w: ^Writer, a: Anim_Entry) {
 	if e.bone != "" {
 		open_object(w, "")
 		str_member(w, "_class", "ExtractMotion")
+		if a.note != "" {
+			str_member(w, "note", a.note)
+		}
 		boolean(w, "extract_tx", e.tx)
 		boolean(w, "extract_ty", e.ty)
 		boolean(w, "extract_tz", e.tz)
@@ -1154,9 +1232,8 @@ anim_children :: proc(w: ^Writer, a: Anim_Entry) {
 		close_object(w, true)
 	}
 	for f in a.footsteps {
-		footstep_node(w, f)
+		footstep_node(w, f, a.note != "" ? a.note : OWN_EVENT_NOTE)
 	}
-	close_array(w)
 }
 
 @(private)

@@ -60,7 +60,7 @@ mdl_character :: proc(s: Services, path: string, data: []byte, strip: bool) -> (
 	if error != "" {return}
 	if len(scene.meshes) == 0 {return {}, MDL_COMPANIONS}
 	c.name, c.source_path = filepath.stem(path), path
-	c.source_up_axis, c.source_unit_cm = 2, 2.54
+	c.source_up_axis, c.source_unit_cm, c.source_unit_stated = 2, 2.54, true
 	c.meshes = make([]model.Corner_Mesh, len(scene.meshes))
 	c.variants, error = mdl.read_variants(data, len(scene.meshes), len(scene.materials))
 	if error != "" {return}

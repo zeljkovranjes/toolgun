@@ -1,9 +1,8 @@
-// A file read by any reader made ready for any writer: Y up, centimetres,
+// A file read by any reader made ready for any writer: Y up, +Z front, centimetres,
 // bones with no scale of their own at rest, and names each used once.
 package domain
 
 import "core:fmt"
-import "core:math"
 import "core:math/linalg"
 import "core:strings"
 
@@ -49,18 +48,33 @@ Converted :: struct {
 	renamed:   int,
 }
 
+// The turn that stands a file with Y up and its front on +Z.
+y_up_turn :: proc(skeleton: model.Skeleton) -> quaternion128 {
+	up, front: [3]f32
+	switch skeleton.up_axis {
+	case .X:
+		up, front = {1, 0, 0}, {0, 0, 1}
+	case .Y:
+		up, front = {0, 1, 0}, {0, 0, 1}
+	case .Z:
+		up, front = {0, 0, 1}, {0, -1, 0}
+	}
+	if skeleton.front != 0 {
+		front = skeleton.front
+	}
+	side := linalg.cross(up, front)
+	return linalg.quaternion_from_matrix3_f32(matrix[3, 3]f32{
+		side.x, side.y, side.z,
+		up.x, up.y, up.z,
+		front.x, front.y, front.z,
+	})
+}
+
 // Everything allocated is the caller's. The morph tracks and names of the
 // clips are shared with them.
 convert_scene :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, clips: []model.Clip, name: string, allocator := context.allocator) -> (out: Converted, error: string) {
 	context.allocator = allocator
-	turn: quaternion128 = 1
-	switch skeleton.up_axis {
-	case .Y:
-	case .Z:
-		turn = linalg.quaternion_angle_axis_f32(-math.PI / 2, {1, 0, 0})
-	case .X:
-		turn = linalg.quaternion_angle_axis_f32(math.PI / 2, {0, 0, 1})
-	}
+	turn := y_up_turn(skeleton)
 	unit := (skeleton.unit_meters > 0 ? skeleton.unit_meters : 0.01) * 100
 	n := len(skeleton.bones)
 
@@ -80,11 +94,12 @@ convert_scene :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, clips: []m
 		bones[i] = {
 			name   = convert_name(&names, b.name, "bone", &out.renamed),
 			parent = b.parent,
-			rest   = b.parent < 0 ? world[i] : model.transform_mul(model.transform_inverse(world[b.parent]), world[i]),
+			holder = b.holder,
+			rest   = b.parent < 0 ? world[i] : model.transform_under(world[b.parent], world[i]),
 		}
 		bones[i].rest.rotation = linalg.normalize(bones[i].rest.rotation)
 		bones[i].rest.scale = 1
-		rig_bones[i] = {name = bones[i].name, parent = b.parent, position = world[i].translation, rotation = world[i].rotation, deform = true}
+		rig_bones[i] = {name = bones[i].name, parent = b.parent, position = world[i].translation, rotation = world[i].rotation, deform = true, holder = b.holder}
 	}
 	out.skeleton = {bones = bones, up_axis = .Y, unit_meters = 0.01, unit_stated = true}
 	out.rig.bones = rig_bones
@@ -112,7 +127,7 @@ convert_scene :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, clips: []m
 				p := model.Transform{model.rotate(turn, posed[i].translation) * unit, turn * posed[i].rotation, ratio}
 				world[i] = p
 				if b.parent >= 0 {
-					p = model.transform_mul(model.transform_inverse(world[b.parent]), p)
+					p = model.transform_under(world[b.parent], p)
 				}
 				c.translations[at], c.rotations[at], c.scales[at] = p.translation, linalg.normalize(p.rotation), p.scale
 				// Told apart from the rest only where they differ.
@@ -127,13 +142,21 @@ convert_scene :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, clips: []m
 	}
 
 	out.character.name = name
-	out.character.source_up_axis, out.character.source_unit_cm = 1, 1
+	out.character.source_up_axis, out.character.source_unit_cm, out.character.source_unit_stated = 1, 1, true
 	out.character.meshes = make([]Rig_Mesh_Part, len(meshes))
 	out.rig.weights = make(Rig_Weights, len(meshes))
 	clear(&names)
 	unused: int
 	for m, i in meshes {
 		out.character.meshes[i], out.rig.weights[i] = convert_mesh(m, turn, unit, n)
+		for row in out.rig.weights[i] {
+			for influence in row {
+				// A mesh that hangs from it needs a bone there.
+				for k := int(influence.bone); k >= 0 && bones[k].holder; k = bones[k].parent {
+					bones[k].holder, rig_bones[k].holder = false, false
+				}
+			}
+		}
 		out.character.meshes[i].name = convert_name(&names, m.name, "mesh", &unused)
 	}
 	return out, ""

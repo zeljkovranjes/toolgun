@@ -158,7 +158,7 @@ export_skeleton :: proc(rig: domain.Arm_Skeleton, space: Export_Space, allocator
 	bones := make([]model.Bone, len(rig.bones), allocator)
 	for b, i in rig.bones {
 		x := export_local(space, b.rest, b.parent < 0)
-		bones[i] = {b.name, b.parent, {x.pos, x.rot, {1, 1, 1}}}
+		bones[i] = {name = b.name, parent = b.parent, rest = {x.pos, x.rot, {1, 1, 1}}}
 	}
 	return {bones = bones, up_axis = .Z, unit_meters = 0.01, unit_stated = true}
 }
@@ -752,7 +752,7 @@ arm_export :: proc(s: Services, request: Arm_Convert_Request, target: ^Arm_Targe
 	}
 	// The model last: its dependencies first.
 	arm_put_text(&files, absolute, vmdl_text)
-	backup, commit_error := arm_commit(s, files.outputs[:], absolute, existing, request.backup, existing_bytes)
+	backup, commit_error := arm_commit(s, files.outputs[:], absolute, existing, request.backup)
 	if commit_error != "" {
 		return {}, fail("operation_failed", commit_error)
 	}
@@ -799,7 +799,7 @@ arm_meta :: proc(f: ^Arm_Files, assets, asset: string) -> string {
 // Writes every output, the model last, backing the model up first; on a
 // failure every file is put back as it was.
 @(private)
-arm_commit :: proc(s: Services, outputs: []Arm_Output, model_file: string, existing, backup: bool, existing_bytes: []byte) -> (backup_file: string, error: string) {
+arm_commit :: proc(s: Services, outputs: []Arm_Output, model_file: string, existing, backup: bool) -> (backup_file: string, error: string) {
 	Previous :: struct {
 		path:   string,
 		data:   []byte,
@@ -807,8 +807,8 @@ arm_commit :: proc(s: Services, outputs: []Arm_Output, model_file: string, exist
 	}
 	previous := make([dynamic]Previous, context.temp_allocator)
 	if existing && backup {
-		backup_file = fmt.aprintf("%s.%s.bak", model_file, arm_guid(backup_stamp(), context.temp_allocator))
-		if !write_bytes(s, backup_file, existing_bytes) {
+		backup_file = backup_path(s, model_file, backup_stamp())
+		if !s.files.copy_file(model_file, backup_file) {
 			return "", fmt.aprintf("cannot write the backup %s", backup_file)
 		}
 	}

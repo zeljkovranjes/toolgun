@@ -802,6 +802,15 @@ weigh_findings :: proc(body: Anim_Body, take: Anim_Take, report: Anim_Weigh_Repo
 					worst = f
 				}
 			}
+			// What is missing is summed over the time a body tips in: where its
+			// weight is farthest out within that is where it falls from.
+			farthest := worst
+			around := max(int(math.round(TIPS / 2 * math.sqrt(body.size * body.meters / ANIM_GRAVITY) * take.clip.fps)), 1)
+			for f in max(run.first - around, 0) ..= min(run.last + around, take.clip.frames - 1) {
+				if !report.air[f] && report.inside[f] < report.inside[farthest] {
+					farthest = f
+				}
+			}
 			append(&found, Anim_Finding {
 				kind     = .Balance,
 				severity = .Warning,
@@ -812,6 +821,7 @@ weigh_findings :: proc(body: Anim_Body, take: Anim_Take, report: Anim_Weigh_Repo
 				frame    = f32(worst),
 				value    = report.lack[worst],
 				limit    = limits.balance,
+				tips     = anim_tips(body, report, farthest),
 			})
 		}
 	}
@@ -835,20 +845,72 @@ weigh_findings :: proc(body: Anim_Body, take: Anim_Take, report: Anim_Weigh_Repo
 	return found[:]
 }
 
-// What stands on a frame, by name: "left, right", or the body.
+// Which way the body tips on a frame, and what would hold it.
+@(private = "file")
+anim_tips :: proc(body: Anim_Body, report: Anim_Weigh_Report, f: int) -> (tips: Anim_Tips) {
+	at := report.pressed[f]
+	touches := report.support[f]
+	if report.inside[f] >= 0 || len(touches) == 0 {
+		return
+	}
+	a, b := anim_ground_axes(body)
+	most := min(f32)
+	for s in 0 ..< EDGES {
+		sin, cos := math.sincos(f32(s) * math.TAU / EDGES)
+		way := a * cos + b * sin
+		edge := min(f32)
+		for t in touches {
+			edge = max(edge, linalg.dot(t.at, way))
+		}
+		if over := linalg.dot(at, way) - edge; over > most {
+			most = over
+			tips.ahead = over * cos
+			// b is to the left or to the right, as the model has its hands.
+			tips.left = over * sin * (linalg.dot(b, body.profile.left) < 0 ? -1 : 1)
+		}
+	}
+	tips.frame = f
+	tips.ahead, tips.left = anim_mm(body, tips.ahead), anim_mm(body, tips.left)
+	// The weight itself presses right under it. What the motion adds goes with
+	// the square of how fast it is.
+	up := body.profile.up
+	under := report.centre[f] + up * linalg.dot(at - report.centre[f], up)
+	if anim_inside(body, touches, under) <= 0 {
+		return
+	}
+	low, high := f32(0), f32(1)
+	for _ in 0 ..< 12 {
+		middle := (low + high) / 2
+		if anim_inside(body, touches, under + (at - under) * middle) >= 0 {
+			low = middle
+		} else {
+			high = middle
+		}
+	}
+	tips.slower = 1 / math.sqrt(max(low, 1e-4))
+	return
+}
+
+// What stands on a frame, by name: "left foot, right foot", or the body.
 @(private = "file")
 anim_support_name :: proc(body: Anim_Body, touches: []Anim_Touch, allocator := context.allocator) -> string {
 	names := make([dynamic]string, context.temp_allocator)
 	for t in touches {
 		name := "body"
 		if t.limb >= len(body.feet) {
-			name = body.hands[t.limb - len(body.feet)].slot
+			name = anim_end_name(body.hands[t.limb - len(body.feet)].slot, "hand")
 		} else if t.limb >= 0 {
-			name = body.feet[t.limb].slot
+			name = anim_end_name(body.feet[t.limb].slot, "foot")
 		}
 		if !slice.contains(names[:], name) {
 			append(&names, name)
 		}
 	}
 	return strings.join(names[:], ", ", allocator)
+}
+
+// "left" is the left foot; "foot_2" says it already.
+@(private = "file")
+anim_end_name :: proc(slot, what: string) -> string {
+	return strings.contains(slot, what) ? slot : strings.concatenate({slot, " ", what}, context.temp_allocator)
 }

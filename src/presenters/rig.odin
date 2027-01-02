@@ -45,6 +45,20 @@ rig_profile_from_cli :: proc(name: string) -> (kind: domain.Rig_Profile_Kind, ok
 	return {}, false
 }
 
+// Every name --profile takes.
+rig_profile_words :: proc(allocator := context.allocator) -> []string {
+	words := make([dynamic]string, allocator)
+	for info in RIG_PROFILES {
+		append(&words, info.cli)
+	}
+	for id in domain.CREATURE_IDS {
+		if id != "" {
+			append(&words, id)
+		}
+	}
+	return words[:]
+}
+
 rig_creature_label :: proc(kind: domain.Creature_Kind) -> string {
 	if kind == .None {
 		return "Human"

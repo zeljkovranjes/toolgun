@@ -530,7 +530,7 @@ arms_name :: proc(key: string) -> bool {
 model_body :: proc(skeleton: ac.Compiled_Skeleton, presets: []domain.Preset) -> domain.Skeleton_Body {
 	bones := make([]model.Bone, len(skeleton.bones), context.temp_allocator)
 	for b, i in skeleton.bones {
-		bones[i] = {b.name, b.parent, {b.position, b.rotation, 1}}
+		bones[i] = {name = b.name, parent = b.parent, rest = {b.position, b.rotation, 1}}
 	}
 	return domain.skeleton_body({bones = bones, up_axis = .Z, unit_meters = domain.INCH_METERS, unit_stated = true}, skeleton.drawn, presets)
 }

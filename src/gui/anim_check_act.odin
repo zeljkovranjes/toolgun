@@ -185,7 +185,18 @@ anim_weight_panel :: proc(a: ^Anim_Acts) {
 		muted(fmt.tprintf("Not weighed: %s", m.before.skipped), SIZE_SMALL)
 		return
 	case !m.changed:
-		muted(len(m.before.findings) == 0 ? "Its weight is right as it is." : "No better pose was found near the drawn one.", SIZE_SMALL)
+		if m.kept == .None {
+			muted(len(m.before.findings) == 0 ? "Its weight is right as it is." : "No better pose was found near the drawn one.", SIZE_SMALL)
+			return
+		}
+		muted(fmt.tprintf("Left as it was drawn: %s.", presenters.balance_kept_text(m.kept)), SIZE_SMALL)
+		for f, i in m.worse {
+			if i == 3 {
+				muted(fmt.tprintf("and %d more", len(m.worse) - i), SIZE_SMALL)
+				break
+			}
+			muted(presenters.anim_finding_text(f, m.clip.fps), SIZE_SMALL)
+		}
 		return
 	}
 	if segmented("anim-see", {"Drawn", "Mended"}, &a.see) {
@@ -478,7 +489,15 @@ anim_act_run :: proc(job: ^Job, s: usecases.Services) {
 			job.error = note
 			return
 		}
-		j.mended = domain.anim_balance(session.body, take, j.load != "" ? loads[:] : nil, {j.strength})
+		// It has to go on joining the clips it joins.
+		joined: [][]int
+		if len(domain.anim_weight(session.body, take, j.load != "" ? loads[:] : nil, context.temp_allocator).findings) > 0 {
+			reader: usecases.Anim_Reader
+			usecases.anim_reader_start(&reader, s, session, {j.clip}, allocator = context.temp_allocator)
+			defer usecases.anim_reader_end(&reader)
+			joined = usecases.anim_joined_frames(&reader, context.temp_allocator)
+		}
+		j.mended = domain.anim_balance(session.body, take, j.load != "" ? loads[:] : nil, {j.strength}, joined = joined == nil ? nil : joined[j.clip])
 		j.take = domain.anim_take(session.body, j.mended.clip, take.loops)
 		j.balance = anim_balance(session.body, j.mended.after)
 		job.ok = true

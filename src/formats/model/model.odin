@@ -31,11 +31,16 @@ Bone :: struct {
 	parent: int,
 	// The rest (bind) pose, local to the parent. A skinned mesh is in this pose.
 	rest:   Transform,
+	// Not a bone in its file, only what bones hang from (an armature).
+	holder: bool,
 }
 
 Skeleton :: struct {
 	bones:       []Bone,
 	up_axis:     Up_Axis,
+	// The way a file says its front is, when it is not the usual one for its
+	// up axis (+Z, or -Y for Z up); else 0.
+	front:       [3]f32,
 	// How long one unit is in metres: 0.01 for centimetres, 0.0254 for s&box's
 	// inches; 0 when the file does not say.
 	unit_meters: f32,
@@ -176,6 +181,8 @@ Clip :: struct {
 	scales:       [][3]f32,
 	// The morphs the clip moves; empty where a reader does not take them.
 	morphs:       []Morph_Track,
+	// Copied onto the body it was made on: it stands and ends as it was made.
+	copied:       bool,
 }
 
 // A morph's weight in every frame of a clip, by its mesh and place there.
@@ -221,6 +228,18 @@ transform_inverse :: proc(t: Transform) -> Transform {
 	inverse_rotation := conj(t.rotation)
 	inverse_scale := [3]f32{safe_inverse(t.scale.x), safe_inverse(t.scale.y), safe_inverse(t.scale.z)}
 	return {translation = -(inverse_scale * rotate(inverse_rotation, t.translation)), rotation = inverse_rotation, scale = inverse_scale}
+}
+
+// Where world is under parent, both of them in model space: what transform_mul
+// puts together, for any scale.
+transform_under :: proc(parent, world: Transform) -> Transform {
+	back := conj(parent.rotation)
+	shrink := [3]f32{safe_inverse(parent.scale.x), safe_inverse(parent.scale.y), safe_inverse(parent.scale.z)}
+	return {
+		translation = shrink * rotate(back, world.translation - parent.translation),
+		rotation = back * world.rotation,
+		scale = shrink * world.scale,
+	}
 }
 
 transform_point :: proc(t: Transform, p: [3]f32) -> [3]f32 {

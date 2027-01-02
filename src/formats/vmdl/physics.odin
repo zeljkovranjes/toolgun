@@ -60,6 +60,9 @@ Physics_Shape :: struct {
 	name:       string,
 	// The Folder it is written in ("" for none).
 	folder:     string,
+	// Which of the prefabs in the model's own shape list brings it, counted
+	// from 1; 0 for none (own_shapes).
+	prefab:     int,
 }
 
 Physics_Mesh_Class :: enum u8 {
@@ -105,6 +108,8 @@ Physics_Mesh :: struct {
 	translation:        [3]f32,
 	exceptions:         []string,
 	exclude_by_default: bool,
+	// As a Physics_Shape's.
+	prefab:             int,
 }
 
 Physics_Joint_Class :: enum u8 {
@@ -357,14 +362,38 @@ own_shapes :: proc(text: string, loader: Loader, allocator := context.allocator)
 		loader = loader,
 		scale  = 1,
 	}
+	walk :: proc(r: ^Reading, list: kv3.Value, prefabs: ^int) {
+		for c in kv3.get_array(list, "children") {
+			switch kv3.get_string(c, "_class") {
+			case "Folder":
+				if is_disabled(c) {
+					continue
+				}
+				saved := r.physics.folder
+				r.physics.folder = kv3.get_string(c, "name")
+				walk(r, c, prefabs)
+				r.physics.folder = saved
+			case "Prefab":
+				prefabs^ += 1
+				shapes, meshes := len(r.physics.shapes), len(r.physics.meshes)
+				visit(r, c, 0)
+				for &s in r.physics.shapes[shapes:] {
+					s.prefab = prefabs^
+				}
+				for &m in r.physics.meshes[meshes:] {
+					m.prefab = prefabs^
+				}
+			case:
+				visit(r, c, 0)
+			}
+		}
+	}
 	for child in kv3.get_array(kv3.get(root, "rootNode"), "children") {
-		if kv3.get_string(child, "_class") != PHYSICS_LIST_CLASS[.Shapes] || is_disabled(child) {
-			continue
+		if kv3.get_string(child, "_class") == PHYSICS_LIST_CLASS[.Shapes] && !is_disabled(child) {
+			prefabs := 0
+			walk(&r, child, &prefabs)
+			break
 		}
-		for c in kv3.get_array(child, "children") {
-			visit(&r, c, 0)
-		}
-		break
 	}
 	return {shapes = r.physics.shapes[:], meshes = r.physics.meshes[:]}, ""
 }
@@ -617,13 +646,34 @@ shape_kept :: proc(name: string, keep: []string) -> bool {
 
 // text with the shapes in its PhysicsShapeList replaced by physics', but for
 // those whose name has one of keep's words: they stay byte for byte, in the
-// folders they are in.
-splice_shapes :: proc(text: string, physics: Physics, keep: []string, allocator := context.allocator) -> (result: string, error: string) {
+// folders they are in. A prefab stays whole when a shape in it is kept; loader
+// reads it.
+splice_shapes :: proc(text: string, physics: Physics, keep: []string, loader: Loader, allocator := context.allocator) -> (result: string, error: string) {
 	LOST :: "VMDL: a physics list's children cannot be located"
 	Walk :: struct {
-		text:  string,
-		keep:  []string,
-		edits: [dynamic]Edit,
+		text:   string,
+		keep:   []string,
+		loader: Loader,
+		edits:  [dynamic]Edit,
+	}
+	prefab_kept :: proc(w: ^Walk, prefab: kv3.Value) -> bool {
+		context.allocator = context.temp_allocator
+		r := Reading {
+			loader = w.loader,
+			scale  = 1,
+		}
+		visit(&r, prefab, 0)
+		for s in r.physics.shapes {
+			if shape_kept(s.name, w.keep) {
+				return true
+			}
+		}
+		for m in r.physics.meshes {
+			if shape_kept(m.name, w.keep) {
+				return true
+			}
+		}
+		return false
 	}
 	walk :: proc(w: ^Walk, list: kv3.Value) -> (kept: int, ok: bool) {
 		children, member, has := member_of(list, "children")
@@ -640,7 +690,8 @@ splice_shapes :: proc(text: string, physics: Physics, keep: []string, allocator 
 			return 0, false
 		}
 		for item, i in items {
-			if kv3.get_string(item, "_class") == "Folder" {
+			switch kv3.get_string(item, "_class") {
+			case "Folder":
 				before := len(w.edits)
 				inner := walk(w, item) or_return
 				if inner > 0 {
@@ -649,9 +700,16 @@ splice_shapes :: proc(text: string, physics: Physics, keep: []string, allocator 
 				}
 				// Nothing in it stays: the folder goes whole.
 				resize(&w.edits, before)
-			} else if shape_kept(kv3.get_string(item, "name"), w.keep) {
-				kept += 1
-				continue
+			case "Prefab":
+				if prefab_kept(w, item) {
+					kept += 1
+					continue
+				}
+			case:
+				if shape_kept(kv3.get_string(item, "name"), w.keep) {
+					kept += 1
+					continue
+				}
 			}
 			append(&w.edits, removal(w.text, spans[i]))
 		}
@@ -670,9 +728,10 @@ splice_shapes :: proc(text: string, physics: Physics, keep: []string, allocator 
 		return nil, false, ""
 	}
 	w := Walk {
-		text  = text,
-		keep  = keep,
-		edits = make([dynamic]Edit, context.temp_allocator),
+		text   = text,
+		keep   = keep,
+		loader = loader,
+		edits  = make([dynamic]Edit, context.temp_allocator),
 	}
 	list, found, read_error := list_of(text)
 	if read_error != "" {

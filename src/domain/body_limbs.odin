@@ -6,7 +6,7 @@ import "core:math/linalg"
 import "core:slice"
 import "core:strings"
 
-// A body's limbs under plain names ("front-left leg", "claw-1-right",
+// A body's limbs under plain names ("front-left leg", "right wing",
 // "tail"), read off its profile: what the ragdoll gives joints that suit
 // them, Gibs cuts at and calls its parts by, and a game finds in
 // NAME.limbs.json. No animal is known here; what is found can be corrected.
@@ -539,8 +539,8 @@ limb_grips :: proc(rig: Rig, skin: Limb_Skin, limb: Named_Limb) -> []Limb_Grip {
 	return nil
 }
 
-// "front-left leg", "leg-2-right", "left claw", "wing-right", "tail"; what is
-// none of these goes by its bone.
+// "front-left leg", "left claw", "right wing", "tail", as the checks of clips
+// call them; what is none of these goes by its bone.
 @(private = "file")
 limb_plain_name :: proc(skeleton: Skeleton, limb: Named_Limb, slot: string) -> string {
 	word := limb.claw ? "claw" : LIMB_KIND_NAMES[limb.kind]
@@ -567,8 +567,6 @@ limb_plain_name :: proc(skeleton: Skeleton, limb: Named_Limb, slot: string) -> s
 		return skeleton.bones[limb.chain[0]].name
 	case place == "":
 		return word
-	case limb.kind == .Leg || limb.kind == .Arm:
-		return strings.concatenate({place, " ", word})
 	}
-	return strings.concatenate({word, "-", place})
+	return strings.concatenate({place, " ", word})
 }

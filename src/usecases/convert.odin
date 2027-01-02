@@ -47,9 +47,10 @@ convert_needs_model :: proc(path: string) -> bool {
 	return strings.equal_fold(extension, ".vmd") || strings.equal_fold(extension, ".vpd")
 }
 
-// Reads a file and all its clips. motion_model is the PMX or PMD of an MMD
-// motion, "" for the one beside it.
-convert_open :: proc(s: Services, path: string, motion_model := "", allocator := context.allocator) -> (session: Conversion, error: string) {
+// Reads a file and all its clips, or none of them for a caller that has its
+// own. motion_model is the PMX or PMD of an MMD motion, "" for the one beside
+// it.
+convert_open :: proc(s: Services, path: string, motion_model := "", allocator := context.allocator, clips := true) -> (session: Conversion, error: string) {
 	context.allocator = allocator
 	extension := strings.to_lower(filepath.ext(path), context.temp_allocator)
 	if !convert_reads(path) {
@@ -72,9 +73,11 @@ convert_open :: proc(s: Services, path: string, motion_model := "", allocator :=
 	if len(source.skeleton.bones) == 0 && len(source.meshes) == 0 {
 		return {}, fmt.aprintf("%s has no skeleton and no mesh to convert.", filepath.base(path))
 	}
-	session.clips = make([]model.Clip, len(source.clips))
+	session.clips = make([]model.Clip, clips ? len(source.clips) : 0)
+	files: Clip_Files
+	defer clip_files_close(&files)
 	for &clip, i in session.clips {
-		if clip, error = retarget_load_clip(s, source^, i, own_rate = true); error != "" {
+		if clip, error = retarget_load_clip(s, source^, i, files = &files); error != "" {
 			return
 		}
 		if clip.name == "" || clip.name == "motion" {

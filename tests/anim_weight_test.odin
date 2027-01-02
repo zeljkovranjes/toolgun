@@ -1,11 +1,17 @@
 package tests
 
+import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
+import "core:os"
+import "core:strings"
 import "core:testing"
 
+import "../src/adapters"
 import "../src/domain"
+import "../src/presenters"
+import "../src/usecases"
 
 @(private = "file")
 Part :: struct {
@@ -297,13 +303,8 @@ anim_weight_in_one_hand_leans_the_body_the_other_way :: proc(t: ^testing.T) {
 }
 
 // A hop that hangs: up by 0.25 m and down again in a second, as if weightless.
-@(test)
-anim_weight_hop_goes_down_before_it_leaps :: proc(t: ^testing.T) {
-	arena: virtual.Arena
-	defer virtual.arena_destroy(&arena)
-	context.allocator = made_arena(&arena)
-	context.temp_allocator = context.allocator
-	body := made_body(PERSON, true)
+@(private = "file")
+hops :: proc(body: domain.Anim_Body) -> domain.Anim_Take {
 	n := len(body.skeleton.bones)
 	clip := made_clip(body, 75, "hop", proc(s: f32) -> ([3]f32, f32) {
 		return {0, -.06, 0}, 0
@@ -313,7 +314,17 @@ anim_weight_hop_goes_down_before_it_leaps :: proc(t: ^testing.T) {
 		s := clamp(f32(f) / 30 - 1, 0, .5)
 		clip.translations[f * n].y += 2.5 * .5 * s * (.5 - s) * 2
 	}
-	take := domain.anim_take(body, clip, false)
+	return domain.anim_take(body, clip, false)
+}
+
+@(test)
+anim_weight_hop_goes_down_before_it_leaps :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	context.allocator = made_arena(&arena)
+	context.temp_allocator = context.allocator
+	body := made_body(PERSON, true)
+	take := hops(body)
 	result := domain.anim_balance(body, take, nil, {1})
 	testing.expect(t, has(result.before.findings, .Fall))
 	testing.expect(t, result.changed)
@@ -324,4 +335,107 @@ anim_weight_hop_goes_down_before_it_leaps :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, lowest < -.02, "before the leap it goes down by %.0f mm", -lowest * 1000)
 	_ = expect_sound(t, body, take, result)
+}
+
+@(private = "file", thread_local)
+lean: f32
+
+// Nothing wrong with a clip, nothing changed in it; and the poses that other
+// clips join stay where they were while the rest is mended.
+@(test)
+anim_weight_leaves_what_is_right_and_what_is_joined :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	context.allocator = made_arena(&arena)
+	context.temp_allocator = context.allocator
+	body := made_body(PERSON, true)
+	n := len(body.skeleton.bones)
+	// Off its feet by less than is told.
+	slight := 0
+	for lean = .16; lean < .34; lean += .01 {
+		take := domain.anim_take(body, made_clip(body, 60, "slight", proc(s: f32) -> ([3]f32, f32) {
+			return {0, -.08, lean}, 0
+		}), true)
+		result := domain.anim_balance(body, take, nil, {1})
+		if len(result.before.findings) == 0 {
+			slight += int(result.before.lack_p95 > .02)
+			testing.expectf(t, !result.changed && result.kept == .None && raw_data(result.clip.rotations) == raw_data(take.clip.rotations), "leaning by %.2f it lacks %.3f and is changed", lean, result.before.lack_p95)
+		}
+	}
+	testing.expect(t, slight > 0, "none of them lacks anything")
+
+	leaning := domain.anim_take(body, made_clip(body, 91, "leaning", proc(s: f32) -> ([3]f32, f32) {
+		return {0, -.08, .33}, 0
+	}), false)
+	// It is said which way it falls, and that no slower move would hold it.
+	for f in domain.anim_weight(body, leaning).findings {
+		text := presenters.anim_finding_text(f, 30)
+		testing.expectf(t, f.tips.ahead > 20 && abs(f.tips.left) < f.tips.ahead / 4 && f.tips.slower == 0, "%v", f.tips)
+		testing.expectf(t, strings.contains(text, "falls forward") && strings.contains(text, "cm outside its") && strings.contains(text, "further back"), "%s", text)
+	}
+	for joined in ([][]int{{0, 90}, {45}}) {
+		result := domain.anim_balance(body, leaning, nil, {1}, joined = joined)
+		testing.expectf(t, result.changed, "joined at %v it stays as it is: %v", joined, result.kept)
+		made := domain.anim_take(body, result.clip, false)
+		for f in joined {
+			for b in 0 ..< n {
+				far := linalg.length(made.world[f * n + b].translation - leaning.world[f * n + b].translation)
+				testing.expectf(t, far < .005 * body.size, "%s moved by %.1f mm on frame %d", body.skeleton.bones[b].name, domain.anim_mm(body, far), f)
+			}
+		}
+	}
+}
+
+// A clip is mended only as far as it gets no fault it had not, whatever the
+// fault; else it stays, and is told what it would have got.
+@(test)
+anim_weight_brings_no_new_fault :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	context.allocator = made_arena(&arena)
+	context.temp_allocator = context.allocator
+	look :: proc(t: ^testing.T, body: domain.Anim_Body, take: domain.Anim_Take, what: string) -> domain.Anim_Balanced {
+		result := domain.anim_balance(body, take, nil, {1})
+		if !result.changed {
+			testing.expectf(t, raw_data(result.clip.rotations) == raw_data(take.clip.rotations), "%s: another clip though it is said to stay", what)
+			testing.expectf(t, (result.kept == .Worse) == (len(result.worse) > 0), "%s: %v, %v", what, result.kept, result.worse)
+			return result
+		}
+		made := domain.anim_take(body, result.clip, take.loops)
+		made.loops, made.ground = take.loops, take.ground
+		for f in domain.anim_new_findings(domain.anim_check(body, take), domain.anim_check(body, made)) {
+			testing.expectf(t, false, "%s: %v of %s by %.1f mm at frame %.0f is new", what, f.kind, f.part, f.value, f.frame)
+		}
+		return result
+	}
+	// Who hops goes down before it, and with that what hangs from the hips; the
+	// lower it hangs, the less of that there can be.
+	told, mended := 0, 0
+	for over in ([?]f32{.04, .05, .06, .08, .12, .2}) {
+		parts := make([dynamic]Part)
+		append(&parts, ..PERSON)
+		append(&parts, Part{"Bell", 0, {0, .85, 0}, {-.02, over - .85, -.02}, {.02, over - .75, .02}, 1})
+		body := made_body(parts[:], true)
+		body.contract.limits.floor = .002
+		take := hops(body)
+		r := look(t, body, take, fmt.tprintf("a bell %.2f over the floor", over))
+		told += int(r.kept == .Worse)
+		mended += int(r.changed)
+	}
+	testing.expectf(t, told > 0 && mended > 0, "%d told, %d mended", told, mended)
+
+	// Two public clips that got worse once: a paw under the floor and a leg in
+	// the trunk.
+	s := adapters.os_services()
+	for c in ([?][2]string{{"quaternius/ultimateanimatedanimals/deer.glb", "Gallop"}, {"kaykit/knight.glb", "2H_Melee_Attack_Spinning"}}) {
+		path := fmt.tprintf("/tmp/toolgun-fixtures/%s", c[0])
+		if !os.exists(path) {
+			continue
+		}
+		session, error := usecases.anim_open(s, path, nil, "", "")
+		takes, _, _ := usecases.anim_takes(s, session, {c[1]})
+		if testing.expectf(t, error == "" && len(takes) == 1, "%s: %s", path, error) {
+			_ = look(t, session.body, takes[0], c[1])
+		}
+	}
 }

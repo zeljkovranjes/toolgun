@@ -273,7 +273,8 @@ integers :: proc(w: ^Writer, values: []int, components: int, short: bool) -> int
 }
 
 // Every clip as an animation. What stays at rest throughout has no channel,
-// and what never changes has one key.
+// and what never changes has one key. One channel at least has a key for every
+// frame: a clip lasts as long as its keys.
 @(private = "file")
 gltf_animations :: proc(w: ^Writer, j: ^Json, rig: ^Rig_Generated, clips: []model.Clip, character: ^Rig_Character, node_of: []int) {
 	if len(clips) == 0 {
@@ -282,6 +283,9 @@ gltf_animations :: proc(w: ^Writer, j: ^Json, rig: ^Rig_Generated, clips: []mode
 	Channel :: struct {
 		node, input, output: int,
 		path:                string,
+		// The one value of a channel that never changes, not written yet.
+		held:                []f32,
+		type:                string,
 	}
 	key(j, "animations")
 	open(j, '[')
@@ -292,20 +296,23 @@ gltf_animations :: proc(w: ^Writer, j: ^Json, rig: ^Rig_Generated, clips: []mode
 		}
 		every, once := -1, -1
 		channels := make([dynamic]Channel)
-		// The first value when all are the same.
-		put :: proc(w: ^Writer, channels: ^[dynamic]Channel, times: []f32, every, once: ^int, values: []f32, width: int, type: string, node: int, path: string) {
-			still := true
+		write :: proc(w: ^Writer, c: ^Channel, times: []f32, input: ^int, values: []f32) {
+			if input^ < 0 {
+				input^ = floats(w, times, 1, "SCALAR", true, 0)
+			}
+			width := c.type == "SCALAR" ? 1 : c.type == "VEC3" ? 3 : 4
+			c.input, c.output = input^, floats(w, values, width, c.type, false, 0)
+		}
+		put :: proc(w: ^Writer, channels: ^[dynamic]Channel, times: []f32, every: ^int, values: []f32, width: int, type: string, node: int, path: string) {
+			c := Channel{node = node, path = path, type = type, held = values[:width]}
 			for v, i in values {
 				if v != values[i % width] {
-					still = false
+					c.held = nil
+					write(w, &c, times, every, values)
 					break
 				}
 			}
-			input := still ? once : every
-			if input^ < 0 {
-				input^ = floats(w, still ? times[:1] : times, 1, "SCALAR", true, 0)
-			}
-			append(channels, Channel{node, input^, floats(w, still ? values[:width] : values, path == "weights" ? 1 : width, type, false, 0), path})
+			append(channels, c)
 		}
 		n := clip.bone_count
 		for _, b in rig.bones {
@@ -323,7 +330,7 @@ gltf_animations :: proc(w: ^Writer, j: ^Json, rig: ^Rig_Generated, clips: []mode
 					v := clip.translations[f * n + b] / 100
 					values[f * 3], values[f * 3 + 1], values[f * 3 + 2] = v.x, v.y, v.z
 				}
-				put(w, &channels, times, &every, &once, values, 3, "VEC3", b, "translation")
+				put(w, &channels, times, &every, values, 3, "VEC3", b, "translation")
 			}
 			if turned {
 				values := make([]f32, clip.frames * 4)
@@ -331,7 +338,7 @@ gltf_animations :: proc(w: ^Writer, j: ^Json, rig: ^Rig_Generated, clips: []mode
 					q := clip.rotations[f * n + b]
 					values[f * 4], values[f * 4 + 1], values[f * 4 + 2], values[f * 4 + 3] = q.x, q.y, q.z, q.w
 				}
-				put(w, &channels, times, &every, &once, values, 4, "VEC4", b, "rotation")
+				put(w, &channels, times, &every, values, 4, "VEC4", b, "rotation")
 			}
 			if scaled {
 				values := make([]f32, clip.frames * 3)
@@ -339,7 +346,7 @@ gltf_animations :: proc(w: ^Writer, j: ^Json, rig: ^Rig_Generated, clips: []mode
 					v := clip.scales[f * n + b]
 					values[f * 3], values[f * 3 + 1], values[f * 3 + 2] = v.x, v.y, v.z
 				}
-				put(w, &channels, times, &every, &once, values, 3, "VEC3", b, "scale")
+				put(w, &channels, times, &every, values, 3, "VEC3", b, "scale")
 			}
 		}
 		for mesh, part in character.meshes {
@@ -357,17 +364,28 @@ gltf_animations :: proc(w: ^Writer, j: ^Json, rig: ^Rig_Generated, clips: []mode
 				}
 			}
 			if values != nil {
-				put(w, &channels, times, &every, &once, values, count, "SCALAR", node_of[part], "weights")
+				put(w, &channels, times, &every, values, count, "SCALAR", node_of[part], "weights")
 			}
 		}
 		if len(channels) == 0 {
-			// A clip that holds the rest still lasts as long as it does.
 			at, _ := rig_bone_local(rig, 0)
-			values := make([]f32, clip.frames * 3)
-			for f in 0 ..< clip.frames {
-				values[f * 3], values[f * 3 + 1], values[f * 3 + 2] = at.x / 100, at.y / 100, at.z / 100
+			held := make([]f32, 3)
+			held[0], held[1], held[2] = at.x / 100, at.y / 100, at.z / 100
+			append(&channels, Channel{node = 0, path = "translation", type = "VEC3", held = held})
+		}
+		for &c in channels {
+			if c.held == nil {
+				continue
 			}
-			append(&channels, Channel{0, floats(w, times, 1, "SCALAR", true, 0), floats(w, values, 3, "VEC3", false, 0), "translation"})
+			if every >= 0 {
+				write(w, &c, times[:1], &once, c.held)
+				continue
+			}
+			values := make([]f32, len(times) * len(c.held))
+			for &v, i in values {
+				v = c.held[i % len(c.held)]
+			}
+			write(w, &c, times, &every, values)
 		}
 		comma(j)
 		open(j, '{')
@@ -437,18 +455,25 @@ gltf_write :: proc(character: ^Rig_Character, rig: ^Rig_Generated, clips: []mode
 	w: Writer
 	w.data = make([dynamic]byte, 0, 1 << 16)
 	n := len(rig.bones)
-	inverse := make([]f32, n * 16)
+	// The skin's joints: every bone but what only holds them.
+	joint_of := make([]int, n)
+	held := make([dynamic]int, 0, n)
+	inverse := make([dynamic]f32, 0, n * 16)
 	for b, i in rig.bones {
 		if b.parent >= i || b.parent < -1 {
 			return nil, nil, "Invalid export bone hierarchy."
 		}
 		m := rig_matrix_rigid_inverse(rig_matrix_from(b.rotation, b.position / 100))
-		copy(inverse[i * 16:], m[:])
+		joint_of[i] = len(held)
+		if !b.holder {
+			append(&held, i)
+			append(&inverse, ..m[:])
+		}
 	}
 	// Named as a skin's joints even with no mesh to move: programs tell a
 	// skeleton from other nodes by it.
-	skinned := n > 0
-	inverse_accessor := skinned ? floats(&w, inverse, 16, "MAT4") : -1
+	skinned := len(held) > 0
+	inverse_accessor := skinned ? floats(&w, inverse[:], 16, "MAT4") : -1
 
 	Target :: struct {
 		position, normal: int,
@@ -574,7 +599,7 @@ gltf_write :: proc(character: ^Rig_Character, rig: ^Rig_Generated, clips: []mode
 						if index >= len(row) {
 							continue
 						}
-						joints[v * 4 + k] = int(row[index].bone)
+						joints[v * 4 + k] = joint_of[row[index].bone]
 						weights[v * 4 + k] = row[index].weight
 					}
 				}
@@ -789,7 +814,7 @@ gltf_write :: proc(character: ^Rig_Character, rig: ^Rig_Generated, clips: []mode
 		open(&j, '{')
 		key(&j, "joints")
 		open(&j, '[')
-		for i in 0 ..< n {
+		for i in held {
 			comma(&j)
 			integer(&j, i)
 		}

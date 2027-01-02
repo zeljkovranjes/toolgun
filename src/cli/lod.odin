@@ -152,6 +152,9 @@ lod_command :: proc(s: usecases.Services, args: []string) -> int {
 	if collision.surface != "" && !slice.contains(domain.COLLISION_SURFACES[:], collision.surface) {
 		return usage_error(fmt.tprintf("unknown surface '%s': choose %s", collision.surface, strings.join(domain.COLLISION_SURFACES[:], ", ", context.temp_allocator)))
 	}
+	if missing := needs_to(s, parsed); missing != "" {
+		return failure(missing)
+	}
 	request: usecases.Lod_Write_Request
 	request.to = parsed.flags["to"]
 	_, request.dry_run = parsed.flags["dry-run"]

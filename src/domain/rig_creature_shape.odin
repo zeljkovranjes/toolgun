@@ -131,6 +131,9 @@ creature_facing :: proc(c: ^Rig_Character, kind: Creature_Kind) -> Creature_Faci
 			count += 1
 		}
 	}
+	// What weighs a little more at one end says little: a big tail of feathers
+	// is as heavy as a head on a long neck.
+	sure := abs(moment) > .035*f32(len(s.points))
 	// For a flying body the wings and membranes often trail behind
 	// the chest. For a spider the largest lobe is the abdomen.
 	if evidence.pairs >= 3 && !creature_stands_tall(d) || evidence.pairs == 1 && d.x > .7*d.z && d.y > .8*d.z && d.z > .7*d.x {
@@ -138,7 +141,7 @@ creature_facing :: proc(c: ^Rig_Character, kind: Creature_Kind) -> Creature_Faci
 	} else if count > 0 && d.x < .68*d.z && d.y > .38*d.z {
 		offset := raised/f32(count) - .5*(evidence.rear+evidence.front)
 		if evidence.pairs == 2 && abs(offset) > .045 {
-			moment = offset
+			moment, sure = offset, true
 		} else if evidence.pairs == 1 && evidence.share < .06 {
 			// One pair can be airborne. A compact muzzle is a better
 			// direction cue than the height of the raised hindquarters.
@@ -148,7 +151,7 @@ creature_facing :: proc(c: ^Rig_Character, kind: Creature_Kind) -> Creature_Faci
 				v = end_sq[i]/n - (end_sum[i]/n)*(end_sum[i]/n)
 			}
 			if min(end_count[0],end_count[1]) > len(s.points)/20 && abs(variance[0]-variance[1]) > .015 {
-				moment = variance[0]-variance[1]
+				moment, sure = variance[0]-variance[1], true
 			}
 		}
 	}
@@ -158,7 +161,32 @@ creature_facing :: proc(c: ^Rig_Character, kind: Creature_Kind) -> Creature_Faci
 	if evidence.pairs < 2 && d.x > .68*d.z && d.z > .45*d.x && d.y > .8*d.z && min(core_count.x,core_count.y) > 0 {
 		offset := core_z.y/f32(core_count.y) - core_z.x/f32(core_count.x)
 		if abs(offset) > .15 {
-			moment = offset
+			moment, sure = offset, true
+		}
+	}
+	// In flight, its wings spread and its feet off the ground, a head is round
+	// and a tail is a flat fan.
+	if evidence.pairs == 0 && d.x > 1.2*d.z && d.y < .5*d.z {
+		n: [2]f32
+		sum, squares: [2][2]f32
+		for p in s.points {
+			u := (p.z-s.lo.z)/d.z*2 - 1
+			if abs(u) > .6 && abs(p.x-s.mid) < .15*d.x {
+				k := u > 0 ? 1 : 0
+				n[k] += 1
+				sum[k] += p.xy
+				squares[k] += p.xy*p.xy
+			}
+		}
+		if min(n[0], n[1]) >= 12 {
+			round: [2]f32
+			for &r, k in round {
+				spread := squares[k]/n[k] - (sum[k]/n[k])*(sum[k]/n[k])
+				r = spread.y/max(spread.x, 1e-12)
+			}
+			if max(round[0], round[1]) > 2*min(round[0], round[1]) {
+				moment, sure = round[1]-round[0], true
+			}
 		}
 	}
 	// A coil does not have a bilateral forward axis. Let the medial
@@ -170,7 +198,8 @@ creature_facing :: proc(c: ^Rig_Character, kind: Creature_Kind) -> Creature_Faci
 	if axis == 0 {
 		return moment < 0 ? .Neg_X : .Pos_X
 	}
-	return moment < 0 ? .Neg_Z : .Pos_Z
+	// Files have a front, and it is only doubted for a good reason.
+	return moment < 0 && sure ? .Neg_Z : .Pos_Z
 }
 
 // Voxelize triangles rather than counting vertices. Separate material seams,
@@ -291,6 +320,17 @@ creature_support :: proc(s: Creature_Shape) -> (out: Creature_Support) {
 
 @(private)
 creature_classify :: proc(s: Creature_Shape) -> Creature_Kind {
+	kind := creature_classify_spread(s)
+	// Two legs under a level body with a neck before it are a bird's, folded
+	// wings or none.
+	if kind == .Generic && creature_strides(s) {
+		return .Bird
+	}
+	return kind
+}
+
+@(private = "file")
+creature_classify_spread :: proc(s: Creature_Shape) -> Creature_Kind {
 	d := s.hi-s.lo
 	w, h, l := d.x, d.y, d.z
 	if min(w,h,l) < .0001 {

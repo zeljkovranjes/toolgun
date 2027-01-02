@@ -12,14 +12,14 @@ import "../presenters"
 import "../usecases"
 
 // toolgun gibs MODEL [--to NEW.vmdl] [--preset NAME] [--SETTING VALUE ...]
-// [--pieces-only [--keep-settings]] [--reset] [--no-backup] [--dry-run]
+// [--picture FILE.png] [--pieces-only [--keep-settings]] [--reset] [--no-backup] [--dry-run]
 // [--json] [--timing] [--engine DIR]: cuts
 // a model into pieces it breaks into in s&box, and writes them and its health
 // into its VMDL (backed up first) or a new one. The settings are those of
 // usecases.GIBS_KEYS.
 gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 	allowed := make([dynamic]string, context.temp_allocator)
-	append(&allowed, "to", "preset", "engine", "limbs")
+	append(&allowed, "to", "preset", "engine", "limbs", "picture")
 	keys := usecases.GIBS_KEYS
 	append(&allowed, ..keys[:])
 	parsed, error, ok := parse_arguments(args, allowed[:], 1, {"reset", "no-backup", "dry-run", "json", "timing", "pieces-only", "keep-settings"})
@@ -28,6 +28,9 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	if len(parsed.positional) == 0 {
 		return usage_error("gibs needs a MODEL: a .vmdl, .fbx, .glb, .gltf, .obj or .dmx")
+	}
+	if problem := needs_to(s, parsed); problem != "" {
+		return failure(problem)
 	}
 	request: usecases.Gibs_Request
 	request.to = parsed.flags["to"]
@@ -51,7 +54,7 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 		}
 		if preset == nil {
-			return usage_error(fmt.tprintf("unknown preset '%s': choose %s", text, strings.join(list[:], ", ", context.temp_allocator)))
+			return usage_error(unknown_word("preset", text, list[:], every = true))
 		}
 	}
 	// A flag that reads wrong is told before the model is opened.
@@ -120,6 +123,12 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 	if result.error != "" {
 		return failure(fmt.tprintf("%s cannot be cut: %s", session.source.path, result.error))
 	}
+	picture, drawn := parsed.flags["picture"]
+	if drawn {
+		if problem := usecases.gibs_picture_write(s, session, result, picture); problem != "" {
+			return failure(problem)
+		}
+	}
 	written, write_error := usecases.gibs_write(s, session, settings, result, request, engine_path)
 	total := time.duration_seconds(time.tick_since(start))
 
@@ -140,6 +149,9 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 			for n in list {
 				fmt.printfln("note: %s", n)
 			}
+		}
+		if drawn {
+			fmt.printfln("Picture of the pieces: %s", picture)
 		}
 		if len(written.files) > 0 {
 			fmt.println()

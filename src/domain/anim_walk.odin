@@ -189,6 +189,10 @@ GRAVITY :: f32(9.81)
 @(private = "file")
 WALK_REACH :: f32(.985)
 
+// The same in the air: a leg goes straight before its foot comes down.
+@(private = "file")
+WALK_SWING_REACH :: f32(.997)
+
 // Of the leg height, how much lower than at rest a body may walk.
 @(private = "file")
 WALK_CROUCH :: f32(.12)
@@ -905,6 +909,7 @@ walk_pace :: proc(w: Walk_Body, gait: Walk_Gait, speed: f32, settings: Walk_Sett
 		p.elbow = linalg.lerp(.22, 1.35, run)
 		p.tail = .15 * part
 		walk_carry(w, &p, settings, sweep)
+		walk_vault(w, &p, settings)
 		need, reached := walk_crouch(w, p)
 		// Neighbours that step in turn must not step on each other.
 		clear := w.rows < 3 || sweep <= .85 * w.beside
@@ -935,9 +940,10 @@ Walk_Step :: struct {
 }
 
 // The way of a foot through the air: its share of the step, still at both
-// ends, and its height.
+// ends, and its height. A softer end would have it over its place well before
+// the body is near, and the leg stretched after it.
 walk_arc :: proc(s: f32) -> (along, high: f32) {
-	along = s * s * s * (10 + s * (6 * s - 15))
+	along = s * s * (3 - 2 * s)
 	// Up quicker than down: most things in the way are at the beginning.
 	r := 1 - s
 	high = s * s * r * r * r / .03456
@@ -1120,6 +1126,49 @@ walk_carry :: proc(w: Walk_Body, p: ^Walk_Pace, settings: Walk_Settings, sweep: 
 	}
 }
 
+// A person who walks goes over a nearly straight leg, highest in the middle of
+// its stand and lowest between two steps. Lets the body rise and sink as the
+// leg under it allows, and no quicker than its weight takes it down.
+@(private = "file")
+walk_vault :: proc(w: Walk_Body, p: ^Walk_Pace, settings: Walk_Settings) {
+	slow := clamp((p.duty - .5) / .08, 0, 1)
+	if len(w.legs) != 2 || w.rows != 1 || slow <= 0 {
+		return
+	}
+	level := p^
+	for &wave in level.move {
+		wave[0].z, wave[1].z = 0, 0
+	}
+	needs, reached := walk_needs(w, level)
+	if !reached {
+		return
+	}
+	// One smooth rise a step: quicker waves would use up what gravity allows.
+	vault: [2][2]f32
+	rate := 2 * math.PI / p.cycle
+	quickest: f32
+	for &wave, k in vault {
+		for need, i in needs {
+			a := 2 * math.PI * f32((k + 1) * i) / WALK_SAMPLES
+			wave -= need * 2 / WALK_SAMPLES * [2]f32{math.cos(a), math.sin(a)}
+		}
+	}
+	for i in 0 ..< WALK_SAMPLES {
+		falls: f32
+		for wave, k in vault {
+			a := 2 * math.PI * f32((k + 1) * i) / WALK_SAMPLES
+			falls += (wave[0] * math.cos(a) + wave[1] * math.sin(a)) * (rate * f32(k + 1)) * (rate * f32(k + 1))
+		}
+		quickest = max(quickest, falls)
+	}
+	share := settings.bob * (quickest > 0 ? min(1, .6 * w.gravity / quickest) : 1)
+	for &wave, k in p.move {
+		for part in 0 ..< 2 {
+			wave[part].z = linalg.lerp(wave[part].z, k < len(vault) ? share * vault[k][part] : 0, slow)
+		}
+	}
+}
+
 // Where the hips or the chest have a place of the trunk at a moment.
 @(private = "file")
 walk_trunk_place :: proc(w: Walk_Body, p: Walk_Pace, place: [3]f32, turn: [3]f32, move: [3]f32) -> [3]f32 {
@@ -1137,24 +1186,35 @@ walk_turns :: proc(p: Walk_Pace, phase: f32) -> (hips, chest: [3]f32) {
 // time; reached is false when none is enough.
 @(private = "file")
 walk_crouch :: proc(w: Walk_Body, p: Walk_Pace) -> (need: f32, reached: bool) {
+	needs := walk_needs(w, p) or_return
+	for n in needs {
+		need = max(need, n)
+	}
+	return need, true
+}
+
+// The same for each moment of the cycle, below 0 where the body could be higher.
+@(private = "file")
+walk_needs :: proc(w: Walk_Body, p: Walk_Pace) -> (needs: [WALK_SAMPLES]f32, reached: bool) {
 	p := p
 	p.crouch = 0
+	needs = min(f32)
 	for i in 0 ..< WALK_SAMPLES {
 		phase := f32(i) / WALK_SAMPLES
 		hips, chest := walk_turns(p, phase)
 		move := walk_wave_at(p.move, phase)
 		for leg, l in w.legs {
-			held := walk_held(leg, walk_step(w, p, leg, walk_phase(phase - p.offsets[l])))
-			d := walk_trunk_place(w, p, leg.socket, leg.front ? chest : hips, move) - held
-			reach := WALK_REACH * leg.length
+			step := walk_step(w, p, leg, walk_phase(phase - p.offsets[l]))
+			d := walk_trunk_place(w, p, leg.socket, leg.front ? chest : hips, move) - walk_held(leg, step)
+			reach := (step.stands ? WALK_REACH : WALK_SWING_REACH) * leg.length
 			level := d.x * d.x + d.y * d.y
 			if level >= reach * reach * .98 {
-				return 0, false
+				return {}, false
 			}
-			need = max(need, d.z - math.sqrt(reach * reach - level))
+			needs[i] = max(needs[i], d.z - math.sqrt(reach * reach - level))
 		}
 	}
-	return need, true
+	return needs, true
 }
 
 // The pose at a moment of the cycle, the body where it is at rest. local and

@@ -1,6 +1,7 @@
 package presenters
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 
 import "../domain"
@@ -9,6 +10,7 @@ import "../jsondoc"
 ANIM_KIND_NAMES := [domain.Anim_Kind]string {
 	.Shake   = "trembles",
 	.Jolt    = "jolts",
+	.Flip    = "turns over",
 	.Slide   = "slides",
 	.Float   = "floats",
 	.Twist   = "twists",
@@ -43,6 +45,8 @@ anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context
 		return fmt.aprintf("%s trembles by %.1f mm, %.2f to %.2f s", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, allocator = allocator)
 	case .Jolt:
 		return fmt.aprintf("%s jolts by %.0f mm at %.2f s", f.part, f.value, at, allocator = allocator)
+	case .Flip:
+		return fmt.aprintf("%s turns over: %.0f degrees between %.2f and %.2f s (most %.0f)", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, f.limit, allocator = allocator)
 	case .Slide:
 		return fmt.aprintf("foot %s slides %.0f mm while it stands, %.2f to %.2f s (%.0f is allowed)", f.part, f.value, f32(f.first) / fps, f32(f.last) / fps, f.limit, allocator = allocator)
 	case .Float:
@@ -54,6 +58,12 @@ anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context
 	case .Through:
 		return fmt.aprintf("%s by %.0f mm at %.2f s (%.0f is allowed)", f.part, f.value, at, f.limit, allocator = allocator)
 	case .Seam:
+		if f.part == "" {
+			if f.other == "loops" {
+				return strings.clone("loops in the model, but the contract says it plays once: add it again with --loop off, or correct the contract", allocator)
+			}
+			return strings.clone("plays once in the model, but the contract says it loops: add it again with --loop on, or correct the contract", allocator)
+		}
 		return fmt.aprintf("the loop's end is %.0f mm from its beginning at %s", f.value, f.part, allocator = allocator)
 	case .Join:
 		end := f.first == 0 ? "begins" : "ends"
@@ -65,7 +75,7 @@ anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context
 		}
 		return fmt.aprintf("%s %.0f mm from %s at %s (%.0f is allowed)", end, f.value, f.other, f.part, f.limit, allocator = allocator)
 	case .Balance:
-		return fmt.aprintf("%s cannot carry it at %.2f s, %.2f to %.2f s: %.0f%% of its weight is missing (most %.0f%%)", f.part == "" ? "its feet" : f.part, at, f32(f.first) / fps, f32(f.last) / fps, f.value * 100, f.limit * 100, allocator = allocator)
+		return anim_balance_text(f, fps, allocator)
 	case .Fall:
 		if f.other == "spin" {
 			return fmt.aprintf("in the air its spin changes by itself at %.2f s: %.1f m/s2 off (most %.1f)", at, f.value, f.limit, allocator = allocator)
@@ -73,6 +83,44 @@ anim_finding_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context
 		return fmt.aprintf("in the air it does not fall as a body does at %.2f s: %.1f m/s2 off (most %.1f)", at, f.value, f.limit, allocator = allocator)
 	}
 	return ""
+}
+
+// Which way a body falls, how far its weight is from what should carry it, for
+// how long, and what would hold it.
+@(private = "file")
+anim_balance_text :: proc(f: domain.Anim_Finding, fps: f32, allocator := context.allocator) -> string {
+	at, lasts := f.frame / max(fps, 1), f32(f.last - f.first + 1) / max(fps, 1)
+	on := "what it stands on"
+	switch {
+	case f.part == "body":
+		on = "the part of it that lies on the ground"
+	case f.part != "" && !strings.contains(f.part, "body"):
+		names := strings.split(f.part, ", ", context.temp_allocator)
+		on = fmt.tprintf("its %s", names[0])
+		if len(names) > 1 {
+			on = fmt.tprintf("its %s and %s", strings.join(names[:len(names) - 1], ", ", context.temp_allocator), names[len(names) - 1])
+		}
+	}
+	lack := fmt.tprintf("%.0f%% of its weight is not carried, most %.0f%%", f.value * 100, f.limit * 100)
+	tips := f.tips
+	if tips.ahead == 0 && tips.left == 0 {
+		return fmt.aprintf("it turns or stops at %.2f s harder than %s can push, for %.2f s (%s): a slower move there needs less", at, on, lasts, lack, allocator = allocator)
+	}
+	// The way it goes most, and the other where that is near as much.
+	ahead, left := abs(tips.ahead), abs(tips.left)
+	along, across := tips.ahead > 0 ? "forward" : "backward", tips.left > 0 ? "left" : "right"
+	way, back := along, tips.ahead > 0 ? "back" : "forward"
+	if left > 2 * ahead {
+		way, back = fmt.tprintf("to its %s", across), fmt.tprintf("to its %s", tips.left > 0 ? "right" : "left")
+	} else if left > .5 * ahead {
+		way, back = fmt.tprintf("%s and to its %s", along, across), fmt.tprintf("%s and to its %s", back, tips.left > 0 ? "right" : "left")
+	}
+	off := math.sqrt(ahead * ahead + left * left) / 10
+	needs := fmt.tprintf("its weight %.0f cm further %s there", max(off, 1), back)
+	if tips.slower > 0 && tips.slower < 10 {
+		needs = fmt.tprintf("%s, or the move %.1f times slower", needs, max(tips.slower, 1.1))
+	}
+	return fmt.aprintf("it falls %s at %.2f s: its weight is %.0f cm outside %s, for %.2f s (%s); to stand it needs %s", way, f32(tips.frame) / max(fps, 1), max(off, 1), on, lasts, lack, needs, allocator = allocator)
 }
 
 anim_finding_json :: proc(f: domain.Anim_Finding, fps: f32) -> jsondoc.Object {
@@ -92,6 +140,12 @@ anim_finding_json :: proc(f: domain.Anim_Finding, fps: f32) -> jsondoc.Object {
 	jsondoc.set(&doc, "limit", number(f.limit))
 	if f.other != "" {
 		jsondoc.set(&doc, "other", f.other)
+	}
+	if f.kind == .Balance {
+		jsondoc.set(&doc, "outside_ahead_mm", number(f.tips.ahead))
+		jsondoc.set(&doc, "outside_left_mm", number(f.tips.left))
+		jsondoc.set(&doc, "times_slower", number(f.tips.slower))
+		jsondoc.set(&doc, "outside_s", number(f32(f.tips.frame) / fps))
 	}
 	jsondoc.set(&doc, "text", anim_finding_text(f, fps))
 	return doc

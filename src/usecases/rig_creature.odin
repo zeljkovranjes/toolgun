@@ -115,6 +115,34 @@ rig_apply_creature_template :: proc(s: Services, w: ^domain.Rig_Wizard, path: st
 	return domain.rig_creature_replace(w, kind, bones, true)
 }
 
+// Which end of a creature its rig takes for the head, and how to say that it is
+// the other: nothing else goes wrong when a rig is the wrong way round.
+@(private)
+creature_head_note :: proc(w: ^domain.Rig_Wizard, c: ^domain.Rig_Character) -> string {
+	low, size := creature_frame(c)
+	at: [3]f32
+	named := ""
+	for p in w.anatomy.points {
+		if strings.equal_fold(p.role, "head") || named == "" && strings.contains(strings.to_lower(p.role, context.temp_allocator), "head") {
+			at, named = p.position, p.role
+		}
+	}
+	other := domain.CREATURE_FACING_IDS[domain.rig_front_opposite(c)]
+	if named == "" {
+		sum, count := f32(0), 0
+		for m in c.meshes {
+			for v in m.vertices {
+				if !m.hidden && v.z > low.z + .95*size.z {
+					sum += v.y
+					count += 1
+				}
+			}
+		}
+		return fmt.aprintf("It has no head bone. Its front is taken to be the end %.2f m up. If that is its rear, add --facing %s.", (sum/f32(max(count, 1))-low.y)/100, other)
+	}
+	return fmt.aprintf("Head: bone %s is %.2f m up, %.0f%% of the way from its rear end to its front end. If that is its tail, add --facing %s.", named, (at.y-low.y)/100, 100*(at.z-low.z)/size.z, other)
+}
+
 @(private)
 rig_run_creature :: proc(s: Services, request: Rig_Request, c: ^domain.Rig_Character, w: ^domain.Rig_Wizard, timings: ^Rig_Timings) -> string {
 	start := time.tick_now()
@@ -135,10 +163,18 @@ rig_run_creature :: proc(s: Services, request: Rig_Request, c: ^domain.Rig_Chara
 		}
 		parent, sep, name := strings.partition(edit.value, "=")
 		if sep == "" || name == "" {
-			return "--add-bone needs PARENT=NAME"
+			return "--add-bone needs PARENT=NAME, or PARENT/CHILD=NAME for one between two"
 		}
-		if _, e := domain.rig_creature_add_bone(w, parent, name); e != "" {
-			return e
+		// A bone of the file may have a slash in its own name.
+		above, between, below := strings.partition(parent, "/")
+		e: string
+		if between != "" && !domain.rig_anatomy_has(w.anatomy, parent) {
+			_, e = domain.rig_creature_insert_bone(w, above, below, name)
+		} else {
+			_, e = domain.rig_creature_add_bone(w, parent, name)
+		}
+		if e != "" {
+			return fmt.aprintf("--add-bone %s: %s", edit.value, e)
 		}
 	}
 	for p in request.points {
@@ -157,6 +193,10 @@ rig_run_creature :: proc(s: Services, request: Rig_Request, c: ^domain.Rig_Chara
 		return var_error
 	}
 	timings.rig_seconds = seconds_since(bind)
+	if request.creature == .Auto && w.creature == .Generic {
+		append(&w.anatomy.warnings, "No animal it knows fits this shape, so its bones only follow its branches. If you know what it is, name it: --profile quadruped, bird, dragon, spider, insect, snake or winged-humanoid.")
+	}
+	append(&w.anatomy.warnings, creature_head_note(w, c))
 	if request.save_template != "" {
 		return rig_save_creature_template(s, w, request.save_template)
 	}

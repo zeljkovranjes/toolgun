@@ -42,6 +42,10 @@ Ragdoll_Session :: struct {
 	node_scale:  f32,
 	// The bones Sway has bodies on in the model.
 	swayed:      []int,
+	// Its limbs by name, and the kilograms the user gives it in NAME.anim.json
+	// (0 for none): what it weighs, whichever tool asks.
+	limbs:       []domain.Named_Limb,
+	weight:      f32,
 	// The rest pose of each bone, and the character's forward, left and up.
 	rig:          domain.Rig,
 	axes:         domain.Ragdoll_Axes,
@@ -104,7 +108,12 @@ ragdoll_open :: proc(s: Services, path: string, engine_path: string, reference :
 	session.rig = domain.analyze(source.skeleton)
 	session.axes = {session.rig.forward, session.rig.left, session.rig.up}
 	ragdoll_read_swayed(s, &session)
-	session.surfaces = ragdoll_surfaces(s, {path}, engine_path)
+	// What is wrong in the user's file is told by the tools that are about it.
+	if said, said_error := body_said(s, source); said_error == "" {
+		session.weight = said.kilos
+		session.limbs, _ = body_limbs_said(source, session.mapping, said)
+	}
+	session.surfaces = ragdoll_surfaces(s, {source.path}, engine_path)
 	if source.kind == .VMDL {
 		if data, ok := s.files.read_file(source.path, context.temp_allocator); ok {
 			content := Content{s, source.roots}
@@ -245,6 +254,17 @@ ragdoll_fit :: proc(session: Ragdoll_Session, options: domain.Ragdoll_Options, e
 ragdoll_fit_bodies :: proc(session: Ragdoll_Session, options: domain.Ragdoll_Options, allocator := context.allocator) -> (ragdoll: domain.Ragdoll, error: string) {
 	options := options
 	options.swayed = session.swayed
+	if options.total_mass <= 0 && options.density <= 0 {
+		options.total_mass = session.weight
+	}
+	if options.total_mass <= 0 && len(options.limbs) == 0 && len(session.limbs) > 0 {
+		// However its bodies lie, it weighs what toolgun body gives it.
+		whole := options
+		whole.limbs, whole.no_hitboxes, whole.own_hitboxes = session.limbs, true, false
+		if weighed, problem := domain.ragdoll_build(session.source.skeleton, session.source.meshes, session.mapping, session.reference, whole, session.unit_meters, context.temp_allocator); problem == "" && !weighed.humanoid {
+			options.total_mass = weighed.total_mass
+		}
+	}
 	if options.own_hitboxes && !options.no_hitboxes && len(session.own_hitboxes) == 0 {
 		return {}, fmt.aprintf("%s has no hitboxes of its own to keep", filepath.base(session.source.path), allocator = allocator)
 	}

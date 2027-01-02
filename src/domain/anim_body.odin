@@ -616,7 +616,8 @@ anim_find_stands :: proc(body: Anim_Body, take: ^Anim_Take) {
 }
 
 // Whether a clip that does not say so comes round to where it began: its last
-// pose no further from its first than two frames' move.
+// pose no further from its first than two frames' move, and it is not one move
+// out of a stance and back.
 anim_comes_round :: proc(body: Anim_Body, clip: Clip) -> bool {
 	if clip.frames < 8 {
 		return false
@@ -628,7 +629,7 @@ anim_comes_round :: proc(body: Anim_Body, clip: Clip) -> bool {
 		gap = max(gap, rotation_degrees(clip.rotations[i], clip.rotations[last]))
 		step = max(step, rotation_degrees(clip.rotations[i], clip.rotations[n + i]), rotation_degrees(clip.rotations[last], clip.rotations[last - n]))
 	}
-	return gap <= max(2 * step, .5) && step > .05
+	return gap <= max(2 * step, .5) && step > .05 && !clip_plays_once(clip)
 }
 
 // Turns a length of the skeleton into millimetres.

@@ -18,7 +18,7 @@ publish_command :: proc(s: usecases.Services, args: []string) -> int {
 	case "model":
 		return publish_model_command(s, args[1:])
 	}
-	return usage_error(fmt.tprintf("unknown publish command '%s'", args[0]))
+	return unknown_command(args[0])
 }
 
 // toolgun publish status [--engine DIR] [--json]: logs in and shows the

@@ -62,7 +62,8 @@ made_body :: proc(pairs: int, scale: f32 = 1, arms := false) -> (skeleton: domai
 		}
 	}
 	mesh.positions, mesh.joints, mesh.weights, mesh.indices = positions[:], joints[:], weights[:], indices[:]
-	mesh.parts = {{count = len(indices)}}
+	mesh.parts = make(type_of(mesh.parts), 1)
+	mesh.parts[0] = {count = len(indices)}
 	skeleton = {bones = bones[:], up_axis = .Z, unit_meters = .01, unit_stated = true}
 	meshes = make([]domain.Mesh, 1)
 	meshes[0] = mesh
@@ -127,7 +128,9 @@ anim_check_finds_made_faults :: proc(t: ^testing.T) {
 			for f in domain.anim_check(body, take) {
 				testing.expectf(t, false, "%d pairs at %v: %v of %s by %v mm (most %v) in a good clip", pairs, scale, f.kind, f.part, f.value, f.limit)
 			}
-			for p in domain.anim_prove(body, {take}) {
+			proofs := domain.anim_proofs()
+			domain.anim_prove(body, take, domain.anim_check(body, take), proofs)
+			for p in proofs {
 				if p.kind == .Through && !p.tried {
 					continue
 				}
@@ -228,4 +231,95 @@ anim_check_passes_good_clips :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+// A bone that is turned over from one frame to the next is a fault whatever the
+// frame rate, also when it comes back at once or the next bone turns back what
+// it did; a quick move, a spin and the other sign of the same turn are none.
+@(test)
+anim_check_finds_a_bone_turned_over :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = context.temp_allocator
+	body := made_anim_body(2)
+	shin := domain.find_bone(body.skeleton, "shin_1_L")
+	foot := domain.find_bone(body.skeleton, "foot_1_L")
+	neck := domain.find_bone(body.skeleton, "neck")
+	flips :: proc(body: domain.Anim_Body, clip: domain.Clip) -> (count: int, part: string, severity: domain.Anim_Severity) {
+		for f in domain.anim_check(body, domain.anim_take(body, clip, false)) {
+			if f.kind == .Flip {
+				count, part, severity = count + 1, f.part, f.severity
+			}
+		}
+		return
+	}
+	turned :: proc(clip: ^domain.Clip, bone, from, to: int, degrees: f32, axis: [3]f32) {
+		for f in from ..< to {
+			q := &clip.rotations[f * clip.bone_count + bone]
+			q^ = q^ * linalg.quaternion_angle_axis_f32(math.to_radians(degrees), linalg.normalize(axis))
+		}
+	}
+	for fps in ([?]f32{24, 30, 60, 120}) {
+		plain := made_sway(body, fps)
+		count, part, severity := flips(body, plain)
+		testing.expectf(t, count == 0, "%v fps: %s", fps, part)
+		for f in 20 ..< plain.frames {
+			for b in 0 ..< plain.bone_count {
+				plain.rotations[f * plain.bone_count + b] *= f % 2 == 0 ? -1 : 1
+			}
+		}
+		count, part, _ = flips(body, plain)
+		testing.expectf(t, count == 0, "%v fps, other signs: %s", fps, part)
+
+		// The shin about its own length, and the foot back: at the frames nothing
+		// is to be seen of it.
+		along := body.skeleton.bones[foot].rest.translation
+		for last in ([2]int{made_sway(body, fps).frames, 21}) {
+			over := made_sway(body, fps)
+			turned(&over, shin, 20, last, 180, along)
+			for f in 20 ..< last {
+				q := &over.rotations[f * over.bone_count + foot]
+				q^ = linalg.quaternion_angle_axis_f32(math.PI, linalg.normalize(along)) * q^
+			}
+			count, part, severity = flips(body, over)
+			testing.expectf(t, count >= 1 && count <= 2 && part == "shin_1_L" && severity == .Warning, "%v fps to %d: %d of %s, %v", fps, last, count, part, severity)
+		}
+		// One that carries more, across: no jolt is told besides.
+		over := made_sway(body, fps)
+		turned(&over, domain.find_bone(body.skeleton, "thigh_1_L"), 20, over.frames, 175, {0, 1, 0})
+		count, part, severity = flips(body, over)
+		testing.expectf(t, count == 1 && part == "thigh_1_L" && severity == .Fault, "%v fps: %d of %s, %v", fps, count, part, severity)
+		for f in domain.anim_check(body, domain.anim_take(body, over, false)) {
+			testing.expectf(t, f.part != "thigh_1_L" || f.kind == .Flip, "%v fps: %v too", fps, f.kind)
+		}
+
+		// A whip of the head, at most 140 degrees in a thirtieth of a second, and a
+		// body that spins on.
+		whip, spin := made_sway(body, fps), made_sway(body, fps)
+		for f in 0 ..< whip.frames {
+			s := f32(f) / fps
+			turned(&whip, neck, f, f + 1, 190 * math.smoothstep(f32(.5), .56, s), {0, 1, 0})
+			turned(&spin, 0, f, f + 1, math.mod(s * 30 * 160, 360), {0, 0, 1})
+		}
+		count, part, _ = flips(body, whip)
+		testing.expectf(t, count == 0, "%v fps: a whip of the %s", fps, part)
+		count, part, _ = flips(body, spin)
+		testing.expectf(t, count == 0, "%v fps: a spin of the %s", fps, part)
+	}
+	// Scaled away, it has no turn.
+	gone := made_sway(body)
+	for f in 0 ..< 20 {
+		gone.scales[f * gone.bone_count + shin] = .001
+	}
+	turned(&gone, shin, 20, gone.frames, 180, {1, 0, 0})
+	count, _, severity := flips(body, gone)
+	testing.expect_value(t, count, 0)
+	// A limit of the user's own is meant.
+	low := body
+	low.contract.limits.flip = 60
+	sharp := made_sway(body)
+	turned(&sharp, neck, 20, sharp.frames, 90, {0, 1, 0})
+	count, _, severity = flips(low, sharp)
+	testing.expect(t, count == 1 && severity == .Fault)
+	count, _, _ = flips(body, sharp)
+	testing.expect_value(t, count, 0)
 }

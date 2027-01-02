@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 
 import "../domain"
@@ -10,33 +11,11 @@ import "../jsondoc"
 import "../presenters"
 import "../usecases"
 
-// A model, the files with more clips, and the clips asked for: what the anim
-// commands read alike.
-Anim_Arguments :: struct {
-	files:  []string,
-	only:   []string,
-	engine: string,
-	json:   bool,
-}
-
-anim_arguments :: proc(s: usecases.Services, parsed: Arguments) -> (a: Anim_Arguments) {
-	_, a.json = parsed.flags["json"]
-	if names, has := parsed.flags["clips"]; has {
-		a.only = strings.split(strings.clone(names), ",")
-	}
-	a.files = make([]string, len(parsed.positional))
-	for p, i in parsed.positional {
-		a.files[i] = strings.clone(p)
-	}
-	a.engine = strings.clone(engine_for(s, parsed))
-	return
-}
-
 // toolgun anim events MODEL [CLIPS...] [--clips A,B] [--sound KIND=PATH,...]
-// [--write] [--json] [--engine DIR]: prints where a model's clips strike, and
-// writes it into the model when asked.
+// [--write] [--add CLIP:SECONDS=PATH[@BONE]] [--json] [--engine DIR]: prints
+// where a model's clips strike, and writes it into the model when asked.
 anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, parse_error, ok := parse_arguments(args, {"clips", "sound", "contract", "engine"}, max(int), {"write", "json"})
+	parsed, parse_error, ok := parse_arguments(args, {"clips", "sound", "contract", "engine"}, max(int), {"write", "json"}, {"add"})
 	if !ok {
 		return usage_error(parse_error)
 	}
@@ -46,36 +25,61 @@ anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
 	sounds: usecases.Event_Sounds
 	if list, has := parsed.flags["sound"]; has {
 		for item in strings.split(strings.clone(list), ",") {
-			word, _, path := strings.partition(item, "=")
+			word, _, path := strings.partition(strings.trim_space(item), "=")
 			known := false
 			for name, kind in presenters.ANIM_EVENT_NAMES {
 				if name == word {
 					sounds[kind], known = path, true
 				}
 			}
-			if !known || !strings.has_suffix(path, ".sound") {
-				return usage_error("--sound takes step=PATH.sound, land=PATH.sound and hit=PATH.sound")
+			if !known || !is_sound(path) {
+				return usage_error("--sound takes step=PATH, land=PATH and hit=PATH, each a .sound or a .wav of the project")
 			}
 		}
 	}
 	_, write := parsed.flags["write"]
+	adds := make([dynamic]usecases.Event_Add)
+	for list in parsed.repeated["add"] {
+		for item in strings.split(strings.clone(list), ",") {
+			// A clip may have a colon in its name: the time is behind the last.
+			at, _, what := strings.partition(strings.trim_space(item), "=")
+			colon := strings.last_index_byte(at, ':')
+			add := usecases.Event_Add{sound = what}
+			if bone := strings.last_index_byte(what, '@'); bone >= 0 {
+				add.sound, add.bone = what[:bone], what[bone + 1:]
+			}
+			valid := false
+			if colon > 0 {
+				add.clip = at[:colon]
+				add.seconds, valid = strconv.parse_f32(strings.trim_suffix(at[colon + 1:], "s"))
+				valid &&= add.seconds >= 0 && add.seconds < 1e6
+			}
+			if !valid || !is_sound(add.sound) {
+				return usage_error("--add takes CLIP:SECONDS=PATH, as die:1.2=sounds/fall.sound, and may name a bone: die:1.2=sounds/fall.sound@spine")
+			}
+			append(&adds, add)
+		}
+	}
 	contract := strings.clone(parsed.flags["contract"])
 	a := anim_arguments(s, parsed)
 	session, open_error := usecases.anim_open(s, a.files[0], a.files[1:], contract, a.engine)
 	if open_error != "" {
 		return failure(open_error)
 	}
-	heard, notes, find_error := usecases.anim_events_find(s, session, a.only)
-	if find_error != "" {
-		return failure(find_error)
+	reader: usecases.Anim_Reader
+	if problem := anim_read_start(s, &reader, session, a, additive = true); problem != "" {
+		return failure(problem)
 	}
+	defer usecases.anim_reader_end(&reader)
+	heard := usecases.anim_events_hear(&reader)
+	notes := reader.notes[:]
 	if len(heard) == 0 {
-		return failure(fmt.tprintf("%s has no clips to listen to", filepath.base(a.files[0])))
+		return anim_none_read(a, session, reader, "listen to")
 	}
 	written: usecases.Events_Write_Result
-	if write {
+	if write || len(adds) > 0 {
 		write_error: string
-		written, write_error = usecases.anim_events_write(s, session, heard, sounds, a.engine)
+		written, write_error = usecases.anim_events_write(s, session, heard, sounds, a.engine, adds[:], !write)
 		if write_error != "" {
 			return failure(write_error)
 		}
@@ -104,10 +108,15 @@ anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
 				append(&events, presenters.anim_event_json(e, bones[e.bone].name, h.fps))
 			}
 			jsondoc.set(&clip, "events", events)
+			near: jsondoc.Array
+			for e in h.near {
+				append(&near, presenters.anim_event_json(e, bones[e.bone].name, h.fps))
+			}
+			jsondoc.set(&clip, "almost", near)
 			append(&clips, clip)
 		}
 		jsondoc.set(&doc, "clips", clips)
-		if write {
+		if write || len(adds) > 0 {
 			about: jsondoc.Object
 			jsondoc.set(&about, "model", written.path)
 			jsondoc.set(&about, "backup", written.backup)
@@ -121,7 +130,7 @@ anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		jsondoc.set(&doc, "notes", anim_notes_json({session.notes, notes, written.notes}))
 		fmt.println(jsondoc.to_string(doc))
-		return EXIT_OK
+		return anim_read_all(a, session, reader, EXIT_OK)
 	}
 
 	for h in heard {
@@ -133,31 +142,28 @@ anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
 		for e in h.events {
 			fmt.printfln("  %s", presenters.anim_event_text(e, bones[e.bone].name, h.fps))
 		}
+		for e in h.near {
+			fmt.printfln("  %s", presenters.anim_almost_text(e, h.name, bones[e.bone].name, h.fps))
+		}
 	}
 	anim_notes_print({session.notes, notes, written.notes})
-	if write && written.backup == "" {
+	writes := write || len(adds) > 0
+	if writes && written.events == 0 && written.backup == "" {
+		fmt.printfln("nothing to write into %s: no event was found that is heard", filepath.base(written.path))
+	} else if writes && written.backup == "" {
 		fmt.printfln("%s has these events already", filepath.base(written.path))
-	} else if write {
+	} else if writes && written.events == 0 {
+		fmt.printfln("took out of %s what an earlier run wrote into these clips, and wrote nothing", written.path)
+		fmt.printfln("backup: %s", written.backup)
+	} else if writes {
 		fmt.printfln("wrote %d events into %s%s", written.events, written.path, len(written.added) > 0 ? fmt.tprintf(", with the attachments %s", strings.join(written.added, ", ", context.temp_allocator)) : "")
 		fmt.printfln("backup: %s", written.backup)
 	}
-	return EXIT_OK
+	return anim_read_all(a, session, reader, EXIT_OK)
 }
 
-anim_notes_json :: proc(lists: [3][]string) -> jsondoc.Array {
-	all: jsondoc.Array
-	for list in lists {
-		for n in list {
-			append(&all, n)
-		}
-	}
-	return all
-}
-
-anim_notes_print :: proc(lists: [3][]string) {
-	for list in lists {
-		for n in list {
-			fmt.printfln("note: %s", n)
-		}
-	}
+@(private = "file")
+is_sound :: proc(path: string) -> bool {
+	extension := strings.to_lower(filepath.ext(path), context.temp_allocator)
+	return extension == ".sound" || extension == ".wav"
 }

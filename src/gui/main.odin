@@ -573,6 +573,7 @@ lay_out :: proc(w: ^Ui, delta: f32) -> (commands: clay.ClayArray(clay.RenderComm
 	focus_frame_begin()
 	w.text_field = false
 	clear(&w.openers)
+	clear(&w.openers_off)
 	layout_watch_start()
 	clay.BeginLayout()
 	workspace_frame(delta)

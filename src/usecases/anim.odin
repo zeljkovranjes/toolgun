@@ -18,8 +18,10 @@ Anim_Session :: struct {
 	ragdoll:  domain.Ragdoll,
 	mapping:  domain.Bone_Mapping,
 	body:     domain.Anim_Body,
-	// How many of source's clips, its last, came from other files.
+	// How many of source's clips, its last, came from other files, and whether
+	// any such file was named.
 	added:    int,
+	more:     bool,
 	// Where the contract is, or would be; found says it is there.
 	contract: string,
 	found:    bool,
@@ -35,9 +37,36 @@ anim_contract_path :: proc(path: string, allocator := context.allocator) -> stri
 	return fmt.aprintf("%s/%s%s", filepath.dir(path), filepath.stem(path), ANIM_CONTRACT_EXTENSION, allocator = allocator)
 }
 
+// What the contract beside a model says of its clips; nothing without one.
+@(private)
+anim_rules_said :: proc(s: Services, model_path: string, allocator := context.allocator) -> (rules: []domain.Anim_Rule, error: string) {
+	path := anim_contract_path(model_path, context.temp_allocator)
+	data, ok := s.files.read_file(path, context.temp_allocator)
+	if !ok {
+		return
+	}
+	contract, contract_error := anim_contract_read(string(data), allocator)
+	if contract_error != "" {
+		return nil, fmt.aprintf("%s: %s", filepath.base(path), contract_error, allocator = allocator)
+	}
+	return contract.clips, ""
+}
+
+// Whether the clip of one of these names loops, if that is said.
+@(private)
+anim_rule_loops :: proc(rules: []domain.Anim_Rule, names: []string) -> Maybe(bool) {
+	for rule in rules {
+		if anim_has_name(names, rule.name) && rule.loops != nil {
+			return rule.loops
+		}
+	}
+	return nil
+}
+
 // Opens a model, its ragdoll for the weights, and the clips in extra files or
 // folders besides its own; images reads its textures as well, to draw it.
-anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path, engine_path: string, allocator := context.allocator, images := false) -> (session: Anim_Session, error: string) {
+// new_contract lets contract_path name a file that is to be made.
+anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path, engine_path: string, allocator := context.allocator, images := false, new_contract := false) -> (session: Anim_Session, error: string) {
 	context.allocator = allocator
 	opened: Ragdoll_Session
 	if strings.equal_fold(filepath.ext(path), ".bvh") {
@@ -62,32 +91,45 @@ anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path
 			return {}, clip_error
 		}
 	}
-	session.added = len(session.source.clips) - own
+	session.added, session.more = len(session.source.clips) - own, len(clip_files) > 0
 	session.contract = contract_path
 	if session.contract == "" {
 		session.contract = anim_contract_path(path)
 	}
 	contract: domain.Anim_Contract
-	if data, ok := s.files.read_file(session.contract, context.temp_allocator); ok {
+	data, ok := s.files.read_file(session.contract, context.temp_allocator)
+	if ok {
 		contract, error = anim_contract_read(string(data))
 		if error != "" {
 			return {}, fmt.aprintf("%s: %s", filepath.base(session.contract), error)
 		}
 		session.found = true
-	} else if contract_path != "" {
+	} else if contract_path != "" && !(new_contract && s.files.kind(contract_path) == .Missing) {
 		return {}, fmt.aprintf("cannot read %s", contract_path)
 	}
 	if len(opened.source.meshes) == 0 {
 		append(&notes, strings.clone("no skin: only the bones are looked at"))
 	} else {
+		// The weight its own ragdoll has, else what toolgun body would give it.
+		options := domain.Ragdoll_Options {
+			no_hitboxes = true,
+		}
+		for m in opened.source.physics.markups {
+			options.total_mass += m.mass
+		}
 		fit_error: string
-		session.ragdoll, _, fit_error = ragdoll_fit(opened, {no_hitboxes = true})
+		if options.limbs, fit_error = body_limbs_said(opened.source, opened.mapping, contract); fit_error == "" {
+			session.ragdoll, _, fit_error = ragdoll_fit(opened, options)
+		}
 		if fit_error != "" {
 			append(&notes, fmt.aprintf("no weights: %s", fit_error))
 		}
 	}
 	session.said = contract
 	anim_read_body(&session, contract)
+	if session.found {
+		append(&notes, ..anim_contract_strangers(session, string(data)))
+	}
 	session.notes = notes[:]
 	return
 }
@@ -161,6 +203,18 @@ anim_add_clips :: proc(s: Services, source: ^Retarget_Source, path: string, note
 		if open_error != "" {
 			return open_error
 		}
+		if other.kind == .DMX || other.kind == .BVH {
+			match_written_bones(other.skeleton, source.skeleton)
+		}
+		if len(other.clips) > 0 {
+			note, problem := clips_move(other.skeleton, file, source.skeleton, source.path)
+			if problem != "" {
+				return problem
+			}
+			if note != "" {
+				append(notes, fmt.aprintf("%s: %s", filepath.base(file), note))
+			}
+		}
 		scale := source.model_scale
 		if unit := other.skeleton.unit_meters; unit > 0 && source.skeleton.unit_meters > 0 {
 			scale = unit / source.skeleton.unit_meters
@@ -182,78 +236,15 @@ anim_add_clips :: proc(s: Services, source: ^Retarget_Source, path: string, note
 	return ""
 }
 
-// Loads the clips named (all without names), each worked out on the body. A
-// clip that is added onto others is left out unless additive is set: then it is
-// taken as its file has it.
-anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator := context.allocator, additive := false) -> (takes: []domain.Anim_Take, notes: []string, error: string) {
-	context.allocator = allocator
-	list := make([dynamic]domain.Anim_Take)
-	said := make([dynamic]string)
-	for name in only {
-		known := false
-		for c in session.source.clips {
-			known ||= strings.equal_fold(c.name, name)
-		}
-		if !known {
-			return nil, nil, fmt.aprintf("no clip named %s", name)
-		}
-	}
-	for c, i in session.source.clips {
-		if len(only) > 0 && !anim_listed(only, c.name) {
-			continue
-		}
-		from := session.source.clip_sources[i]
-		if from.additive && !additive {
-			append(&said, fmt.aprintf("%s is added onto other clips: not checked by itself", c.name))
-			continue
-		}
-		clip, clip_error := retarget_load_clip(s, session.source, i, own_rate = true)
-		if clip_error != "" {
-			append(&said, fmt.aprintf("%s: %s", c.name, clip_error))
-			continue
-		}
-		clip.name = c.name
-		if from.fps > 0 {
-			clip.fps = from.fps
-		}
-		if clip.fps <= 0 {
-			clip.fps = 30
-		}
-		append(&list, domain.anim_take(session.body, clip, from.looping || domain.anim_comes_round(session.body, clip)))
-	}
-	return list[:], said[:], ""
-}
-
-@(private = "file")
-anim_listed :: proc(names: []string, name: string) -> bool {
-	for n in names {
-		if strings.equal_fold(n, name) {
-			return true
-		}
-	}
-	return false
-}
-
-// Every clip by itself, then how they join.
-anim_check_all :: proc(session: Anim_Session, takes: []domain.Anim_Take, allocator := context.allocator) -> []domain.Anim_Finding {
-	found := make([dynamic]domain.Anim_Finding, allocator)
-	for take in takes {
-		append(&found, ..domain.anim_check(session.body, take, allocator))
-		free_all(context.temp_allocator)
-	}
-	append(&found, ..domain.anim_joins(session.body, takes, allocator))
-	return found[:]
-}
-
 // ---- NAME.anim.json
 
 // In the order of domain.Anim_Kind.
 @(private)
-LIMIT_KEYS := [?]string{"shake_mm", "jolt_mm", "slide_mm", "float_mm", "twist_deg", "floor_mm", "through_mm", "seam_mm", "join_mm", "balance_weights", "fall_mps2"}
+LIMIT_KEYS := [?]string{"shake_mm", "jolt_mm", "flip_deg", "slide_mm", "float_mm", "twist_deg", "floor_mm", "through_mm", "seam_mm", "join_mm", "balance_weights", "fall_mps2"}
 
 @(private)
 limit_values :: proc(l: ^domain.Anim_Limits) -> [len(LIMIT_KEYS)]^f32 {
-	return {&l.shake, &l.jolt, &l.slide, &l.float, &l.twist, &l.floor, &l.through, &l.seam, &l.join, &l.balance, &l.fall}
+	return {&l.shake, &l.jolt, &l.flip, &l.slide, &l.float, &l.twist, &l.floor, &l.through, &l.seam, &l.join, &l.balance, &l.fall}
 }
 
 anim_contract_read :: proc(text: string, allocator := context.allocator) -> (contract: domain.Anim_Contract, error: string) {
@@ -377,10 +368,20 @@ fmt_kind :: proc(word: string) -> (kind: domain.Anim_Kind, ok: bool) {
 }
 
 // The contract as found, for a user to correct: every limb that stands or
-// holds, the weight, the limits in this model's millimetres and each clip.
-anim_contract_text :: proc(session: Anim_Session, takes: []domain.Anim_Take, allocator := context.allocator) -> string {
+// holds, the weight, the limits in this model's millimetres and each clip. What
+// text, the file as it is, says already stays as it stands there, known or not:
+// only what it lacks is added.
+anim_contract_text :: proc(session: Anim_Session, checked: []Anim_Checked, text := "", allocator := context.allocator) -> (out: string, error: string) {
 	context.allocator = context.temp_allocator
 	body := session.body
+	doc: jsondoc.Object
+	if strings.trim_space(text) != "" {
+		root, parse_error, ok := jsondoc.parse(text)
+		if !ok {
+			return "", strings.clone(parse_error, allocator)
+		}
+		doc, _ = root.(jsondoc.Object)
+	}
 	number :: proc(v: f32) -> jsondoc.Value {
 		return jsondoc.Number(fmt.tprintf("%v", math.round(v * 100) / 100))
 	}
@@ -391,64 +392,176 @@ anim_contract_text :: proc(session: Anim_Session, takes: []domain.Anim_Take, all
 		}
 		return list
 	}
-	doc: jsondoc.Object
-	jsondoc.set(&doc, "feet", names(body, body.feet))
-	jsondoc.set(&doc, "hands", names(body, body.hands))
-	if len(body.contract.neither) > 0 {
-		neither: jsondoc.Array
-		for name in body.contract.neither {
-			append(&neither, name)
-		}
-		jsondoc.set(&doc, "neither", neither)
-	}
-	jsondoc.set(&doc, "weight_kg", number(body.kilos))
-	inside: jsondoc.Array
-	for pair in body.contract.inside {
-		append(&inside, jsondoc.Array(slice.clone_to_dynamic([]jsondoc.Value{pair[0], pair[1]})))
-	}
-	jsondoc.set(&doc, "inside", inside)
-	// Only limits of the user's own: one that stands here is meant as said.
-	limits := body.contract.limits
-	size := domain.anim_mm(body, body.size)
-	for v in ([?]^f32{&limits.shake, &limits.jolt, &limits.slide, &limits.float, &limits.floor, &limits.through, &limits.seam, &limits.join}) {
-		v^ *= size
-	}
-	table: jsondoc.Object
-	for value, i in limit_values(&limits) {
-		if value^ > 0 {
-			jsondoc.set(&table, LIMIT_KEYS[i], number(value^))
+	add :: proc(into: ^jsondoc.Object, key: string, value: jsondoc.Value) {
+		if _, has := jsondoc.get(into^, key); !has {
+			jsondoc.set(into, key, value)
 		}
 	}
-	jsondoc.set(&doc, "limits", table)
-	clips: jsondoc.Object
-	for take in takes {
-		about: jsondoc.Object
-		jsondoc.set(&about, "loops", take.loops)
-		if !take.loops {
-			jsondoc.set(&about, "starts", take.rule.starts)
-			jsondoc.set(&about, "ends", take.rule.ends)
-		}
-		if take.rule.uneven {
-			jsondoc.set(&about, "uneven", true)
-		}
-		if take.rule.ignore != {} {
-			ignore: jsondoc.Array
-			for k in take.rule.ignore {
-				append(&ignore, strings.to_lower(fmt.tprint(k)))
+	// An object in the file, to be added to in its place.
+	inner :: proc(doc: jsondoc.Object, key: string) -> (object: jsondoc.Object) {
+		value, _ := jsondoc.get(doc, key)
+		object, _ = value.(jsondoc.Object)
+		return
+	}
+	put :: proc(doc: ^jsondoc.Object, key: string, value: jsondoc.Object) {
+		for &m in doc {
+			if strings.equal_fold(m.key, key) {
+				m.value = value
+				return
 			}
-			jsondoc.set(&about, "ignore", ignore)
 		}
-		jsondoc.set(&clips, take.clip.name, about)
+		append(doc, jsondoc.Member{key, value})
 	}
-	jsondoc.set(&doc, "clips", clips)
-	limbs: jsondoc.Object
+	add(&doc, "feet", names(body, body.feet))
+	add(&doc, "hands", names(body, body.hands))
+	add(&doc, "weight_kg", number(body.kilos))
+	add(&doc, "inside", jsondoc.Array{})
+	// Only limits of the user's own: one that stands here is meant as said.
+	add(&doc, "limits", jsondoc.Object{})
+	clips := inner(doc, "clips")
+	for c in checked {
+		about: jsondoc.Object
+		jsondoc.set(&about, "loops", c.loops)
+		if !c.loops {
+			jsondoc.set(&about, "starts", string(""))
+			jsondoc.set(&about, "ends", string(""))
+		}
+		add(&clips, c.name, about)
+	}
+	put(&doc, "clips", clips)
+	limbs := inner(doc, "limbs")
 	found, _ := domain.body_limbs(body.skeleton, session.source.meshes, body.profile, session.mapping, body.contract.limbs)
 	for limb in found {
 		about: jsondoc.Object
 		jsondoc.set(&about, "name", limb.name)
 		jsondoc.set(&about, "role", domain.LIMB_KIND_NAMES[limb.kind])
-		jsondoc.set(&limbs, body.skeleton.bones[limb.chain[0]].name, about)
+		// The user may have named another bone of it.
+		named := false
+		for m in limbs {
+			for b in limb.chain {
+				named ||= strings.equal_fold(body.skeleton.bones[b].name, m.key)
+			}
+		}
+		if !named {
+			jsondoc.set(&limbs, body.skeleton.bones[limb.chain[0]].name, about)
+		}
 	}
-	jsondoc.set(&doc, "limbs", limbs)
-	return jsondoc.to_string(doc, allocator)
+	put(&doc, "limbs", limbs)
+	return jsondoc.to_string(doc, allocator), ""
+}
+
+// Writes what was found into the session's contract, beside what it has.
+anim_contract_save :: proc(s: Services, session: Anim_Session, checked: []Anim_Checked, engine_path: string) -> (error: string) {
+	path := s.files.absolute_path(session.contract, context.temp_allocator)
+	if reason := protected(s, path, engine_path); reason != "" {
+		return reason
+	}
+	data, _ := s.files.read_file(path, context.temp_allocator)
+	text: string
+	if text, error = anim_contract_text(session, checked, string(data)); error != "" {
+		return fmt.aprintf("%s: %s", filepath.base(path), error)
+	}
+	if text != string(data) && !s.files.write_file(path, transmute([]byte)text) {
+		return fmt.aprintf("cannot write %s", session.contract)
+	}
+	return ""
+}
+
+// What a contract says that this model has nothing of: a slip of the pen would
+// else go unseen.
+@(private = "file")
+anim_contract_strangers :: proc(session: Anim_Session, text: string) -> []string {
+	KEYS :: []string{"feet", "hands", "neither", "weight_kg", "inside", "limits", "clips", "limbs", "comment", "note"}
+	CLIP_KEYS :: []string{"loops", "starts", "ends", "uneven", "ignore", "comment", "note"}
+	LIMB_KEYS :: []string{"name", "role", "comment", "note"}
+	temp := context.temp_allocator
+	notes := make([dynamic]string)
+	file := filepath.base(session.contract)
+	said := session.said
+	say :: proc(notes: ^[dynamic]string, file, what: string, names: []string, why: string) {
+		if len(names) > 0 {
+			append(notes, fmt.aprintf("%s: %s %s: %s", file, what, strings.join(names, ", ", context.temp_allocator), why))
+		}
+	}
+	unknown :: proc(object: jsondoc.Object, known: []string, out: ^[dynamic]string) {
+		for m in object {
+			if !anim_has_name(known, m.key) && !strings.has_prefix(m.key, "_") && !strings.has_prefix(m.key, "//") {
+				append(out, m.key)
+			}
+		}
+	}
+	bones := make([]string, len(session.body.skeleton.bones), temp)
+	for bone, i in session.body.skeleton.bones {
+		bones[i] = bone.name
+	}
+	parts := make([]string, len(session.body.volumes.parts), temp)
+	for &part, i in parts {
+		part = domain.anim_part_name(session.body, i)
+	}
+
+	root, _, _ := jsondoc.parse(text, temp)
+	doc, _ := root.(jsondoc.Object)
+	keys := make([dynamic]string, temp)
+	unknown(doc, KEYS, &keys)
+	value, _ := jsondoc.get(doc, "clips")
+	clips, _ := value.(jsondoc.Object)
+	for m in clips {
+		about, _ := m.value.(jsondoc.Object)
+		unknown(about, CLIP_KEYS, &keys)
+	}
+	value, _ = jsondoc.get(doc, "limbs")
+	limbs, _ := value.(jsondoc.Object)
+	for m in limbs {
+		about, _ := m.value.(jsondoc.Object)
+		unknown(about, LIMB_KEYS, &keys)
+	}
+	say(&notes, file, "it says", keys[:], "nothing reads that")
+
+	gone := make([dynamic]string, temp)
+	for list in ([3][]string{said.feet, said.hands, said.neither}) {
+		for name in list {
+			if !anim_has_name(bones, name) {
+				append(&gone, name)
+			}
+		}
+	}
+	for limb in said.limbs {
+		if !anim_has_name(bones, limb.bone) {
+			append(&gone, limb.bone)
+		}
+	}
+	say(&notes, file, "it names the bones", gone[:], "the model has none of that name")
+	clear(&gone)
+	for rule in said.clips {
+		known := false
+		for c in session.source.clips {
+			known ||= strings.equal_fold(c.name, rule.name)
+		}
+		if !known {
+			append(&gone, rule.name)
+		}
+	}
+	say(&notes, file, "it has rules for", gone[:], "there is no such clip")
+	clear(&gone)
+	if len(parts) > 0 {
+		for pair in said.inside {
+			for name in pair {
+				if !anim_has_name(parts, name) {
+					append(&gone, name)
+				}
+			}
+		}
+	}
+	say(&notes, file, "inside names", gone[:], fmt.tprintf("the parts are %s", strings.join(parts, ", ", temp)))
+	return notes[:]
+}
+
+@(private)
+anim_has_name :: proc(names: []string, name: string) -> bool {
+	for n in names {
+		if strings.equal_fold(n, name) {
+			return true
+		}
+	}
+	return false
 }

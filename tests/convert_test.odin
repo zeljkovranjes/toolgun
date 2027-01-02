@@ -27,10 +27,10 @@ turn :: proc(degrees: f32, axis: [3]f32) -> quaternion128 {
 @(private = "file")
 limb :: proc() -> (skeleton: model.Skeleton, meshes: []model.Mesh, clips: []model.Clip) {
 	bones := make([]model.Bone, 4)
-	bones[0] = {"root", -1, {{1, 2, 3}, turn(30, {0, 0, 1}), 2}}
-	bones[1] = {"upper arm", 0, {{0, 5, 0}, turn(-50, {1, 0, 1}), 1}}
-	bones[2] = {"lower", 1, {{0, 4, 0.5}, turn(80, {0, 1, 1}), 1}}
-	bones[3] = {"tip", 2, {{0, 3, 0}, 1, 1}}
+	bones[0] = {name = "root", parent = -1, rest = {{1, 2, 3}, turn(30, {0, 0, 1}), 2}}
+	bones[1] = {name = "upper arm", parent = 0, rest = {{0, 5, 0}, turn(-50, {1, 0, 1}), 1}}
+	bones[2] = {name = "lower", parent = 1, rest = {{0, 4, 0.5}, turn(80, {0, 1, 1}), 1}}
+	bones[3] = {name = "tip", parent = 2, rest = {{0, 3, 0}, 1, 1}}
 	skeleton = {bones = bones, up_axis = .Z, unit_meters = 0.0254, unit_stated = true}
 	rest := make([]model.Transform, 4)
 	model.rest_world(skeleton, rest)
@@ -148,8 +148,8 @@ a_bvh_puts_the_joints_where_they_were :: proc(t: ^testing.T) {
 	}
 	// Straight up, X is at its limit in every frame.
 	bones := make([]model.Bone, 2)
-	bones[0] = {"a", -1, model.TRANSFORM_IDENTITY}
-	bones[1] = {"b", 0, {{0, 10, 0}, 1, 1}}
+	bones[0] = {name = "a", parent = -1, rest = model.TRANSFORM_IDENTITY}
+	bones[1] = {name = "b", parent = 0, rest = {{0, 10, 0}, 1, 1}}
 	stood := model.Skeleton{bones = bones, up_axis = .Y, unit_meters = 0.01}
 	clip := model.Clip{fps = 30, frames = 20, bone_count = 2, translations = make([][3]f32, 40), rotations = make([]quaternion128, 40), scales = make([][3]f32, 40)}
 	for f in 0 ..< 20 {

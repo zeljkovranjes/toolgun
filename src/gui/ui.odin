@@ -73,8 +73,9 @@ Ui :: struct {
 	least:            [2]i32,
 	// What hovered was last true for: what a tooltip is about.
 	over:             u32,
-	// The controls that open a menu, for a check of the layout.
-	openers:          [dynamic]u32,
+	// The controls that open a menu, and those that are off, for a check of the
+	// layout.
+	openers, openers_off: [dynamic]u32,
 	tip_asked:        bool,
 	// What Esc closes: the innermost X of this frame and of the last.
 	closes, closes_last: u32,

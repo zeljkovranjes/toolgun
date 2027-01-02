@@ -281,6 +281,9 @@ Convert_Result :: struct {
 @(private = "file")
 Convert_Maker :: struct {
 	progress:  ^Progress,
+	// Whether each clip loops, where that is asked for or the model's contract
+	// says it.
+	loops:     []Maybe(bool),
 	from:      Retarget_Rig,
 	presets:   []domain.Preset,
 	preset:    string,
@@ -441,7 +444,9 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 	result.setup_seconds = time.duration_seconds(time.tick_since(started))
 
 	maker := new(Convert_Maker, context.temp_allocator)
-	maker^ = {from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1, source_range = request.source_range, progress = request.progress}
+	finish_loop: Maybe(bool)
+	rules, _ := anim_rules_said(s, model_path)
+	maker^ = {loops = make([]Maybe(bool), len(clips)), from = from, presets = presets, preset = onto.preset, target = onto, options = options, converted = make([dynamic]Converted_Clip), made_index = -1, source_range = request.source_range, progress = request.progress}
 	defer virtual.arena_destroy(&maker.made)
 	finish: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_Source, allocator := context.allocator) -> Finished_Clip
 	if f, given := request.finish.?; given {
@@ -449,6 +454,9 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 			f.root_motion = .Keep
 		}
 		maker.finish, finish = f, convert_finish
+		if f.loop != .Auto {
+			finish_loop = f.loop == .On
+		}
 	}
 	if request.dry_run && made {
 		// Nothing to append to yet: the plan is the target's own.
@@ -459,12 +467,18 @@ retarget_convert :: proc(s: Services, request: Convert_Request, engine_path := "
 		result.written = {vmdl = model_path, clips = planned, notes = source.notes}
 		return
 	}
+	for c, k in clips {
+		maker.loops[k] = finish_loop
+		if finish_loop == nil {
+			maker.loops[k] = anim_rule_loops(rules, {c.as_name, domain.sanitize_clip_name(c.as_name, context.temp_allocator)})
+		}
+	}
 	graph_of := request.graph_of
 	if graph_of == "" && made && target.kind == .VMDL {
 		graph_of = target.path
 	}
 	written, append_error := retarget_append(s, model_path, {
-		file = source.path, clips = clips, dry_run = request.dry_run,
+		file = source.path, clips = clips, dry_run = request.dry_run, loop = finish_loop,
 		maker = {data = maker, make = convert_make, finish = finish}, target_rig = &maker.target,
 		no_backup = made || request.no_backup, graph_of = graph_of, contacts = options.contacts,
 		no_motion_extraction = request.no_motion_extraction, variants = request.variants, forward_parity = request.forward_parity,
@@ -557,7 +571,14 @@ convert_finish :: proc(data: rawptr, k: int, clip: domain.Clip, model: Retarget_
 	c := &maker.converted[k]
 	c.finished = true
 	c.motion = domain.classify_motion(model.skeleton, rig.profile, hips, clip, maker.options.contacts, standing = model.standing)
-	out, report := domain.finish_clip(model.skeleton, rig.profile, hips, clip, maker.finish, model.standing, allocator)
+	options := maker.finish
+	said, is_said := maker.loops[k].?
+	if is_said && !said {
+		// Its end is not to be blended into its beginning either.
+		options.loop = .Off
+	}
+	out, report := domain.finish_clip(model.skeleton, rig.profile, hips, clip, options, model.standing, allocator)
+	report.looping = is_said ? said : report.looping
 	c.finish = report
 	c.quality = domain.measure_quality(model.skeleton, rig.profile, hips, out, report, c.report.check, maker.options.contacts, domain.DEFAULT_QUALITY, model.standing)
 	finished = {clip = out, looping = report.looping}
