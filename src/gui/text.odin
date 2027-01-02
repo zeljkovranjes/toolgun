@@ -136,6 +136,15 @@ elide :: proc(text: string, font: Font, size: u16, width: f32, from_start := fal
 	return strings.concatenate({part, "…"}, context.temp_allocator)
 }
 
+// Text cut in its middle to fit width: names that begin alike differ at the end.
+elide_middle :: proc(text: string, font: Font, size: u16, width: f32) -> string {
+	if text_width(text, font, size) <= width {
+		return text
+	}
+	half := (width - text_width("…", font, size)) / 2
+	return strings.concatenate({fit_run(text, font, size, half), "…", fit_run(text, font, size, half, true)}, context.temp_allocator)
+}
+
 // Text with every word wider than width broken onto lines of its own, after
 // a / or \ where it has one (a path), so text wrapped at its words never runs
 // past width. Text that fits is returned as it is.

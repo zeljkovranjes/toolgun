@@ -141,7 +141,7 @@ anim_view_clip :: proc() {
 	if take.clip.bone_count != len(view.world) || take.clip.frames == 0 {
 		return
 	}
-	frame_clip(view, view.source.skeleton.bones, take.clip, body.hips)
+	frame_clip(view, view.source.skeleton.bones, take.clip, body.hips, body.seen)
 	// The floor is the one the feet were judged against.
 	view.ground = take.ground - linalg.dot(view.center, view.up)
 }
@@ -337,7 +337,9 @@ anim_draw :: proc(box: clay.BoundingBox) {
 	frame := 0
 	if take != nil && s.pose_of == s.shown {
 		frame = clamp(int(math.round(s.time * take.clip.fps)), 0, take.clip.frames - 1)
-		anim_draw_stands(session.body, take^, frame, rows, origin, scale)
+		if s.shown.anim.body_no == s.body_no {
+			anim_draw_stands(session.body, take^, frame, rows, origin, scale)
+		}
 		if s.balance {
 			anim_draw_ground(&s.shown.anim.balance, frame, rows, origin, scale)
 		}

@@ -33,6 +33,8 @@ anim_group_text :: proc(kind: domain.Anim_Kind, count: int, part: string, parts:
 		return fmt.tprintf("%d x %s %s", count, part, ANIM_KIND_NAMES[kind])
 	case parts > 1 && (kind == .Slide || kind == .Float || kind == .Twist):
 		return fmt.tprintf("%d x foot %s, %d feet", count, ANIM_KIND_NAMES[kind], parts)
+	case parts > 1 && kind == .Through:
+		return fmt.tprintf("%d x parts in each other", count)
 	case parts > 1:
 		return fmt.tprintf("%d x %s, %d parts", count, ANIM_KIND_NAMES[kind], parts)
 	}

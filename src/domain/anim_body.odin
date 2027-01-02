@@ -315,6 +315,11 @@ anim_limb_ends :: proc(body: Anim_Body, rest: []Transform, role: Limb_Role) -> [
 		last := len(bones) - 1
 		if at, found := slice.linear_search(bones, limb.contact_bone); found && role == .Leg {
 			last = at
+			// Knees over the hips leave the hip's joint the lowest, and no leg
+			// stands on its hip.
+			if last == 0 {
+				last = len(bones) - 1
+			}
 			// A toe rolls while the heel's bone is what the leg puts down.
 			if last >= 3 && read_name(body.skeleton.bones[bones[last]].name).kind == .Toe {
 				last -= 1

@@ -90,3 +90,18 @@ anim_findings_lie_on_the_body :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(other.feet), 3)
 }
+
+// A leg whose lowest joint is its first one, as on a body whose knees are over
+// its hips, still stands on its end.
+@(test)
+anim_leg_stands_on_its_end :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	skeleton, meshes := made_body(1)
+	mapping, _ := domain.detect_mapping(skeleton, nil)
+	body := domain.anim_body(skeleton, {}, meshes, domain.build_profile(skeleton, mapping), 0, {}, {feet = {"thigh_1_L", "thigh_1_R"}})
+	testing.expect_value(t, len(body.feet), 2)
+	for foot in body.feet {
+		testing.expect(t, strings.has_prefix(skeleton.bones[foot.bone].name, "foot_"))
+		testing.expect(t, len(foot.chain) == 3 && len(foot.soles) > 0)
+	}
+}

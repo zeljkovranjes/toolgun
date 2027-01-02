@@ -43,6 +43,8 @@ Anim_Job :: struct {
 	clip:     int,
 	take:     domain.Anim_Take,
 	balance:  Anim_Balance,
+	// Which body it was read for: another one may have more feet or fewer.
+	body_no:  int,
 }
 
 // A clip's findings summed up for the list.
@@ -71,6 +73,8 @@ Anim_Check_State :: struct {
 	opening:  ^Job,
 	opened:   ^Job,
 	bodying:  ^Job,
+	// Goes up with every other body of the model.
+	body_no:  int,
 	bodied:   ^Job,
 	// The check under way, and the last whole one, shown where the other has
 	// not come to.
@@ -597,7 +601,7 @@ anim_choose_clip :: proc(clip: int) {
 	}
 	job_drop(&s.clipping)
 	job := job_new(.Anim_Clip)
-	job.anim.clip = clip
+	job.anim.clip, job.anim.body_no = clip, s.body_no
 	reads := [2]^Job{s.bodied, s.opened}
 	s.clipping = s.bodied != nil ? job_go_reading(job, ..reads[:]) : job_go_reading(job, s.opened)
 	windows[.Anim_Check].again = true
@@ -697,6 +701,7 @@ anim_poll :: proc() {
 			old := s.bodied
 			s.bodied, s.bodying = s.bodying, nil
 			job_drop(&old)
+			s.body_no += 1
 			s.marked = {}
 			anim_check_start()
 			anim_choose_clip(s.clip)

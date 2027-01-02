@@ -605,8 +605,9 @@ view_pose :: proc(rig: ^Retarget_Rig) {
 // ground taken out as the camera follows it: a clip whose root sits far from
 // the rest (a BVH's hips at their height, the rest's at the origin) stays in
 // view. The floor keeps the rest's gap between the lowest joint and the sole.
+// With seen, only those bones count: one that holds no skin may stay behind.
 @(private)
-frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hips: int) -> (lowest: f32) {
+frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hips: int, seen: []bool = nil) -> (lowest: f32) {
 	lo := [3]f32{max(f32), max(f32), max(f32)}
 	hi := -lo
 	hips_ok := hips >= 0 && hips < len(view.frame_joints)
@@ -624,7 +625,10 @@ frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hip
 			d := view.joints[hips] - view.frame_joints[hips]
 			shift = d - view.up * linalg.dot(d, view.up)
 		}
-		for p in view.joints {
+		for p, i in view.joints {
+			if seen != nil && !seen[i] {
+				continue
+			}
 			q := p - shift
 			v := [3]f32{linalg.dot(q, view.left), linalg.dot(q, view.up), linalg.dot(q, view.forward)}
 			lo, hi = linalg.min(lo, v), linalg.max(hi, v)
@@ -641,7 +645,10 @@ frame_clip :: proc(view: ^Rig_View, bones: []domain.Bone, clip: domain.Clip, hip
 	sole: f32
 	if len(view.rest_positions) > 0 {
 		lowest_joint, lowest_skin := max(f32), max(f32)
-		for p in view.rest_joints {
+		for p, i in view.rest_joints {
+			if seen != nil && !seen[i] {
+				continue
+			}
 			lowest_joint = min(lowest_joint, linalg.dot(p, view.up))
 		}
 		for p in view.rest_positions {

@@ -118,7 +118,7 @@ anim_clips_panel :: proc(docked: bool) {
 				case:
 					anim_dot(t.success)
 				}
-				name := elide(clips[clip].name, .Regular, pxu(SIZE_SMALL), px(room))
+				name := elide_middle(clips[clip].name, .Regular, pxu(SIZE_SMALL), px(room))
 				label(name, t.text, SIZE_SMALL, wrap = .None)
 				if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 				if count.faults + count.warnings > 0 {
