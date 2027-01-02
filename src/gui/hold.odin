@@ -6,6 +6,7 @@ import "core:strings"
 
 import sdl "vendor:sdl3"
 
+import "../domain"
 import "../domain/hold"
 import "../domain/weapon"
 import "../formats/model"
@@ -114,8 +115,13 @@ Hold_State :: struct {
 	// The item the hands were just kept for, and until when that is said.
 	kept:      int,
 	kept_till: u64,
-	// What is shown was put into the movie.
+	// What is shown was put into the movie; what was set when that was asked.
 	applied:   bool,
+	applied_of: string,
+	// s&box works on the character: it was asked to, or its change waits in Movie
+	// Maker. Applied or cancelled, s&box is done with it.
+	there:     bool,
+	waited:    bool,
 	// The item that is worked on, and the one a file is being chosen for.
 	which:     int,
 	picking:   int,
@@ -702,6 +708,7 @@ hold_changed :: proc(apart := false) {
 		return
 	}
 	hold_put_text(&s.text, document_text())
+	hold_show_again()
 	hold_fit()
 }
 
@@ -766,6 +773,8 @@ hold_back :: proc(from, to: ^[dynamic]Hold_Step) {
 	_ = usecases.hold_document_save(app.services, session)
 	hold_put_text(&s.text, document_text())
 	s.changed = 0
+	s.applied = false
+	hold_show_again()
 	hold_fit()
 }
 
@@ -985,9 +994,21 @@ hold_poll :: proc() {
 			hold_ask(folder)
 		}
 	case .Applied:
-		s.applied = s.answer == ""
 		hold_put_text(&s.error, s.answer)
-	case .None, .Answered, .Added:
+		if s.answer == "" {
+			s.there = false
+			if s.applied = s.applied_of == s.text; !s.applied {
+				// Changed while it was put in.
+				hold_show_again()
+			}
+		}
+	case .Answered:
+		s.there = s.answer == ""
+	case .None, .Added:
+	}
+	if s.live_text != "" {
+		s.there = s.live.pending || s.there && !s.waited
+		s.waited = s.live.pending
 	}
 	// What Movie Maker did meanwhile: another character, another motion,
 	// something set there.
@@ -1335,7 +1356,30 @@ hold_frame :: proc() {
 @(private = "file")
 hold_ask :: proc(folder: string) {
 	s := &app.hold
+	s.there, s.waited = true, false
 	hold_put_text(&s.error, movie_ask(&s.link, folder) ? "" : "Cannot write into the project folder.")
+}
+
+// Once its change is applied or cancelled s&box is done with a character: the
+// next change has it show that one again.
+@(private = "file")
+hold_show_again :: proc() {
+	s := &app.hold
+	if s.there || s.asked != "" || s.applying || usecases.hold_from_file(hold_session()) {
+		return
+	}
+	for c in s.live.characters {
+		if domain.same_path(c.folder, s.folder) {
+			hold_ask(s.folder)
+			return
+		}
+	}
+}
+
+hold_apply :: proc() {
+	s := &app.hold
+	hold_put_text(&s.applied_of, s.text)
+	hold_put_text(&s.error, movie_apply(&s.link, s.folder) ? "" : "Cannot write into the project folder.")
 }
 
 // The characters of the movie in s&box, then the ones that are only here.

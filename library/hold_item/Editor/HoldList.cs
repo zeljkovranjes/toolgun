@@ -82,7 +82,7 @@ public static class HoldList
 		}
 		if ( words.Length > 2 && words[2] == "apply" )
 		{
-			Said( request, HoldItemTool.Apply(), sent: false );
+			_ = HoldItemTool.Apply( words[0], why => Said( request, why, sent: false ) );
 			return;
 		}
 		var sent = words.Length > 2 && words[2] == "send";

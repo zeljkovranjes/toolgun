@@ -137,7 +137,7 @@ hold_foot :: proc() {
 	case from_movie:
 		// An older button in Movie Maker does not know it.
 		if main_button("hold-apply", "Apply to the movie", enabled = s.button == .Installed && s.live.pending && !s.applying) {
-			hold_put_text(&s.error, movie_apply(&s.link, s.folder) ? "" : "Cannot write into the project folder.")
+			hold_apply()
 		}
 	case from_file:
 		if main_button("hold-save", "Save animation", enabled = chosen && !s.picks && hold_result() != nil && s.saving == nil && field_text(&s.save) != "") {
@@ -385,7 +385,7 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 	case usecases.hold_from_file(session):
 		return "Drag a hand or the item to change it, then save.", .Info, 0
 	}
-	return s.button != .Installed ? "Looks good? Press Apply in Movie Maker." : s.live.pending ? "Looks good? Then apply it." : "Waiting for s&box to show it.", .Info, 0
+	return s.button != .Installed ? "Looks good? Press Apply in Movie Maker." : s.live.pending ? "Looks good? Then apply it." : !s.there && s.live_text != "" ? "Change something, or click the character, to show it in s&box." : "Waiting for s&box to show it.", .Info, 0
 }
 
 // Whether what they do with it found no room in the animation.
