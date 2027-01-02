@@ -137,9 +137,13 @@ creature_arthropod :: proc(s: Creature_Shape, kind: Creature_Kind) -> []Rig_Bone
 	z_thorax, z_coxa_min, z_coxa_max = estimate_thorax_z(&a, final_left, final_right)
 	body := measure_body_rig(s, &a, kind, z_thorax, z_coxa_min, z_coxa_max)
 
+	neck: [3][3]f32
+	necks: int
+	neck, necks, body.head, body.head_end = raised_neck(s, &a, body, z_coxa_max)
+
 	has_ant := false
 	ant_l, ant_r: [3][3]f32
-	if kind == .Insect {
+	if kind == .Insect && necks == 0 {
 		has_ant, ant_l, ant_r = detect_antennae(s, &a, used, body.head, body.head_end)
 	}
 
@@ -154,7 +158,11 @@ creature_arthropod :: proc(s: Creature_Shape, kind: Creature_Kind) -> []Rig_Bone
 	creature_add(&bones, "abdomen_end", abd_parent, body.abdomen_end)
 
 	thorax_idx := creature_add(&bones, "thorax", root_idx, body.thorax)
-	head_idx := creature_add(&bones, "head", thorax_idx, body.head)
+	head_parent := thorax_idx
+	for at, i in neck[:necks] {
+		head_parent = creature_add(&bones, fmt.tprintf("neck_%02d", i + 1), head_parent, at)
+	}
+	head_idx := creature_add(&bones, "head", head_parent, body.head)
 	creature_add(&bones, "head_end", head_idx, body.head_end)
 
 	if has_ant {
@@ -173,6 +181,71 @@ creature_arthropod :: proc(s: Creature_Shape, kind: Creature_Kind) -> []Rig_Bone
 	}
 
 	return bones[:]
+}
+
+// The neck of a body that holds its head up, in joints from the chest, and the
+// head where the skull sits on it. None, and the head as it was, for a low body
+// or when what is ahead of the front legs does not rise.
+@(private = "file")
+raised_neck :: proc(s: Creature_Shape, a: ^Arthropod_Analysis, body: Body_Rig, z_coxa_max: f32) -> (neck: [3][3]f32, count: int, head, head_end: [3]f32) {
+	head, head_end = body.head, body.head_end
+	if !creature_stands_tall(a.size) {
+		return
+	}
+	top := a.lo.y
+	for p in s.points {
+		if p.z > z_coxa_max {
+			top = max(top, p.y)
+		}
+	}
+	base := body.thorax.y
+	rise := top - base
+	if rise < .25 * a.h {
+		return
+	}
+	// The neck is narrow from back to front at each height; the head is the
+	// longest slab over it. Horns and ears over the head are short again.
+	SLABS :: 16
+	n: [SLABS]int
+	z_sum, z_lo, z_hi: [SLABS]f32
+	z_lo = math.INF_F32
+	z_hi = -math.INF_F32
+	for p in s.points {
+		if p.z <= z_coxa_max || p.y < base {
+			continue
+		}
+		i := clamp(int((p.y - base) / rise * SLABS), 0, SLABS - 1)
+		n[i] += 1
+		z_sum[i] += p.z
+		z_lo[i], z_hi[i] = min(z_lo[i], p.z), max(z_hi[i], p.z)
+	}
+	skull := -1
+	for i in SLABS * 2 / 5 ..< SLABS {
+		if n[i] > 0 && (skull < 0 || z_hi[i] - z_lo[i] > z_hi[skull] - z_lo[skull]) {
+			skull = i
+		}
+	}
+	if skull < 0 {
+		return
+	}
+	for under in n[:skull] {
+		if under == 0 {
+			return
+		}
+	}
+	slab_y :: proc(base, rise: f32, i: f32) -> f32 {
+		return base + (i + .5) / SLABS * rise
+	}
+	nape := skull - 2
+	head = {a.mid, slab_y(base, rise, f32(skull) - .5), z_sum[nape] / f32(n[nape])}
+	head_end = {a.mid, slab_y(base, rise, f32(skull)), z_hi[skull]}
+	count = clamp(int(math.ceil(rig_distance(body.thorax, head) / (.25 * a.h))), 1, len(neck))
+	for i in 0 ..< count {
+		at := f32(i + 1) / f32(count + 1) * f32(skull)
+		slab := int(at)
+		neck[i] = {a.mid, slab_y(base, rise, at), z_sum[slab] / f32(n[slab])}
+	}
+	return
 }
 
 @(private = "file")

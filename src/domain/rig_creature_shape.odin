@@ -133,7 +133,7 @@ creature_facing :: proc(c: ^Rig_Character, kind: Creature_Kind) -> Creature_Faci
 	}
 	// For a flying body the wings and membranes often trail behind
 	// the chest. For a spider the largest lobe is the abdomen.
-	if evidence.pairs >= 3 || evidence.pairs == 1 && d.x > .7*d.z && d.y > .8*d.z && d.z > .7*d.x {
+	if evidence.pairs >= 3 && !creature_stands_tall(d) || evidence.pairs == 1 && d.x > .7*d.z && d.y > .8*d.z && d.z > .7*d.x {
 		moment = -moment
 	} else if count > 0 && d.x < .68*d.z && d.y > .38*d.z {
 		offset := raised/f32(count) - .5*(evidence.rear+evidence.front)
@@ -234,6 +234,13 @@ creature_sample :: proc(c: ^Rig_Character) -> (s: Creature_Shape, error: string)
 	}
 	s.points = points[:]
 	return
+}
+
+// A narrow body high over its legs. With many of them it is still no spider: it
+// holds its head up as a horse does. By its width, height and length.
+@(private)
+creature_stands_tall :: proc(d: [3]f32) -> bool {
+	return d.x <= .4*d.z && d.y >= .35*d.z
 }
 
 // Stations that reach the ground, in rear-to-front order. A thin tail

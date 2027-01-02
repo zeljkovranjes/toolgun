@@ -390,6 +390,72 @@ public static class ToolgunTools
 		return Cli.Run( args, writes: write );
 	}
 
+	[McpTool( "toolgun_walk" )]
+	[Description( "Make a walk for any model with legs: two, four, six, eight, an odd number. As clip it adds a looping animation with footsteps to the VMDL (backed up first); as live it writes NAME.walk and adds the Walk component (ToolgunWalk) to the project, whose feet step by themselves as the object moves, on slopes, stairs and moving platforms; as both does both. If it walks backwards the rig faces the wrong way: rig it again with facing set. Runs toolgun walk." )]
+	public static Task<string> Walk(
+		[Description( "The rigged model, a VMDL. " + PathHelp )] string model,
+		[Description( "clip, live or both." )] string kind = "clip",
+		[Description( "Metres a second. 0 takes what suits its legs." )] float speed = 0f,
+		[Description( "auto, walk, trot, run, pace, gallop, wave, ripple or tripod." )] string gait = "auto",
+		[Description( "The clip's name." )] string name = "walk",
+		[Description( "Report without writing anything." )] bool dryRun = false,
+		[Description( ExtraHelp + " --step-height, --stride, --bob and --lean are times what it does by itself (1)." )] string extra = "" )
+	{
+		var args = new List<string> { "walk", Required( model, "model" ), "--as", kind.Trim(), "--gait", gait.Trim(), "--name", name.Trim() };
+		if ( speed > 0 )
+			args.AddRange( ["--speed", speed.ToString( CultureInfo.InvariantCulture )] );
+		if ( dryRun )
+			args.Add( "--dry-run" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args, writes: !dryRun );
+	}
+
+	[McpTool( "toolgun_retarget_fit" )]
+	[Description( "Make a clip's hands or feet hold at another height: a vault over a higher rail, a ladder with other rungs, a climb onto another ledge. The body goes along smoothly and the result goes to a new file. Says which limb is too short when it cannot be reached. Runs toolgun retarget fit." )]
+	public static Task<string> RetargetFit(
+		[Description( "The model with the clips. " + PathHelp )] string model,
+		[Description( "What holds on to what, and how high in metres, comma separated: hands=rail@1.2, hands=ledge@1.8, hands=rung@0.3 for the gap of a ladder. rail@1.0:1.2 says that it was drawn at 1.0." )] string contact,
+		[Description( "Clips, comma separated. Empty takes all." )] string clips = "",
+		[Description( "The new file, or a .vmdl to add the clips to. Empty writes beside the model." )] string output = "",
+		[Description( "Report without writing anything." )] bool dryRun = false,
+		[Description( ExtraHelp )] string extra = "" )
+	{
+		var args = new List<string> { "retarget", "fit", Required( model, "model" ), "--contact", contact.Trim() };
+		if ( !string.IsNullOrWhiteSpace( clips ) )
+			args.AddRange( ["--clips", clips.Trim()] );
+		if ( !string.IsNullOrWhiteSpace( output ) )
+			args.AddRange( ["--to", Cli.Output( output, Path.HasExtension( output.Trim() ) ? Path.GetExtension( output.Trim() ) : ".fbx" )] );
+		if ( dryRun )
+			args.Add( "--dry-run" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args, writes: !dryRun );
+	}
+
+	[McpTool( "toolgun_anim_duo" )]
+	[Description( "Look at two characters in one scene: hands that should touch and do not, and bodies inside each other. With fix it brings the hands together and the bodies apart in new files. It mends held hands and bodies that overlap a little; a close hug only partly. Runs toolgun anim duo." )]
+	public static Task<string> AnimDuo(
+		[Description( "The first model. " + PathHelp )] string first,
+		[Description( "The second model. Empty takes the first again." )] string second = "",
+		[Description( "The two clips, comma separated." )] string clips = "",
+		[Description( "Where the second stands from the first: X,Y,Z in metres and degrees. Empty: on one spot, as toolgun_command retarget duo writes them." )] string offset = "",
+		[Description( "What touches, e.g. hand-right=hand-left. Needed when the sizes differ much." )] string contact = "",
+		[Description( "Mend it and write new files." )] bool fix = false,
+		[Description( ExtraHelp + " --to-a and --to-b name the new files." )] string extra = "" )
+	{
+		var args = new List<string> { "anim", "duo", Required( first, "first" ) };
+		if ( !string.IsNullOrWhiteSpace( second ) )
+			args.Add( second.Trim() );
+		if ( !string.IsNullOrWhiteSpace( clips ) )
+			args.AddRange( ["--clips", clips.Trim()] );
+		if ( !string.IsNullOrWhiteSpace( offset ) )
+			args.AddRange( ["--offset", offset.Trim()] );
+		if ( !string.IsNullOrWhiteSpace( contact ) )
+			args.AddRange( ["--contact", contact.Trim()] );
+		args.Add( fix ? "--fix" : "--check" );
+		args.AddRange( Cli.Split( extra ) );
+		return Cli.Run( args, writes: fix, findings: true );
+	}
+
 	[McpTool( "toolgun_body" )]
 	[Description( "A full body for any creature or person in one go: a ragdoll with joints that suit its limbs, limbs that come off with closed wounds, and NAME.limbs.json that says which limb is which for the game to read. Its own model gets the ragdoll (backed up first). Runs toolgun body." )]
 	public static Task<string> Body(
