@@ -38,6 +38,7 @@ finder_shown :: proc() -> bool {
 
 finder_open :: proc(keys := false) {
 	finder.open, finder.keys, finder.where_, finder.at = true, keys, ui.kind, 0
+	field_shared(&finder.query)
 	field_set(&finder.query, "")
 	focus_on(clay.ID("finder-query"))
 	ui.again = true
@@ -337,6 +338,7 @@ project_chip :: proc() {
 	picked := -1
 	width := min(f32(160), text_width(elide(face, .Regular, pxu(SIZE_SMALL), px(120)), .Regular, pxu(SIZE_SMALL)) / ui.scale + 40)
 	was := here
+	field_shared(&s.switching.find)
 	changed := choice_menu(&s.switching, "project-chip", &here, names[:], &picked, width, folders[:], face, 240)
 	if here != was {
 		s.chip_open, s.chip_in = here, ui.kind

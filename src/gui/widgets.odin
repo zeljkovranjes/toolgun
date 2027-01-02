@@ -701,6 +701,14 @@ Field :: struct {
 	anchor: int,
 }
 
+// For a field that outlives the window it is first typed in, as a part of the
+// bar in every window does: that window's memory goes with it.
+field_shared :: proc(f: ^Field) {
+	if f.text == nil {
+		f.text.allocator = windows[.Main].ctx.allocator
+	}
+}
+
 field_text :: proc(f: ^Field) -> string {
 	return string(f.text[:])
 }

@@ -119,7 +119,8 @@ arm_mapping_open :: proc(file: int) {
 			}
 		}
 	}
-	for h in usecases.arm_mapping_names(rig, mapping) {
+	// Their names are the rig's, which can be read again meanwhile.
+	for h in arm_clone_hands(usecases.arm_mapping_names(rig, mapping, context.temp_allocator)) {
 		e := &popup.hands[h.side]
 		e.present = true
 		e.wrist, e.clavicle, e.upper_arm, e.forearm = h.wrist, h.clavicle, h.upper_arm, h.forearm
@@ -148,6 +149,12 @@ arm_mapping_open :: proc(file: int) {
 	popup.open, popup.dirty, popup.picker = true, true, 0
 	popup.saved, popup.save_error = "", ""
 	windows[.Arm].again = true
+}
+
+// A bone's name in the popup's own memory.
+@(private = "file")
+popup_text :: proc(name: string) -> string {
+	return strings.clone(name, virtual.arena_allocator(&popup.arena))
 }
 
 @(private = "file")
@@ -416,7 +423,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 				if row() {
 					if button("arm-digit-joint", "Add joint", index = id) {
 						last := len(d.segments) > 0 ? d.segments[len(d.segments) - 1] : e.wrist
-						append(&d.segments, next_child(rig, last))
+						append(&d.segments, popup_text(next_child(rig, last)))
 						popup.dirty = true
 					}
 					if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
@@ -438,7 +445,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 			if button("arm-digit-role", fmt.tprintf("Add %s", strings.to_lower(domain.DIGIT_ROLE_NAMES[role], context.temp_allocator)), index = u32(side) * 10 + u32(role)) {
 				d := Edit_Digit{role = role}
 				d.segments = make([dynamic]string, virtual.arena_allocator(&popup.arena))
-				append(&d.segments, next_child(rig, e.wrist))
+				append(&d.segments, popup_text(next_child(rig, e.wrist)))
 				append(&e.digits, d)
 				popup.dirty = true
 			}
@@ -446,7 +453,7 @@ hand_column :: proc(rig: domain.Arm_Skeleton, side: domain.Hand_Side) {
 		if button("arm-digit-add", "Add extra digit", index = u32(side)) {
 			d := Edit_Digit{role = .Extra}
 			d.segments = make([dynamic]string, virtual.arena_allocator(&popup.arena))
-			append(&d.segments, next_child(rig, e.wrist))
+			append(&d.segments, popup_text(next_child(rig, e.wrist)))
 			field_set(&d.slot, fmt.tprintf("extra%d", len(e.digits) + 1))
 			append(&e.digits, d)
 			popup.dirty = true
@@ -641,7 +648,7 @@ bone_picker_list :: proc(rig: domain.Arm_Skeleton) {
 
 @(private = "file")
 pick_bone :: proc(name: string) {
-	popup.value^ = name
+	popup.value^ = popup_text(name)
 	popup.dirty = true
 	bone_picker_close()
 }

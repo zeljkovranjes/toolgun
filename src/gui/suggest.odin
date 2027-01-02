@@ -160,8 +160,8 @@ suggest_remember :: proc(kind: Suggest_Kind, name: string) {
 	gui_set(key, strings.to_string(b))
 }
 
-// names are the window's own, for .Own; they are indexed once for as long as
-// they stay. needs says the name has to exist, so one that does not is marked.
+// names are the window's own, for .Own; they are kept and indexed once for as
+// long as they stay the same. needs says the name has to exist, so one that does not is marked.
 suggest_field :: proc(id: string, f: ^Field, kind: Suggest_Kind, placeholder := "", names: []string = nil, needs := true, invalid := false) -> (changed: bool) {
 	eid := clay.ID(id)
 	s := &state
@@ -212,7 +212,13 @@ suggest_begin :: proc(field_id: u32, f: ^Field, kind: Suggest_Kind, names: []str
 		s.own, s.own_of, s.index = {}, 0, nil
 		s.field, s.window = field_id, ui.kind
 		if kind == .Own {
-			s.own = domain.suggest_index(names, virtual.arena_allocator(&s.arena))
+			// What they are asked with lives for a frame, or as long as the job that read them.
+			allocator := virtual.arena_allocator(&s.arena)
+			own := make([]string, len(names), allocator)
+			for name, i in names {
+				own[i] = strings.clone(name, allocator)
+			}
+			s.own = domain.suggest_index(own, allocator)
 			s.own_of = suggest_names_key(names)
 		}
 	}
