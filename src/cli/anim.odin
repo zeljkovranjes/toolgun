@@ -11,11 +11,13 @@ import "../usecases"
 
 anim_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
-		return usage_error("anim needs a command: check, weight, film or events")
+		return usage_error("anim needs a command: check, duo, weight, film or events")
 	}
 	switch args[0] {
 	case "check":
 		return anim_check_command(s, args[1:])
+	case "duo":
+		return anim_duo_command(s, args[1:])
 	case "film":
 		return anim_film_command(s, args[1:])
 	case "events":

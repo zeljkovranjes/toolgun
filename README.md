@@ -75,6 +75,8 @@ build/toolgun collide fit ./my_cool_game/Assets/models/chair.vmdl
 - `toolgun character MESH --clips FOLDER --to NEW.vmdl` rigs a mesh, puts your clips on it, adds a ragdoll and checks it all.
 - `toolgun guide creature` prints the order of work for a whole new creature, `guide person` for a person.
 - `toolgun anim check MODEL` finds trembling bones, sliding feet, limbs in each other and loops that do not meet.
+- `toolgun retarget fit MODEL --clips Vault --contact hands=rail@1.2` takes a vault, a climb or a pull-up to another height.
+- `toolgun anim duo MODEL_A MODEL_B --clips A,B` finds hands off the other body and bodies in each other; `--fix` mends them.
 - `toolgun body creature.vmdl` gives any creature a ragdoll, limbs that come off and a list of its limbs for your game.
 - `toolgun anim weight hero.glb --fix` moves the body over its feet where a clip is out of balance, and writes the clips to a new file.
 - `toolgun check . --only damping` finds ragdoll bodies that stop in the air; `--fix damping` mends them.
