@@ -82,6 +82,7 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 	if !open^ {
 		return
 	}
+	ui.menu_open = true
 	opening := s.menu_reveal
 	// The rows: a choice, or the head of the group of choice -1 - row.
 	rows := make([dynamic]i32, 0, len(choices) + 8, context.temp_allocator)
@@ -97,7 +98,7 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 		append(&rows, i32(i))
 	}
 	list := clay.ID(id, 1)
-	if ui.released && !s.menu_drag.moved && !clay.PointerOver(list) && !clay.PointerOver(opener) || key_pressed(sdl.K_ESCAPE) {
+	if ui.released && !s.menu_drag.moved && !clay.PointerOver(list) && !clay.PointerOver(opener) || ui.menu_esc || key_pressed(sdl.K_ESCAPE) {
 		open^ = false
 		return
 	}

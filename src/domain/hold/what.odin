@@ -361,7 +361,7 @@ hold_sides :: proc(item: ^Item, s: ^Shape, bvh: ^weapon.Mesh_Bvh, rig: ^weapon.C
 		hand := rig_of(rig, side)
 		out: f32 = side == .Left ? 1 : -1
 		edge := s.middle + across * out * (half_along(s, across) + hand.hand_length * .1) - stands * half_along(s, stands) * .25
-		palm := edge + face * hand.hand_length * .02
+		palm := edge + face * hand.hand_length * .08
 		pose := hand_at(hand, palm, -face * .8 + stands * .6, -across * out)
 		close_on(hand, bvh, &pose, .7)
 		item.hands[.Main][side], item.hands[.Support][side] = pose, pose
@@ -483,7 +483,7 @@ GUESSES := [?]struct {
 } {
 	{.Smoke, "cigar cigarette cig joint pipe vape"},
 	{.Call, "phone smartphone telephone mobile handset iphone walkie"},
-	{.Drink, "cup mug glass bottle can soda beer tankard coffee tea drink juice flask wine water"},
+	{.Drink, "sodacan beercan cup mug glass bottle can soda beer tankard coffee tea drink juice flask wine water"},
 	{.Eat, "food apple burger hotdog pizza bread sandwich chip chippacket icecreamcone cone cake cookie fruit banana donut"},
 	{.Read, "book newspaper letter paper map magazine note clipboard"},
 	{.Aim, "gun pistol rifle revolver camera flashlight torch binoculars"},

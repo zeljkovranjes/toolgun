@@ -66,6 +66,9 @@ Ui :: struct {
 	// When the tooltip that is asked for was first asked for, and whether
 	// this frame asked for one.
 	tip_since:        u64,
+	// A drop-down is open, was in the frame before, and takes this Esc: nothing
+	// under it gets that key.
+	menu_open, menu_was, menu_esc: bool,
 	// The smallest it gets, at the usual scale.
 	least:            [2]i32,
 	// What hovered was last true for: what a tooltip is about.
@@ -234,6 +237,10 @@ focus_frame_begin :: proc() {
 		ui.tip_since = 0
 	}
 	ui.tip_asked = false
+	ui.menu_was, ui.menu_open, ui.menu_esc = ui.menu_open, false, false
+	if ui.menu_was && key_pressed(sdl.K_ESCAPE) {
+		ui.menu_esc = true
+	}
 	ui.closes_last, ui.closes = ui.closes, 0
 	ui.last_motion, ui.motion = ui.motion, ui.last_motion
 	clear(&ui.motion)
