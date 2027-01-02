@@ -158,7 +158,7 @@ export_skeleton :: proc(rig: domain.Arm_Skeleton, space: Export_Space, allocator
 	bones := make([]model.Bone, len(rig.bones), allocator)
 	for b, i in rig.bones {
 		x := export_local(space, b.rest, b.parent < 0)
-		bones[i] = {b.name, b.parent, {x.pos, x.rot, {1, 1, 1}}}
+		bones[i] = {name = b.name, parent = b.parent, rest = {x.pos, x.rot, {1, 1, 1}}}
 	}
 	return {bones = bones, up_axis = .Z, unit_meters = 0.01, unit_stated = true}
 }

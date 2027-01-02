@@ -51,11 +51,11 @@ made_creature :: proc(how: Made) -> (skeleton: model.Skeleton, clip: model.Clip)
 	world := make([]model.Transform, len(joints) + 1)
 	bones := make([]model.Bone, len(joints) + 1)
 	world[0] = {{.05, 0, .02} / how.unit, stand * how.turn, how.size}
-	bones[0] = {"Armature", -1, world[0]}
+	bones[0] = {name = "Armature", parent = -1, rest = world[0], holder = true}
 	for j, i in joints {
 		axis := linalg.normalize([3]f32{f32(i % 3) - .7, f32(i % 2) + .2, .5})
 		world[i + 1] = {model.rotate(stand, j.at) / how.unit, stand * linalg.quaternion_angle_axis_f32(f32(i) * 1.1, axis), how.size}
-		bones[i + 1] = {j.name, j.parent, model.transform_under(world[j.parent], world[i + 1])}
+		bones[i + 1] = {name = j.name, parent = j.parent, rest = model.transform_under(world[j.parent], world[i + 1])}
 	}
 	skeleton = {bones = bones, up_axis = how.up, front = how.front, unit_meters = how.unit, unit_stated = true}
 	n, frames := len(bones), 24
@@ -122,6 +122,13 @@ round_trip :: proc(t: ^testing.T, s: usecases.Services, folder, name: string, so
 			if !testing.expectf(t, open_error == "", "%s: %s", file, open_error) {
 				continue
 			}
+			if extension == "fbx" || extension == "glb" {
+				// What holds the bones is no bone in the file written either.
+				for b in source.skeleton.bones {
+					k := model.find_bone(other.skeleton, b.name)
+					testing.expectf(t, k >= 0 && other.skeleton.bones[k].holder == b.holder, "%s: %s is %s", file, b.name, b.holder ? "made a bone" : "no bone")
+				}
+			}
 			scale: f32 = 1
 			if other.skeleton.unit_meters > 0 {
 				scale = other.skeleton.unit_meters / source.skeleton.unit_meters
@@ -139,8 +146,9 @@ round_trip :: proc(t: ^testing.T, s: usecases.Services, folder, name: string, so
 		where_to := ""
 		reader: usecases.Clip_Files
 		for clip, i in clips {
-			back, load_error := usecases.retarget_load_clip(s, onto, i, own_rate = true, files = &reader)
+			back, load_error := usecases.retarget_load_clip(s, onto, i, files = &reader)
 			testing.expectf(t, load_error == "" && abs(f32(back.frames - 1) / back.fps - f32(clip.frames - 1) / clip.fps) < .01, "%s as %s, %s: %d frames at %f, not %d at %f %s", name, extension, clip.name, back.frames, back.fps, clip.frames, clip.fps, load_error)
+			testing.expectf(t, extension != "glb" || abs(back.fps - clip.fps) < .01 && back.frames == clip.frames, "%s as glb, %s: %d frames at %f, not %d at %f", name, clip.name, back.frames, back.fps, clip.frames, clip.fps)
 			mm, bone, frame := furthest(source.skeleton, clip, back)
 			if mm > worst || mm != mm {
 				worst, where_to = mm, fmt.aprintf("%s in frame %d of %s", bone, frame, clip.name)
@@ -218,7 +226,7 @@ clips_of_files_come_back_where_they_were :: proc(t: ^testing.T) {
 		clips := make([]model.Clip, len(source.clips))
 		files: usecases.Clip_Files
 		for &clip, i in clips {
-			clip, _ = usecases.retarget_load_clip(s, source, i, own_rate = true, files = &files)
+			clip, _ = usecases.retarget_load_clip(s, source, i, files = &files)
 		}
 		usecases.clip_files_close(&files)
 		name := path[strings.last_index_byte(path, '/') + 1:]

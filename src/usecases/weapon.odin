@@ -1371,7 +1371,7 @@ to_model_xform :: proc(x: weapon.XForm) -> model.Transform {
 export_skeleton_of :: proc(s: ^weapon.Skeleton) -> model.Skeleton {
 	bones := make([]model.Bone, len(s.bones), context.temp_allocator)
 	for b, i in s.bones {
-		bones[i] = {weapon.engine_bone(b.name, context.temp_allocator), b.parent, to_model_xform(b.rest)}
+		bones[i] = {name = weapon.engine_bone(b.name, context.temp_allocator), parent = b.parent, rest = to_model_xform(b.rest)}
 	}
 	return {bones = bones, up_axis = .Z, unit_meters = 0.0254, unit_stated = true}
 }

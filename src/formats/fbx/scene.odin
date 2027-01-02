@@ -701,6 +701,13 @@ bone_rest_worlds :: proc(s: ^Loaded) {
 @(private)
 build_skeleton :: proc(s: ^Loaded, up_axis: model.Up_Axis, unit_meters: f32, unit_stated: bool) {
 	bone_rest_worlds(s)
+	limb :: proc(o: Object) -> bool {
+		return o.sub == "LimbNode" || o.sub == "Root"
+	}
+	limbs := false
+	for m in s.bones {
+		limbs ||= limb(s.objects[m])
+	}
 	bones := make([]model.Bone, len(s.bones))
 	for m, b in s.bones {
 		parent := s.parent_model[m] >= 0 ? nearest_bone(s, s.parent_model[m]) : -1
@@ -712,6 +719,7 @@ build_skeleton :: proc(s: ^Loaded, up_axis: model.Up_Axis, unit_meters: f32, uni
 			name   = s.objects[m].name,
 			parent = parent,
 			rest   = model.transform_from_matrix(local),
+			holder = limbs && !s.weapon && !limb(s.objects[m]) && (parent < 0 || bones[parent].holder),
 		}
 	}
 	s.skeleton = {

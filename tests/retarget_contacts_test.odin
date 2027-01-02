@@ -266,6 +266,7 @@ a_rest_off_the_floor_keeps_the_clip_on_its_floor :: proc(t: ^testing.T) {
 	rig, _ := usecases.retarget_rig(source, presets)
 	options := domain.DEFAULT_RETARGET_OPTIONS
 	options.passes = {.Baseline, .Foot_Contacts}
+	options.mend_own = true
 	_, report := usecases.retarget_clip(rig, rig, clip, options)
 	r := report.foot_contacts
 	log.infof("21_11 onto itself: %d contacts on %d legs, hips drop %.3f units, pin error %.2f mm, below ground %.2f -> %.2f mm", r.contacts, r.legs_with_contact, r.hips_drop, r.pin_error, r.below_before, r.below_after)

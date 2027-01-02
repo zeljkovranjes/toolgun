@@ -3,6 +3,7 @@ package domain
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:strings"
 
 import "../formats/model"
@@ -273,7 +274,8 @@ clip_name_for :: proc(take, file_stem: string, clips_in_file: int) -> string {
 
 // Whether a clip ends in the pose it starts with, so it plays as a loop: every
 // bone's turn within LOOP_DEGREES and the root's place within LOOP_DISTANCE of
-// the body's size. Clips that travel do not loop in place.
+// the body's size. Clips that travel do not loop in place, and one that plays
+// once does not loop.
 LOOP_DEGREES :: 4
 LOOP_DISTANCE :: 0.02
 
@@ -298,5 +300,64 @@ clip_loops :: proc(skeleton: Skeleton, clip: Clip) -> bool {
 			return false
 		}
 	}
-	return true
+	return !clip_plays_once(clip)
+}
+
+// Words in the names of clips that go round.
+@(private = "file")
+ROUND_WORDS :: []string{"loop", "idle", "walk", "run", "jog", "sprint"}
+
+// How many times faster than it mostly moves, and how fast at least (a bone's
+// turn in degrees a second, over all bones), a clip is at its fastest when it
+// is one short move: a punch or a shot from a stance and back into it.
+@(private = "file")
+ONCE_TIMES :: 4.5
+@(private = "file")
+ONCE_SPEED :: 100
+
+// The share of its usual speed a clip has left at both ends, and how fast it is
+// at least in between, when it comes out of a rest and goes back into it: what
+// goes round is as quick there as anywhere.
+@(private = "file")
+ONCE_RESTS :: .3
+@(private = "file")
+ONCE_MOVES :: 75
+// The same of one end alone, where the clip is in full swing at the other: it
+// breaks out of a rest, or ends in one. Each end is the mean of this many steps:
+// a file may have its last pose twice.
+@(private = "file")
+ONCE_STOPS :: .1
+@(private = "file")
+ONCE_STEPS :: 3
+
+// Whether a clip is one move, played once, though it may end in the pose it
+// starts in. Its name says so where it can.
+clip_plays_once :: proc(clip: Clip) -> bool {
+	n := clip.bone_count
+	if clip.frames < 3 || n == 0 {
+		return false
+	}
+	name := strings.to_lower(clip.name, context.temp_allocator)
+	for word in ROUND_WORDS {
+		if strings.contains(name, word) {
+			return false
+		}
+	}
+	speeds := make([]f32, clip.frames - 1, context.temp_allocator)
+	for &speed, f in speeds {
+		for b in f * n ..< (f + 1) * n {
+			turn := rotation_degrees(clip.rotations[b], clip.rotations[b + n])
+			speed += turn * turn
+		}
+		speed = math.sqrt(speed / f32(n)) * clip.fps
+	}
+	ends := max(speeds[0], speeds[len(speeds) - 1])
+	steps := min(ONCE_STEPS, len(speeds))
+	first, last := math.sum(speeds[:steps]) / f32(steps), math.sum(speeds[len(speeds) - steps:]) / f32(steps)
+	slice.sort(speeds)
+	fastest, usual := speeds[len(speeds) - 1], speeds[len(speeds) / 2]
+	if fastest <= ONCE_MOVES {
+		return false
+	}
+	return fastest > ONCE_SPEED && fastest > ONCE_TIMES * usual || ends < ONCE_RESTS * usual || min(first, last) < ONCE_STOPS * usual && max(first, last) > usual
 }

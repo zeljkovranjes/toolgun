@@ -288,7 +288,7 @@ creature_existing_joints_stay_turned_in_every_output :: proc(t: ^testing.T) {
 	wanted.bones = make([]model.Bone, len(made.bones))
 	for b, i in made.bones {
 		position, rotation := domain.rig_bone_local(made, i)
-		wanted.bones[i] = {b.name, b.parent, {position / 100, rotation, 1}}
+		wanted.bones[i] = {name = b.name, parent = b.parent, rest = {position / 100, rotation, 1}}
 	}
 	for source, k in ([?]struct {
 			name: string,

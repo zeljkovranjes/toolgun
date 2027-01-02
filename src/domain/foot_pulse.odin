@@ -125,6 +125,12 @@ foot_plants :: proc(skeleton: Skeleton, clip: Clip, mapping: Bone_Mapping, profi
 			}
 		}
 	}
+	// Down as the clip ends: it stands on, or goes on at the beginning.
+	for foot in feet {
+		if foot.low > 0 {
+			append(out, foot.impact)
+		}
+	}
 }
 
 // The same exposure at a given clip time whether playing, stepping or seeking
