@@ -469,11 +469,8 @@ frame_overlaps :: proc(w: Balance_Work, scratch: ^Overlap_Scratch, world: []Tran
 	body_penetrations(body.volumes, &scratch.pose, options, &scratch.hits)
 	clear(&scratch.worst)
 	search: for hit in scratch.hits {
-		for pair in body.contract.inside {
-			a, b := part_name(body, hit.part), part_name(body, hit.inside)
-			if (strings.equal_fold(pair[0], a) && strings.equal_fold(pair[1], b)) || (strings.equal_fold(pair[0], b) && strings.equal_fold(pair[1], a)) {
-				continue search
-			}
+		if anim_may_touch(body, anim_part_name(body, int(hit.part)), anim_part_name(body, int(hit.inside))) {
+			continue
 		}
 		for &known in scratch.worst {
 			if pair_at(w, 0, known) == pair_at(w, 0, hit) {
@@ -486,17 +483,6 @@ frame_overlaps :: proc(w: Balance_Work, scratch: ^Overlap_Scratch, world: []Tran
 		append(&scratch.worst, hit)
 	}
 	return scratch.worst[:]
-}
-
-// The name of a part, as the check has it: a limb may be called left alone.
-@(private = "file")
-part_name :: proc(body: Anim_Body, part: i32) -> string {
-	if part == 0 {
-		return "trunk"
-	}
-	p := body.volumes.parts[part]
-	role := limb_role_name(p.role)
-	return strings.contains(p.slot, role) ? p.slot : strings.concatenate({p.slot, " ", role}, context.temp_allocator)
 }
 
 // Turns limbs away from what the layer has brought them into: the one that is
@@ -600,7 +586,7 @@ balance_overlaps :: proc(w: ^Balance_Work, allocator := context.allocator) -> []
 			found[k].last = f
 			if value := anim_mm(w.body, hit.depth); value > found[k].value {
 				found[k].value, found[k].frame = value, f32(f)
-				found[k].part = strings.concatenate({part_name(w.body, hit.part), " in ", part_name(w.body, hit.inside)}, allocator)
+				found[k].part = strings.concatenate({anim_part_name(w.body, int(hit.part)), " in ", anim_part_name(w.body, int(hit.inside))}, allocator)
 			}
 		}
 	}

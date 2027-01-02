@@ -70,14 +70,17 @@ build/toolgun collide fit ./my_cool_game/Assets/models/chair.vmdl
 
 `project check` exits with code 1 if it finds a project error. Run `toolgun --help` for all commands, or `toolgun COMMAND --help` for one.
 
+- `toolgun walk creature.vmdl --speed 1.5 --as both` adds a walk to any model with legs, as an animation and as a component that steps on real ground.
 - `toolgun gibs crate.vmdl --pieces-only` writes only the broken pieces and their materials.
 - `toolgun character MESH --clips FOLDER --to NEW.vmdl` rigs a mesh, puts your clips on it, adds a ragdoll and checks it all.
 - `toolgun guide creature` prints the order of work for a whole new creature, `guide person` for a person.
 - `toolgun anim check MODEL` finds trembling bones, sliding feet, limbs in each other and loops that do not meet.
+- `toolgun retarget fit MODEL --clips Vault --contact hands=rail@1.2` takes a vault, a climb or a pull-up to another height.
+- `toolgun anim duo MODEL_A MODEL_B --clips A,B` finds hands off the other body and bodies in each other; `--fix` mends them.
 - `toolgun body creature.vmdl` gives any creature a ragdoll, limbs that come off and a list of its limbs for your game.
 - `toolgun anim weight hero.glb --fix` moves the body over its feet where a clip is out of balance, and writes the clips to a new file.
 - `toolgun check . --only damping` finds ragdoll bodies that stop in the air; `--fix damping` mends them.
-- `toolgun anim film fox.vmdl --to films` films each animation: an mp4 at real time and slowly, a sheet of stills and a GIF under 20 MB.
+- `toolgun anim film fox.vmdl --to films` films each animation: an mp4 at real time and slowly, a sheet of stills and a GIF, each under 20 MB.
 - `toolgun anim events fox.vmdl --sound hit=sounds/hit.sound --write` finds footsteps, landings and hits and writes them into the model.
 - `toolgun rig creature.fbx --profile existing --to creature.vmdl` keeps the file's bones and how they are turned, so its clips still play.
 `project check` exits with code 1 if it finds a project error. `collide check` lists how far each model's collision is off what it draws and exits with code 1 if one is over the limit. `collide fit` makes hulls that stay within it. Run `toolgun --help` for all commands.

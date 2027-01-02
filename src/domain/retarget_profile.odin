@@ -254,7 +254,8 @@ profile_of :: proc(skeleton: Skeleton, mapping: Bone_Mapping, known: bool, alloc
 		#partial switch limb.role {
 		case .Leg:
 			radius = 0.045
-			limb.contact_bone = lowest_bone(rig, limb.chain.bones)
+			// Never the hip itself: a spider's body may hang as low as its feet.
+			limb.contact_bone = lowest_bone(rig, limb.chain.bones[len(limb.chain.bones) > 1 ? 1 : 0:])
 			limb.contact = DEFAULT_CONTACT
 		case .Arm:
 			radius = 0.035

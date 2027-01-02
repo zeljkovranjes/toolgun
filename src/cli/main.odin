@@ -133,6 +133,9 @@ Usage:
                           [--mesh-acceleration X] [--mesh-goals X] [--mesh-collision X]
                           [--mesh-balance X] [--key-spacing N] [--mesh-iterations N]
                           [--mesh-sweeps N] [--window-iterations N] [--mesh-threads N]
+  toolgun retarget fit MODEL [CLIPS...] --contact WHAT=KIND@HEIGHT[,...] [--clips A,B]
+                          [--to FILE] [--dry-run] [--force] [--overwrite]
+                          [--contract FILE.anim.json] [--json] [--engine DIR]
   toolgun arm inspect FILE [--target] [--graph PATH] [--fps N] [--project DIR]
                           [--engine DIR] [--json]
   toolgun arm map FILE [--target] [--mapping FILE.json] [--palm SIDE=FX,FY,FZ:DX,DY,DZ]
@@ -168,6 +171,9 @@ Usage:
                           [--engine DIR] [--dry-run]
   toolgun anim check MODEL [CLIPS...] [--clips A,B] [--contract FILE.anim.json] [--save-contract]
                           [--prove] [--fail-on fault|warning|never] [--json] [--engine DIR]
+  toolgun anim duo MODEL_A [MODEL_B] [--clips A,B] [--offset X,Y,Z,DEG] [--check | --fix]
+                          [--contact HAND=PART,...] [--to-a FILE] [--to-b FILE] [--overwrite]
+                          [--contract-a FILE] [--contract-b FILE] [--json] [--engine DIR]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
                           [--surface NAME] [--no-hitboxes|--keep-hitboxes] [--lists shapes,joints,masses,hitboxes]
@@ -177,6 +183,10 @@ Usage:
                           [--json] [--timing] [--engine DIR]
   toolgun body MODEL [--to NEW.vmdl] [--gibs on|off] [--sway on|off] [--mass KG]
                           [--limbs-only] [--no-backup] [--dry-run] [--json] [--engine DIR]
+  toolgun walk MODEL [--speed M_S] [--as clip|live|both] [--to FILE] [--name walk]
+                          [--gait auto|walk|trot|run|pace|gallop|wave|ripple|tripod]
+                          [--step-height F] [--stride F] [--bob F] [--lean F] [--turn DEG_S]
+                          [--root-motion in-place|extract|keep] [--dry-run] [--json] [--engine DIR]
   toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]] [--clear]
                           [--soft X,Y,Z,NX,NY,NZ,RADIUS[,alone][,name=soft_1]] [--remove-soft BONE]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
@@ -437,6 +447,21 @@ between them, on --mesh-threads (all cores); rotations are rebuilt from the posi
 (at most --point-max-contacts, 4, each at most --point-max-seconds, 1.5, together on at
 most --point-max-share, 0.35, of the frames) and over the mesh otherwise.
 
+retarget fit moves what a clip's hands and feet hold to another height: a vault to a
+higher rail, a climb to other rungs, a pull-up to a lower ledge. WHAT is hands, feet,
+a limb (hand-left, foot-front-right) or a bone of it. KIND@HEIGHT, in metres or with
+cm or in behind it, is rail@1.2 (an edge that is held, stepped on or gone over),
+ledge@0.8 (a surface from above), rung@0.3 (a ladder: each hold on the nearest rung,
+rung@0.3+0.15 with the lowest at 0.15) or floor@0. The holds are found in the clip,
+where a hand or foot is still against the world or goes by with a moving ladder;
+rail@1.0:1.2 says that what is held was drawn at 1.0. Hands and feet on the same thing
+go along, feet on the floor stay, the body's path is drawn along smoothly and passes
+the edge as it did. A climb that loops goes faster or slower, to end on a rung. A
+limb that cannot reach is named with how much it is short, and that clip, or one with
+a new fault, is not made without --force. New clips are NAME_fitted, in a new file
+beside the model (--to: .dmx, .fbx, .glb, .gltf, .bvh), or in the model itself with
+--to MODEL.vmdl, backed up first.
+
 arm retargets first-person hand and arm animation (the Arm Retargeter, a port of
 sbox-humanoid-hand-retargeter) from an FBX's takes or a weapon model's sequences onto
 the s&box Human or Citizen FPS arms, a model or custom hands from an FBX. inspect lists
@@ -489,6 +514,19 @@ first bone, with the "name" and "role" that body and gibs go by. It is read on e
 --prove spoils the clips in memory, one fault at a time, and fails when one is not
 found.
 
+anim duo looks at two bodies in one clip, each a model with a clip of its own, played
+in one place as retarget duo writes them: at the same spot, or B moved by --offset
+(metres and degrees about up). --clips names A's clip and B's, or a file that holds
+one; one MODEL alone holds both. --check (the default) finds hands on the other body
+that are off it or slip along it, and any part of one in the other, between frames
+too, with who, where, when and by how much, and exits 1. Hands on the other are
+found where they are near it and go along with it; --contact hand-right=hand-left
+says so for the whole clip (b:hand-left=trunk for B's hand on A), which two bodies of
+different sizes need. --fix brings hands back onto the other's surface and parts the
+bodies, smoothly, with the feet where they stand, into NAME_mended files beside the
+models (--to-a, --to-b; a model's own .vmdl adds the clip there, backed up first).
+What cannot be mended is named and left, and the exit is 1.
+
 ragdoll fits physics bodies, joints and hitboxes to a rigged model (a VMDL, FBX,
 glTF/GLB or DMX) so it can ragdoll and take damage. Each body is a capsule (a box
 where that holds the skin in less room) on a bone, fitted to the vertices that bone
@@ -533,6 +571,20 @@ To correct a limb, write "limbs": {"BONE": {"name": "left claw", "role": "arm"}}
 NAME.anim.json beside the model (roles: head, arm, leg, wing, antenna, tail, other) and
 run it again. The model is backed up once, and nothing is written when a step fails.
 With --to, or for a mesh file, a new model is made and the original stays as it is.
+
+walk makes a walk for any model with legs: two, four, six, eight, an odd number, or
+with one missing. --speed is in metres a second; without it the speed suits the legs.
+Each foot stays where it is put until it lifts, and the body goes over the feet that
+stand. --gait auto takes the gait for the speed; too fast for the legs, it says how fast
+they go. --step-height, --stride, --bob and --lean are times what it does by itself
+(1), --turn walks a curve to the left (or right, below 0). --as clip (the default) adds
+a looping animation with footsteps to a .vmdl, which is backed up first, or writes --to
+a new .vmdl, or a clip alone as .fbx, .glb, .gltf, .bvh or .dmx. It walks in place;
+--root-motion extract moves it and has ModelDoc take the motion out, as a curve always
+does, and keep leaves it in. --as live writes NAME.walk beside the .vmdl and adds the
+Walk component (ToolgunWalk) to its project: put it on the object, and its feet step as
+the object moves, on slopes, stairs and moving platforms. Legs not found, or taken for
+arms, are named under feet in NAME.anim.json (toolgun anim check --save-contract).
 
 sway makes a rigged model's tail, hair, skirt and other loose parts move on their
 own on a bone-merged child renderer in s&box. It finds loose chains on creatures,
@@ -796,9 +848,10 @@ High. --materials points the project's .vmat files at the tiered shader.
 anim film makes pictures of a model's clips (all, or those --clips names) without
 an editor, a window or a graphics card: CLIPS are files or folders with more of
 them. Each clip gets an mp4 (from the front and the side at real time, a loop three
-times, then --slow times slower), a sheet of stills with the time on each, and a GIF
-of at most --max-mb megabytes: to be that small it gives up colours, then frames,
-then size, and says so. The planks lie still, so a foot that slides is seen to. The
+times, then --slow times slower), a sheet of stills with the time on each, and a GIF.
+Neither mp4 nor GIF is over --max-mb megabytes: to be that small an mp4 gives up
+quality, then size, a GIF colours, then frames, then size, and it says so. When
+nothing fits it says that and exits 1. The planks lie still, so a foot that slides is seen to. The
 camera goes along with a clip that travels and shows how far it went. --marks draws
 what anim check finds: a ring at the bone and the finding, while it lasts. The mp4
 needs ffmpeg: toolgun mocap ffmpeg brings it, or put your own on the PATH.
@@ -944,7 +997,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return mocap_command(s, args[1:])
 	case "retarget":
 		if len(args) < 2 {
-			return usage_error("retarget needs a command: map, clips, check, export, append, convert, duo, mirror, presets, save-preset, mapping-export, mapping-import, smart-port or stock")
+			return usage_error("retarget needs a command: map, clips, check, export, append, convert, duo, fit, mirror, presets, save-preset, mapping-export, mapping-import, smart-port or stock")
 		}
 		switch args[1] {
 		case "map":
@@ -971,6 +1024,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 			return retarget_mirror_command(s, args[2:])
 		case "duo":
 			return retarget_duo_command(s, args[2:])
+		case "fit":
+			return retarget_fit_command(s, args[2:])
 		case "smart-port":
 			return retarget_smartport_command(s, args[2:])
 		case "stock":
@@ -999,6 +1054,8 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return ragdoll_command(s, args[1:])
 	case "body":
 		return body_command(s, args[1:])
+	case "walk":
+		return walk_command(s, args[1:])
 	case "sway":
 		return sway_command(s, args[1:])
 	case "lod":

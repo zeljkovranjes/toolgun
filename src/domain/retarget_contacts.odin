@@ -403,6 +403,10 @@ leg_feet :: proc(skeleton: Skeleton, profile: Body_Profile, options: Foot_Contac
 		k := len(bones) - 1
 		if at, found := slice.linear_search(bones, limb.contact_bone); found {
 			k = at
+		} else if limb.contact_bone >= 0 {
+			// A foot that is a bone apart from its leg.
+			append(&feet, Foot{i, bones, limb.contact_bone, -1, {}})
+			continue
 		}
 		b := bones[k]
 		if terminal_foot(skeleton, profile, limb) {
