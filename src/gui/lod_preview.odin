@@ -100,7 +100,10 @@ preview_build :: proc() {
 			meshes[k] = usecases.lod_engine_mesh(session.source, k, level, allocator = allocator)
 		}
 		src.meshes = meshes
-		src.skeleton.up_axis = .Z
+		// Without the bones: they are in the file's own axes and sizes, and would
+		// take the middle of the view away from the model.
+		src.skeleton = {up_axis = .Z}
+		src.standing = {}
 		view_build(&preview.views[i], src)
 		view_frame(&preview.views[i], src, {})
 	}

@@ -533,6 +533,13 @@ converter_result_banner :: proc() {
 	if job.ok {
 		written := job.converter.written
 		text, file, notes = fmt.tprintf("Saved %s", presenters.convert_result(written)), written.files[0], written.notes
+		if usecases.progress_cancelled(&job.progress) {
+			asked := len(job.converter.request.clips)
+			if asked == 0 {
+				asked = len(job.reads[0].converter.session.clips)
+			}
+			text = fmt.tprintf("Stopped: %s of %s saved", presenters.thousands(written.clips), presenters.plural(asked, "clip", "clips"))
+		}
 	}
 	if result_notice("converter-result", job.ok, text, file, notes) {
 		job_drop(&s.written)

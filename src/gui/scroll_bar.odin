@@ -10,7 +10,14 @@ Scroll_Bar :: struct {
 	box:   clay.BoundingBox,
 	// The handle, empty when all is in sight.
 	thumb: clay.BoundingBox,
+	// How far it can go.
+	more:  f32,
 }
+
+// One notch of the wheel moves a place that scrolls by so much, about two and a
+// half rows.
+@(private = "file")
+WHEEL_STEP :: 60
 
 @(private = "file")
 BAR_WIDTH :: 4
@@ -37,11 +44,31 @@ scroll_bars_end :: proc() {
 		}
 		bar := Scroll_Bar{id = id, box = clay.GetElementData({id = id}).boundingBox}
 		room, all := data.scrollContainerDimensions.height, data.contentDimensions.height
+		bar.more = max(all - room, 0)
 		if all > room + 1 && room >= px(40) {
 			tall := max(room * room / all, px(24))
 			bar.thumb = {bar.box.x + bar.box.width - px(BAR_WIDTH + 1), bar.box.y + (room - tall) * clamp(-data.scrollPosition.y / (all - room), 0, 1), px(BAR_WIDTH), tall}
 		}
 		append(&ui.bars, bar)
+	}
+}
+
+// The wheel moves the innermost place under the pointer that has more than is in
+// sight. Clay would give it to whatever cuts off what is in it, as a name in a
+// row or a field does, and then nothing moves.
+scroll_wheel :: proc() {
+	if ui.wheel.y == 0 {
+		return
+	}
+	#reverse for b in ui.bars {
+		if b.more <= 1 || !clay.PointerOver({id = b.id}) {
+			continue
+		}
+		if data := clay.GetScrollContainerData({id = b.id}); data.found && data.scrollPosition != nil {
+			data.scrollPosition.y = clamp(data.scrollPosition.y + ui.wheel.y * px(WHEEL_STEP), -b.more, 0)
+			ui.again = true
+			return
+		}
 	}
 }
 

@@ -141,7 +141,9 @@ list_make :: proc(l: ^List, of: ^List_Of) {
 	allocator := ui.ctx.allocator
 	if l.shown == nil {
 		l.shown, l.found, l.groups = make([dynamic]i32, allocator), make([dynamic]i32, allocator), make([dynamic]List_Group, allocator)
-		l.folded = make(map[string]bool, allocator)
+		if l.folded == nil {
+			l.folded = make(map[string]bool, allocator)
+		}
 		l.anchor, l.cursor = -1, -1
 	}
 	l.reveal ||= l.made.needle != made.needle || l.made.version != made.version || l.made.count != made.count
@@ -498,6 +500,10 @@ list_entry_end :: proc(open: bool) {
 }
 
 list_fold :: proc(l: ^List, name: string, folded: bool) {
+	if l.folded == nil {
+		// Before it was ever shown.
+		l.folded = make(map[string]bool, ui.ctx.allocator)
+	}
 	if folded {
 		if name not_in l.folded {
 			l.folded[strings.clone(name, ui.ctx.allocator)] = true

@@ -278,9 +278,11 @@ tooltip_place :: proc(size: [2]f32, margin: f32) -> (at: [2]f32) {
 		if over := overlap(box, of); over > 0 {
 			covered += over * 100
 		}
-		for id in ui.last_order {
-			if id != ui.over {
-				covered += overlap(box, clay.GetElementData({id = id}).boundingBox)
+		for ids in ([2][]u32{ui.last_order[:], ui.last_rows[:]}) {
+			for id in ids {
+				if id != ui.over {
+					covered += overlap(box, clay.GetElementData({id = id}).boundingBox)
+				}
 			}
 		}
 		if covered < least {
@@ -534,6 +536,7 @@ list_keys :: proc(id: clay.ElementId, selected: ^int, count: int) -> (focused, c
 // A list row: the selection fill, the hover fill under the pointer.
 list_row :: proc(id: clay.ElementId, selected: bool, direction := clay.LayoutDirection.LeftToRight) -> clay.ElementDeclaration {
 	t := ui.theme
+	append(&ui.rows, id.id)
 	v := control_motion(id, hovered(id), selected)
 	return {
 		layout = {sizing = {grow(), clay.SizingFit({min = px(ROW_HEIGHT)})}, padding = pad(SPACE_2, 2), childGap = pxu(direction == .TopToBottom ? SPACE_1 : GAP), childAlignment = {y = .Center}, layoutDirection = direction},
