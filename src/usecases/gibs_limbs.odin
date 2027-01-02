@@ -47,6 +47,30 @@ gibs_has_limbs :: proc(session: Gibs_Session) -> bool {
 	return len(session.source.skeleton.bones) > 1 && (session.skinned || session.own.joints > 0)
 }
 
+// Which of session.named a cut takes something off: the one its bone is on, or,
+// for a cut drawn by hand that names none, the one it goes through. -1 is the
+// body.
+gibs_limb_of_cut :: proc(session: Gibs_Session, cut: domain.Fracture_Slice) -> int {
+	bones := session.source.skeleton.bones
+	if cut.bone != "" {
+		for b, i in bones {
+			if vmdl.bone_name(b.name, context.temp_allocator) == cut.bone {
+				return domain.limb_of_bone(session.named, i)
+			}
+		}
+	}
+	rest := gibs_rest_points(session)
+	parents := domain.limb_parents(session.source.skeleton, session.named)
+	best, nearest := -1, max(f32)
+	for p, i in parents {
+		from := p >= 0 ? rest[p] : rest[i]
+		if d := domain.ragdoll_segment_distance(cut.at, from, rest[i]); d < nearest {
+			best, nearest = p >= 0 ? p : i, d
+		}
+	}
+	return best >= 0 ? domain.limb_of_bone(session.named, best) : -1
+}
+
 // The joints' cuts, from the trunk outwards; none when nothing bends.
 gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocator := context.allocator) -> []domain.Fracture_Slice {
 	out := make([dynamic]domain.Fracture_Slice, allocator)

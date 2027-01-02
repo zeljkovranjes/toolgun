@@ -194,13 +194,41 @@ Walk_Maker :: struct {
 	goes:     domain.Root_Motion,
 }
 
+// What is said of a model without legs: the limbs it has, each with its last
+// bone, and how to say which of them it stands on.
+@(private = "file")
+walk_no_legs :: proc(session: Anim_Session) -> string {
+	bones := session.source.skeleton.bones
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "%s has no legs to walk on.", filepath.base(session.source.path))
+	limbs, _ := body_limbs_said(session.source, session.mapping, session.said, context.temp_allocator)
+	ends := make([dynamic]string, context.temp_allocator)
+	for limb in limbs {
+		if limb.kind == .Head {
+			continue
+		}
+		end := bones[limb.chain[len(limb.chain) - 1]].name
+		if len(ends) == 0 {
+			strings.write_string(&b, " Its limbs, each with its last bone:")
+		}
+		fmt.sbprintf(&b, "\n  %s: %s", limb.name, end)
+		append(&ends, fmt.tprintf("%q", end))
+	}
+	if len(ends) == 0 {
+		fmt.sbprintf(&b, " If it has, name the bones it stands on under feet in %s: {{\"feet\": [\"BONE\", \"BONE\"]}}", filepath.base(session.contract))
+	} else {
+		fmt.sbprintf(&b, "\nKeep those it stands on in %s: {{\"feet\": [%s]}}", filepath.base(session.contract), strings.join(ends[:], ", ", context.temp_allocator))
+	}
+	return strings.to_string(b)
+}
+
 // Chooses gait and steps for the speed and makes the clip.
 @(private = "file")
 walk_make :: proc(session: Anim_Session, request: Walk_Request, result: ^Walk_Result, maker: ^Walk_Maker) -> (error: string) {
 	on, join, apart := anim_joined(session)
 	body, walks := domain.walk_body(on.body)
 	if !walks {
-		return fmt.aprintf("%s has no legs to walk on. If it has, name the bones it stands on under feet in %s", filepath.base(session.source.path), filepath.base(session.contract))
+		return walk_no_legs(session)
 	}
 	settings := request.settings
 	if problem := domain.walk_gait_problem(body, settings.gait); problem != "" {
