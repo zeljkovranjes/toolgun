@@ -42,7 +42,7 @@ godot_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Godot, "toolgun · Import", size, {720, 480}) {
+	if !window_open(.Godot, "toolgun · Import", size, {860, 560}) {
 		return
 	}
 	if windows[.Godot].focus == 0 {

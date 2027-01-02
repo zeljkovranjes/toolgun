@@ -44,7 +44,7 @@ unreal_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Unreal, "toolgun · Import", size, {720, 480}) {
+	if !window_open(.Unreal, "toolgun · Import", size, {860, 560}) {
 		return
 	}
 	if windows[.Unreal].focus == 0 {

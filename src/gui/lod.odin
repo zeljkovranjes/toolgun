@@ -102,7 +102,7 @@ lod_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Lod, "toolgun · LODs and collision", size, {720, 480}) {
+	if !window_open(.Lod, "toolgun · LODs and collision", size, {860, 560}) {
 		return
 	}
 	if windows[.Lod].focus == 0 {
@@ -716,7 +716,7 @@ lod_main :: proc() {
 				s.level = lod_level_at(result, s.distance)
 				windows[.Lod].again = true
 			}
-			if clay.UI()({layout = {sizing = {fixed(144), fit()}}}) {
+			if clay.UI()({layout = {sizing = {fixed(176), fit()}}}) {
 				if scrub("lod-meters", "Distance (m)", &s.distance, 0.1, 0, reach) {
 					s.level = lod_level_at(result, s.distance)
 					windows[.Lod].again = true

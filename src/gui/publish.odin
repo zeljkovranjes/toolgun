@@ -166,7 +166,7 @@ publish_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Publish, "toolgun · Publish", size, {560, 480}) {
+	if !window_open(.Publish, "toolgun · Publish", size, {860, 560}) {
 		return
 	}
 	if windows[.Publish].focus == 0 {
@@ -183,19 +183,6 @@ publish_open_window :: proc() {
 	s.camera.show_bones = false
 	if publish_connected() {
 		publish_team_pick()
-	}
-}
-
-// Opens the window on a model, as the Rigger hands one over.
-publish_open_model :: proc(path: string) {
-	publish_open_window()
-	if windows[.Publish].window == nil {
-		return
-	}
-	app.publish.pending = strings.clone(path, windows[.Publish].ctx.allocator)
-	windows[.Publish].again = true
-	if shot.path != "" && shot.window == .Rigger {
-		shot.window = .Publish
 	}
 }
 

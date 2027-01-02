@@ -39,6 +39,8 @@ Fold_Draw :: struct {
 disclosure :: proc(id, text: string, closed: ^bool, remember := true) -> bool {
 	eid := clay.ID(id)
 	t := ui.theme
+	forced := false
+	closed := shot.open_all ? &forced : closed
 	if remember && eid.id not_in ui.folds {
 		ui.folds[eid.id] = true
 		switch gui_setting(fold_setting(id)) {

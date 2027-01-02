@@ -163,7 +163,6 @@ Rigger_State :: struct {
 	strip_rig:   bool,
 	creature:    domain.Creature_Kind,
 	facing:      domain.Creature_Facing,
-	creature_menu: Choice_Menu,
 	creature_open: bool,
 	up:          domain.Rig_Up,
 	up_menu:     Choice_Menu,
@@ -262,7 +261,7 @@ rigger_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Rigger, "toolgun · Rigger", size, {720, 480}) {
+	if !window_open(.Rigger, "toolgun · Rigger", size, {860, 560}) {
 		return
 	}
 	// Focus starts on the next thing to do (rule KM10).

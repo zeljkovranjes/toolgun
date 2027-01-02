@@ -697,7 +697,7 @@ preview_overlay :: proc(rig: ^Retarget_Rig) {
 		}
 	}
 	if hover := s.camera.hover; hover >= 0 && hover < len(source.skeleton.bones) {
-		if clay.UI()({
+		if clay.UI(clay.ID("tooltip-bone"))({
 			layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_1), layoutDirection = .TopToBottom},
 			floating = {attachTo = .Root, offset = ui.pointer + {px(14), px(10)}, zIndex = 30, pointerCaptureMode = .Passthrough},
 			backgroundColor = t.raised,
@@ -1182,12 +1182,6 @@ ring :: proc(c: [2]f32, r, width: f32, color: sdl.FColor) {
 @(private)
 srgb_to_linear :: proc(c: f32) -> f32 {
 	return c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4)
-}
-
-@(private = "file")
-linear_to_srgb :: proc(value: f32) -> f32 {
-	c := clamp(value, 0, 1)
-	return c <= 0.0031308 ? c * 12.92 : 1.055 * math.pow(c, 1 / 2.4) - 0.055
 }
 
 // The target's timeline: the source's previewed clip retargeted onto it, with

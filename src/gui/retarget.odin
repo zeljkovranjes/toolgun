@@ -237,7 +237,7 @@ retarget_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Retarget, "toolgun · Retargeter", size, {720, 480}) {
+	if !window_open(.Retarget, "toolgun · Retargeter", size, {860, 560}) {
 		return
 	}
 	if !s.started {
@@ -1104,21 +1104,6 @@ retarget_empty :: proc() -> bool {
 	return rig_source(rig) == nil && rig.loading == nil && !rig.wait_for_install && rig.error == "" && !s.rigger_target
 }
 
-// The passes the Target preview went through, or will once it is made.
-preview_passes :: proc() -> bit_set[domain.Retarget_Pass] {
-	s := &app.retarget
-	if p := s.preview_shown; p != nil && p.ok {
-		return p.retarget_report.passes_run
-	}
-	passes: bit_set[domain.Retarget_Pass]
-	for pass in s.options.passes {
-		if domain.RETARGET_PASSES[pass] != nil && (pass != .Patch_Match || s.options.patch) {
-			passes += {pass}
-		}
-	}
-	return passes
-}
-
 verdict_glyph :: proc(verdict: domain.Verdict) -> Glyph {
 	switch verdict {
 	case .Compatible:
@@ -1186,7 +1171,13 @@ retarget_stock_browser :: proc() {
 			} else if clay.UI(clay.ID("stock-narrow"))({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_2), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom}}) {
 				stock_list()
 				if stock_picker.open && stock_picker.selected >= 0 {
-					stock_side()
+					// The list keeps most of the room.
+					if clay.UI(clay.ID("stock-narrow-side"))({
+						layout = {sizing = {grow(), clay.SizingFit({max = ui.height * .2})}, childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+						clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+					}) {
+						stock_side()
+					}
 				}
 			}
 			if side_foot() {

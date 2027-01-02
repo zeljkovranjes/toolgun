@@ -65,8 +65,8 @@ Shader_State :: struct {
 	textures_of: ^Job,
 	// The last write worked: its files are listed until dismissed.
 	wrote_ok:  bool,
-	mode_closed, follow_closed, output_closed, symbols_closed: bool,
-	parts_closed, bench_closed, others_closed, notes_closed: bool,
+	mode_closed, output_closed, symbols_closed: bool,
+	bench_closed, others_closed, notes_closed: bool,
 }
 
 // A custom element: a bench picture (or its difference from High).
@@ -81,7 +81,7 @@ shader_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Shader, "toolgun · Project check", size, {720, 480}) {
+	if !window_open(.Shader, "toolgun · Project check", size, {860, 560}) {
 		return
 	}
 	if windows[.Shader].focus == 0 {

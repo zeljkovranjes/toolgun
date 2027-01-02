@@ -45,7 +45,7 @@ main_content_width :: proc() -> f32 {
 
 // Whether a tool's list has room in a dock of its own beside the view.
 work_docks :: proc() -> bool {
-	return workspace_width() >= LIST_WIDTH + PANEL_WIDTH + 400
+	return workspace_width() >= LIST_WIDTH + PANEL_WIDTH + 560
 }
 
 // The viewport gets all spare space. Keep the chosen width even if the
@@ -197,6 +197,16 @@ side_foot :: proc() -> bool {
 foot_state :: proc(busy := false) {
 	w := &ui.work
 	w.said = true
+	switch shot.foot {
+	case .Own:
+	case .Progress:
+		_ = foot_work("sweep-work", "Saving clip", 41, 2000)
+		return
+	case .Result:
+		_ = result_notice("sweep-result", true, "1,986 clips in a_model_with_a_very_long_name_that_has_to_be_shortened.vmdl, 14 not", "/tmp/a_model.vmdl", {"One thing to know about it.", "And another."}, {.Anim_Check, .Publish})
+	case .Error:
+		_ = result_notice("sweep-error", false, SWEEP_ERROR)
+	}
 	if w.message == "" {
 		return
 	}
@@ -434,18 +444,6 @@ work_footer :: proc() {
 			glyph(w.level, SIZE_SMALL)
 		}
 		status_text("work-operation", w.message, .Regular)
-	}
-}
-
-// What the main window does by itself, for its foot.
-work_main_status :: proc() {
-	switch {
-	case app.project.opening != nil:
-		work_status(fmt_tprint("Opening ", filepath.base(app.project.path), "…"))
-	case app.setup.running != nil || app.update.running != nil:
-		work_status("Updating s&box…")
-	case app.install.lookup != nil && !job_done(app.install.lookup):
-		work_status("Looking for s&box…")
 	}
 }
 

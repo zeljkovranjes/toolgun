@@ -552,7 +552,7 @@ anim_number :: proc(id, name, unit: string, f: ^Field, usual: f32) -> (taken: bo
 			s.typed = 0
 			taken = !invalid
 		}
-		if clay.UI()({layout = {sizing = {fixed(32), fit()}}}) {
+		if clay.UI()({layout = {sizing = {fixed(48), fit()}}}) {
 			label(unit, t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 	}

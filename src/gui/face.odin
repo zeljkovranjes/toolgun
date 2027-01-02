@@ -93,7 +93,7 @@ face_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Face, "toolgun · Face shapes", size, {720, 480}) {
+	if !window_open(.Face, "toolgun · Face shapes", size, {860, 560}) {
 		return
 	}
 	if windows[.Face].focus == 0 {

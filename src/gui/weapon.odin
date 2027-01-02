@@ -179,7 +179,7 @@ weapon_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Weapon, "toolgun · Weapon", size, {760, 520}) {
+	if !window_open(.Weapon, "toolgun · Weapon", size, {860, 560}) {
 		return
 	}
 	if windows[.Weapon].focus == 0 {

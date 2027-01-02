@@ -11,6 +11,9 @@ import clay "../vendor/clay"
 dropdown_button :: proc(id: clay.ElementId, text: string, width: f32 = 0, icon: Maybe(Rail_Icon) = nil, enabled := true) -> (activated: bool) {
 	t := ui.theme
 	focused := enabled && focusable(id)
+	if shot.layout != "" && enabled {
+		append(&ui.openers, id.id)
+	}
 	if enabled && clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE) || key_pressed(sdl.K_DOWN)) {
 		focus_on(id)
 		activated = true
@@ -147,7 +150,7 @@ choice_menu :: proc(s: ^Choice_Menu, id: string, open: ^bool, choices: []string,
 	case right:
 		attachment = {element = .RightTop, parent = .RightBottom}
 	}
-	if clay.UI()({
+	if clay.UI(clay.ID("menu"))({
 		layout = {sizing = {fixed(list_width), fit()}, padding = pad(0, SPACE_1), layoutDirection = .TopToBottom},
 		floating = {attachTo = .ElementWithId, parentId = opener.id, attachment = attachment, offset = {0, above ? -px(2) : px(2)}, zIndex = MENU_LAYER},
 		backgroundColor = t.raised,

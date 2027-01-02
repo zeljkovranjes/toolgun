@@ -253,7 +253,7 @@ motion_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Motion, "toolgun · MotionBricks", size, {760, 520}) || s.started {
+	if !window_open(.Motion, "toolgun · MotionBricks", size, {860, 560}) || s.started {
 		return
 	}
 	s.started = true

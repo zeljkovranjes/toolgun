@@ -360,7 +360,7 @@ hold_sides :: proc(item: ^Item, s: ^Shape, bvh: ^weapon.Mesh_Bvh, rig: ^weapon.C
 	for side in Side {
 		hand := rig_of(rig, side)
 		out: f32 = side == .Left ? 1 : -1
-		edge := s.middle + across * out * (half_along(s, across) + hand.hand_length * .09) - stands * half_along(s, stands) * .25
+		edge := s.middle + across * out * (half_along(s, across) + hand.hand_length * .1) - stands * half_along(s, stands) * .25
 		palm := edge + face * hand.hand_length * .02
 		pose := hand_at(hand, palm, -face * .8 + stands * .6, -across * out)
 		close_on(hand, bvh, &pose, .7)

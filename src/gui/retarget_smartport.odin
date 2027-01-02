@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
-import sdl "vendor:sdl3"
 
 import "../domain"
 import "../presenters"
@@ -73,10 +72,6 @@ smart_port: Smart_Port
 
 smartport_shown :: proc() -> bool {
 	return smart_port.open
-}
-
-smartport_running :: proc() -> ^Job {
-	return smart_port.job
 }
 
 smartport_busy :: proc() -> bool {

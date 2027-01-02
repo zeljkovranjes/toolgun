@@ -473,9 +473,6 @@ Context :: struct {} // opaque structure, only use as a pointer
 
 @(link_prefix = "Clay_", default_calling_convention = "c")
 foreign Clay {
-	_OpenElement :: proc() ---
-	_OpenElementWithId :: proc(id: ElementId) ---
-	_CloseElement :: proc() ---
 	MinMemorySize :: proc() -> u32 ---
 	CreateArenaWithCapacityAndMemory :: proc(capacity: c.size_t, offset: [^]u8) -> Arena ---
 	SetPointerState :: proc(position: Vector2, pointerDown: bool) ---
@@ -513,14 +510,56 @@ foreign Clay {
 
 @(link_prefix = "Clay_", default_calling_convention = "c", private)
 foreign Clay {
+	@(link_name = "Clay__OpenElement")
+	open_element :: proc() ---
+	@(link_name = "Clay__OpenElementWithId")
+	open_element_with_id :: proc(id: ElementId) ---
+	@(link_name = "Clay__CloseElement")
+	close_element :: proc() ---
 	_ConfigureOpenElement :: proc(config: ElementDeclaration) ---
 	_HashString :: proc(key: String, seed: u32) -> ElementId ---
 	_HashStringWithOffset :: proc(key: String, index: u32, seed: u32) -> ElementId ---
 	_OpenTextElement :: proc(text: String, textConfig: TextElementConfig) ---
 }
 
+// toolgun: what is told of every element as it is declared, for a check of the
+// layout (src/layout). nil, and nothing is told.
+Watcher :: struct {
+	open:      proc(id: u32, name: string, offset: u32),
+	configure: proc(config: ^ElementDeclaration),
+	text:      proc(text: string, color: Color),
+	close:     proc(),
+}
+
+watcher: ^Watcher
+
+_OpenElement :: proc() {
+	open_element()
+	if watcher != nil {
+		watcher.open(GetOpenElementId(), "", 0)
+	}
+}
+
+_OpenElementWithId :: proc(id: ElementId) {
+	open_element_with_id(id)
+	if watcher != nil {
+		watcher.open(id.id, string(id.stringId.chars[:id.stringId.length]), id.offset)
+	}
+}
+
+_CloseElement :: proc() {
+	close_element()
+	if watcher != nil {
+		watcher.close()
+	}
+}
+
 ConfigureOpenElement :: proc(config: ElementDeclaration) -> bool {
 	_ConfigureOpenElement(config)
+	if watcher != nil {
+		told := config
+		watcher.configure(&told)
+	}
 	return true
 }
 
@@ -550,10 +589,16 @@ TextStatic :: proc($text: string, config: TextElementConfig) {
 	wrapped := MakeString(text)
 	wrapped.isStaticallyAllocated = true
 	_OpenTextElement(wrapped, config)
+	if watcher != nil {
+		watcher.text(text, config.textColor)
+	}
 }
 
 TextDynamic :: proc(text: string, config: TextElementConfig) {
 	_OpenTextElement(MakeString(text), config)
+	if watcher != nil {
+		watcher.text(text, config.textColor)
+	}
 }
 
 PaddingAll :: proc(allPadding: u16) -> Padding {

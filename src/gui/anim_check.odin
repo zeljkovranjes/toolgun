@@ -187,7 +187,7 @@ anim_check_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Anim_Check, "toolgun · Animation check", size, {720, 480}) {
+	if !window_open(.Anim_Check, "toolgun · Animation check", size, {860, 560}) {
 		return
 	}
 	if windows[.Anim_Check].focus == 0 {

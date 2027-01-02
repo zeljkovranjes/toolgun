@@ -79,7 +79,7 @@ asset_check_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Asset_Check, "toolgun · Project check", size, {720, 480}) {
+	if !window_open(.Asset_Check, "toolgun · Project check", size, {860, 560}) {
 		return
 	}
 	if windows[.Asset_Check].focus == 0 {
@@ -456,7 +456,7 @@ asset_check_frame :: proc() {
 		copy_text(asset_check_command())
 	case act(.Again):
 		asset_check_scan()
-	case key_pressed(sdl.K_ESCAPE):
+	case len(app.asset_check.confirm) > 0 && key_pressed(sdl.K_ESCAPE):
 		clear(&s.confirm)
 	case act(.Main):
 		if len(s.confirm) > 0 {

@@ -212,7 +212,8 @@ project_table :: proc(rows: []Project_Row, folder: string) {
 	// so long titles and paths never push the columns out of line.
 	width := px(main_content_width())
 	if data := clay.GetElementData(list_id); data.found {
-		width = data.boundingBox.width
+		// Not wider than the page: the columns would hold it open.
+		width = min(data.boundingBox.width, width)
 	}
 	gap := px(SPACE_3)
 	full := width >= px(600)

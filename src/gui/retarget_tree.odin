@@ -119,9 +119,6 @@ retarget_tree :: proc() {
 	if row(SPACE_1) {
 		side_switch("retarget-tree-side")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-		if link("retarget-tree-open", "Open…", size = SIZE_SMALL) {
-			dialog_open_file(s.side == .Source ? .Retarget_Source : .Retarget_Target)
-		}
 	}
 	rig := &s.rigs[s.side]
 	tree := &rig.tree
@@ -140,7 +137,6 @@ retarget_tree :: proc() {
 	}
 	query := strings.trim_space(field_text(&tree.filter))
 	if row() {
-		section_label("Hierarchy")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if query == "" {
 			if link("retarget-tree-fold", "Fold", size = SIZE_SMALL) {

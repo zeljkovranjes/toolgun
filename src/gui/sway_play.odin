@@ -78,10 +78,6 @@ SHAKE_SPEED :: 4
 @(private = "file")
 SWAY_STEP :: f32(1) / 240
 
-// The most clips listed at once.
-@(private = "file")
-CLIPS_SHOWN :: 80
-
 @(private = "file")
 STOCK_HUMAN :: "addons/citizen/Assets/models/citizen_human/human.vmdl"
 

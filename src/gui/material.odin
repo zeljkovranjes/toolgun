@@ -77,16 +77,13 @@ Material_Draw :: struct {
 	thumb: int,
 }
 
-@(private = "file")
-BALL_SIZE :: 320
-
 material_open_window :: proc() {
 	s := &app.material
 	size := [2]i32{1240, 800}
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Material, "toolgun · Convert", size, {720, 480}) {
+	if !window_open(.Material, "toolgun · Convert", size, {860, 560}) {
 		return
 	}
 	if windows[.Material].focus == 0 {

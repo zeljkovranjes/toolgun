@@ -21,6 +21,9 @@ Shot :: struct {
 	path:   string,
 	// --check-layout NAME: the picture's layout is checked too (layout_check.odin).
 	layout: string,
+	// --sweep-layout NAME: at every size, with these as the sweep sets them.
+	sweep, open_all: bool,
+	foot:   Sweep_Foot,
 	// The OS whose setup plan and offer the window shows, for shots of
 	// another OS's flow: its plan is made from a fresh machine's facts.
 	setup_host: Maybe(runtime.Odin_OS_Type),
@@ -92,6 +95,8 @@ shot_parse :: proc(args: []string) {
 			shot.path = value
 		case "--check-layout":
 			shot.layout = value
+		case "--sweep-layout":
+			shot.layout, shot.sweep = value, true
 		case "--input":
 			for part in strings.split(value, ";", ui.ctx.allocator) {
 				step := strings.trim_space(part)
@@ -396,6 +401,9 @@ shot_capture :: proc() {
 		return
 	}
 	shot.done = true
+	if shot.sweep {
+		return
+	}
 	surface := sdl.RenderReadPixels(ui.renderer, nil)
 	if surface == nil {
 		fmt.eprintfln("toolgun: could not read the frame: %s", sdl.GetError())

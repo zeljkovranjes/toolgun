@@ -48,11 +48,6 @@ weapon_picture_release :: proc() {
 	wp = {}
 }
 
-// The page a shot opens on: the spawn menu's picture or the icon.
-weapon_picture_kind :: proc(kind: int) {
-	wp.kind = clamp(kind, 0, 1)
-}
-
 weapon_picture_choose :: proc(path: string) {
 	session := weapon_session()
 	if session == nil {

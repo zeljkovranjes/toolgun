@@ -77,7 +77,7 @@ gibs_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Gibs, "toolgun · Gibs", size, {720, 480}) {
+	if !window_open(.Gibs, "toolgun · Gibs", size, {860, 560}) {
 		return
 	}
 	if windows[.Gibs].focus == 0 {

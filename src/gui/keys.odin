@@ -142,7 +142,7 @@ remove_button :: proc(id: string, index: u32 = 0, what := "Take it out") -> bool
 	focused := focusable(eid)
 	pressed := clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE))
 	if clay.UI(eid)({
-		layout = {sizing = {fixed(CONTROL_HEIGHT), fixed(CONTROL_HEIGHT)}, childAlignment = {x = .Center, y = .Center}},
+		layout = {sizing = {fixed(CONTROL_HEIGHT), fixed(CONTROL_HEIGHT - 4)}, childAlignment = {x = .Center, y = .Center}},
 		backgroundColor = action_fill(eid, false),
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = action_focus(focused),

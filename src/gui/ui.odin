@@ -66,6 +66,12 @@ Ui :: struct {
 	// When the tooltip that is asked for was first asked for, and whether
 	// this frame asked for one.
 	tip_since:        u64,
+	// The smallest it gets, at the usual scale.
+	least:            [2]i32,
+	// What hovered was last true for: what a tooltip is about.
+	over:             u32,
+	// The controls that open a menu, for a check of the layout.
+	openers:          [dynamic]u32,
 	tip_asked:        bool,
 	// What Esc closes: the innermost X of this frame and of the last.
 	closes, closes_last: u32,
@@ -213,7 +219,11 @@ clicked :: proc(id: clay.ElementId) -> bool {
 }
 
 hovered :: proc(id: clay.ElementId) -> bool {
-	return !ui.inert && clay.PointerOver(id)
+	if ui.inert || !clay.PointerOver(id) {
+		return false
+	}
+	ui.over = id.id
+	return true
 }
 
 // Moves the focus for Tab and Shift+Tab, through last frame's order.

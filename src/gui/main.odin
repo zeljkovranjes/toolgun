@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
+import "core:time"
 
 import sdl "vendor:sdl3"
 
@@ -214,7 +215,7 @@ window_hand_over :: proc(from, to: ^Ui, minimum: [2]i32) {
 		_ = sdl.StopTextInput(from.window)
 		from.text_input = false
 	}
-	_ = sdl.SetWindowMinimumSize(to.window, minimum.x, minimum.y)
+	window_least(to, minimum)
 	if shot.window == from.kind {
 		shot.window = to.kind
 	}
@@ -269,7 +270,7 @@ window_create :: proc(w: ^Ui, title: cstring, size, minimum: [2]i32) -> bool {
 		fmt.eprintfln("toolgun: no window: %s", sdl.GetError())
 		return false
 	}
-	_ = sdl.SetWindowMinimumSize(w.window, minimum.x, minimum.y)
+	window_least(w, minimum)
 	set_window_icon(w.window)
 	w.renderer = sdl.CreateRenderer(w.window, nil)
 	if w.renderer == nil {
@@ -526,6 +527,14 @@ follow_theme :: proc() {
 	}
 }
 
+// The smallest a window gets, which is more pixels where things are drawn larger.
+@(private = "file")
+window_least :: proc(w: ^Ui, least: [2]i32) {
+	w.least = least
+	by := w.scale > 0 && w.density > 0 ? max(w.scale / w.density, 1) : 1
+	_ = sdl.SetWindowMinimumSize(w.window, i32(f32(least.x) * by), i32(f32(least.y) * by))
+}
+
 @(private = "file")
 measure_window :: proc(w: ^Ui) {
 	new_scale := sdl.GetWindowDisplayScale(w.window)
@@ -544,24 +553,18 @@ measure_window :: proc(w: ^Ui) {
 	if w.density <= 0 {
 		w.density = 1
 	}
+	window_least(w, w.least)
 	width, height: i32
 	_ = sdl.GetRenderOutputSize(w.renderer, &width, &height)
 	w.width, w.height = f32(width), f32(height)
 }
 
-@(private = "file")
-window_frame :: proc(w: ^Ui) {
-	ui = w
-	context = w.ctx
+// Declares a window as it is now and has it placed.
+lay_out :: proc(w: ^Ui, delta: f32) -> (commands: clay.ClayArray(clay.RenderCommand)) {
 	// One notch of the wheel moves a panel by about three rows. Clay
 	// multiplies the delta it is given by ten.
 	WHEEL_STEP :: 60
 	CLAY_WHEEL_GAIN :: 10
-	now := sdl.GetTicks()
-	delta := f32(now - w.last_frame) / 1000
-	w.last_frame = now
-	w.dirty = false
-
 	clay.SetCurrentContext(w.clay)
 	clay.SetLayoutDimensions({w.width, w.height})
 	clay.SetPointerState(w.pointer, w.down)
@@ -569,12 +572,30 @@ window_frame :: proc(w: ^Ui) {
 
 	focus_frame_begin()
 	w.text_field = false
+	clear(&w.openers)
+	layout_watch_start()
 	clay.BeginLayout()
 	workspace_frame(delta)
-	commands := clay.EndLayout(delta)
+	commands = clay.EndLayout(delta)
+	layout_watch_stop()
 	focus_frame_end()
 	pointer_shape_show()
 	seek_frame_end()
+	return
+}
+
+@(private = "file")
+window_frame :: proc(w: ^Ui) {
+	ui = w
+	context = w.ctx
+	now := sdl.GetTicks()
+	delta := f32(now - w.last_frame) / 1000
+	w.last_frame = now
+	w.dirty = false
+
+	began := time.tick_now()
+	commands := lay_out(w, delta)
+	took := time.tick_since(began)
 	if !w.down {
 		w.scrubbing = 0
 	}
@@ -595,7 +616,7 @@ window_frame :: proc(w: ^Ui) {
 	_ = sdl.RenderClear(w.renderer)
 	render(&commands)
 	if shot.capture && ui.kind == shot.window {
-		layout_report(&commands)
+		layout_report(took)
 	}
 	shot_capture()
 	_ = sdl.RenderPresent(w.renderer)

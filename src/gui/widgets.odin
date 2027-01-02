@@ -225,21 +225,64 @@ tooltip :: proc(text: string, font := Font.Mono) {
 	margin, inset := px(SPACE_1), px(SPACE_2)
 	room := max(px(1), min(px(440), ui.width - 2 * (inset + margin)))
 	width := min(room, text_width(text, font, pxu(SIZE_SMALL))) + 2 * inset
-	x := max(margin, min(ui.pointer.x + px(12), ui.width - width - margin))
-	y := ui.pointer.y + px(16)
-	anchor := clay.FloatingAttachPointType.LeftTop
-	if ui.pointer.y > ui.height * 0.5 {
-		anchor, y = .LeftBottom, ui.pointer.y - px(8)
+	words := break_long_words(text, font, pxu(SIZE_SMALL), room)
+	height := 2 * px(SPACE_1)
+	for line in strings.split_lines_iterator(&words) {
+		// A line that wraps may leave a word's room at the end of each row.
+		rows := math.ceil(text_width(line, font, pxu(SIZE_SMALL)) * 1.08 / room)
+		height += max(rows, 1) * math.ceil(px(SIZE_SMALL) * 1.5)
 	}
-	if clay.UI()({
+	at := tooltip_place({width, height}, margin)
+	if clay.UI(clay.ID("tooltip"))({
 		layout = {sizing = {clay.SizingFit({max = room + 2 * inset}), fit()}, padding = pad(SPACE_2, SPACE_1)},
-		floating = {attachTo = .Root, attachment = {element = anchor}, offset = {x, y}, zIndex = 40, pointerCaptureMode = .Passthrough},
+		floating = {attachTo = .Root, offset = at, zIndex = 40, pointerCaptureMode = .Passthrough},
 		backgroundColor = t.raised,
 		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
 		border = {color = t.border_strong, width = clay.BorderOutside(1)},
 	}) {
 		label(break_long_words(text, font, pxu(SIZE_SMALL), room), t.text, SIZE_SMALL, font)
 	}
+}
+
+// Where a tooltip lies: under or over what it is about, or beside it, at the
+// first place where it covers no control.
+@(private = "file")
+tooltip_place :: proc(size: [2]f32, margin: f32) -> (at: [2]f32) {
+	of := clay.GetElementData({id = ui.over}).boundingBox
+	gap := px(SPACE_1)
+	left, top := of.x, of.y + of.height / 2 - size.y / 2
+	places := [?][2]f32 {
+		{left, of.y + of.height + gap}, {left, of.y - size.y - gap}, {of.x + of.width - size.x, of.y + of.height + gap}, {of.x + of.width - size.x, of.y - size.y - gap},
+		{of.x + of.width + gap, top}, {of.x - size.x - gap, top},
+		// Past the panel it is in.
+		{ui.width - work_dock_width() * ui.scale - size.x - 2 * gap, top}, {px(LIST_WIDTH) + 2 * gap, top},
+	}
+	least := max(f32)
+	for place in places {
+		p := [2]f32{clamp(place.x, margin, max(ui.width - size.x - margin, margin)), clamp(place.y, margin, max(ui.height - size.y - margin, margin))}
+		covered: f32
+		box := clay.BoundingBox{p.x, p.y, size.x, size.y}
+		if over := overlap(box, of); over > 0 {
+			covered += over * 100
+		}
+		for id in ui.last_order {
+			if id != ui.over {
+				covered += overlap(box, clay.GetElementData({id = id}).boundingBox)
+			}
+		}
+		if covered < least {
+			least, at = covered, p
+		}
+		if covered == 0 {
+			break
+		}
+	}
+	return
+}
+
+@(private = "file")
+overlap :: proc(a, b: clay.BoundingBox) -> f32 {
+	return max(min(a.x + a.width, b.x + b.width) - max(a.x, b.x), 0) * max(min(a.y + a.height, b.y + b.height) - max(a.y, b.y), 0)
 }
 
 // A path on one line, cut at the start so its last part stays when it does
@@ -639,15 +682,6 @@ segment_width :: proc(choice: string) -> f32 {
 	return math.ceil(text_width(choice, .Semibold, pxu(SIZE_SMALL))) + 2 * px(SPACE_2)
 }
 
-// The width a segmented control takes.
-segmented_width :: proc(choices: []string) -> f32 {
-	width := f32(px(2)) * f32(2 + max(len(choices) - 1, 0))
-	for choice in choices {
-		width += segment_width(choice)
-	}
-	return width
-}
-
 // How far something is, from 0 to 1000; a still bar when that is unknown.
 progress_bar :: proc(permille: int) {
 	t := ui.theme
@@ -951,33 +985,6 @@ mesh_row :: proc(id: clay.ElementId, selected: bool) -> clay.ElementDeclaration 
 	d.layout.childGap = pxu(SPACE_2)
 	d.layout.sizing.height = fixed(ROW_HEIGHT)
 	return d
-}
-
-// Keyboard navigation follows the matches; the preview and edits always
-// address the original item. Most frames need no index translation.
-mesh_list_keys :: proc(list: clay.ElementId, items: []$T, filter: ^Field, selected: ^int) -> (indices: []int, count: int, changed: bool) {
-	needle := strings.trim_space(field_text(filter))
-	if needle == "" {
-		_, changed = list_keys(list, selected, len(items))
-		return nil, len(items), changed
-	}
-	needle = strings.to_lower(needle, context.temp_allocator)
-	indices = make([]int, len(items), context.temp_allocator)
-	at := -1
-	for &item, i in items {
-		if strings.contains(strings.to_lower(item.name, context.temp_allocator), needle) {
-			if selected^ == i {
-				at = count
-			}
-			indices[count] = i
-			count += 1
-		}
-	}
-	_, changed = list_keys(list, &at, count)
-	if changed {
-		selected^ = indices[at]
-	}
-	return
 }
 
 mesh_reveal :: proc(list, id: clay.ElementId) -> bool {

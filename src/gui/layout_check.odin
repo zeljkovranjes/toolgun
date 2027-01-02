@@ -4,225 +4,313 @@ import "core:fmt"
 import "core:math"
 import "core:slice"
 import "core:strings"
+import "core:time"
 
+import sdl "vendor:sdl3"
+
+import "../layout"
 import clay "../vendor/clay"
 
-// --check-layout NAME with --screenshot: reads the picture's own layout and prints
-// what is not in line, lies over something else, is cut off or leaves its
-// panel, and how many controls, texts and lines are in sight. One line each:
+// --check-layout NAME with --screenshot: what src/layout finds wrong with the
+// picture's own layout, and how many controls, texts and colours are in sight
+// and how long it took. One line each:
 //
-//   LAYOUT NAME controls 31 texts 40 lines 3 colours 9
-//   BAD NAME edge: lod-surface is 2 px beside lod-weight
+//   LAYOUT NAME 1280 controls 31 texts 40 colours 9 ms 1.20
+//   BAD NAME 1280 Over: lod-surface lies over lod-weight
+//
+// --sweep-layout NAME does the same for every width from the window's smallest
+// to 1920, four scales, both themes, all sections open, and with progress, a
+// result and a long error in the foot, without pictures; then opens every menu
+// and rests on every control for its tooltip. It ends with
+//
+//   SWEEP NAME cases 612 faults 0
 //
 // Nothing of it runs but for a picture.
 
+// What may lie over the rest of a window.
 @(private = "file")
-Seen_Kind :: enum {
-	Control,
-	Text,
+OVERLAYS := [?]string {
+	"menu", "suggest-list", "tooltip", "tooltip-bone", "finder", "view-menu-panel", "retarget-get-panel", "hold-menu", "project-menu", "rigger-gmod-menu",
+	"retarget-picker", "retarget-presets", "arm-bone-list", "actionmesh-overlay", "arm-mapping-overlay", "arm-preview-overlay", "mocap-overlay",
+	"clip-editor-overlay", "smart-port-overlay", "setup-overlay", "update-overlay", "toolgun-overlay",
+}
+
+// What a sweep puts into the foot of a tool.
+Sweep_Foot :: enum {
+	Own,
+	Progress,
+	Result,
+	Error,
 }
 
 @(private = "file")
-Seen :: struct {
-	kind: Seen_Kind,
-	// As it is laid out, and what of it the clips leave in sight.
-	box:  clay.BoundingBox,
-	clip: clay.BoundingBox,
-	// The innermost clip it is in, by its number.
-	pane: int,
-	z:    i16,
-	name: string,
+watch: layout.Watch
+
+layout_watch_start :: proc() {
+	if shot.layout != "" && ui.kind == shot.window {
+		watch.overlays = OVERLAYS[:]
+		context.allocator = windows[.Main].ctx.allocator
+		layout.watch_start(&watch)
+	}
+}
+
+layout_watch_stop :: proc() {
+	if shot.layout != "" {
+		layout.watch_stop()
+	}
 }
 
 @(private = "file")
-right :: proc(b: clay.BoundingBox) -> f32 {return b.x + b.width}
-@(private = "file")
-bottom :: proc(b: clay.BoundingBox) -> f32 {return b.y + b.height}
-
-@(private = "file")
-both_in :: proc(a, b: clay.BoundingBox) -> clay.BoundingBox {
-	x, y := max(a.x, b.x), max(a.y, b.y)
-	return {x, y, max(min(right(a), right(b)) - x, 0), max(min(bottom(a), bottom(b)) - y, 0)}
+layout_controls :: proc() -> map[u32]bool {
+	controls := make(map[u32]bool, len(ui.order), context.temp_allocator)
+	for id in ui.order {
+		controls[id] = true
+	}
+	return controls
 }
 
 @(private = "file")
-over_each_other :: proc(a, b: clay.BoundingBox, by: f32) -> bool {
-	both := both_in(a, b)
-	return both.width > by && both.height > by
+layout_faults :: proc(tip: u32 = 0) -> []layout.Fault {
+	return layout.check(&watch, {0, 0, ui.width, ui.height}, layout_controls(), ui.scale, tip)
 }
 
-@(private = "file")
-holds_all :: proc(a, b: clay.BoundingBox) -> bool {
-	return a.x <= b.x + 1 && a.y <= b.y + 1 && right(a) >= right(b) - 1 && bottom(a) >= bottom(b) - 1
-}
-
-layout_report :: proc(commands: ^clay.ClayArray(clay.RenderCommand)) {
+layout_report :: proc(took: time.Duration) {
 	if shot.layout == "" {
 		return
 	}
-	context.allocator = context.temp_allocator
-	window := clay.BoundingBox{0, 0, ui.width, ui.height}
-	clips := make([dynamic]clay.BoundingBox)
-	panes := make([dynamic]int)
-	append(&clips, window)
-	append(&panes, 0)
-	pane_boxes := make([dynamic]clay.BoundingBox)
-	append(&pane_boxes, window)
-	seen := make([dynamic]Seen)
-	colours := make(map[[4]u8]bool)
-	lines := 0
-	focusable_ids := make(map[u32]bool)
-	for id in ui.order {
-		focusable_ids[id] = true
+	if shot.sweep {
+		layout_sweep()
+		return
 	}
-	found := make(map[u32]bool)
-	for i in 0 ..< commands.length {
-		c := clay.RenderCommandArray_Get(commands, i)
-		clip := clips[len(clips) - 1]
-		put :: proc(seen: ^[dynamic]Seen, found: ^map[u32]bool, c: ^clay.RenderCommand, clip: clay.BoundingBox, pane: int) {
-			if c.id not_in found {
-				found[c.id] = true
-				append(seen, Seen{.Control, c.boundingBox, clip, pane, c.zIndex, layout_name(c.id)})
-			}
+	faults := layout_faults()
+	controls, texts := 0, 0
+	for n in watch.nodes {
+		if n.seen.width >= 1 && n.seen.height > n.box.height / 2 {
+			controls += n.control ? 1 : 0
+			texts += n.is_text && n.text != "" ? 1 : 0
 		}
-		#partial switch c.commandType {
-		case .ScissorStart:
-			append(&clips, both_in(clip, c.boundingBox))
-			append(&panes, len(pane_boxes))
-			append(&pane_boxes, c.boundingBox)
-		case .ScissorEnd:
-			if len(clips) > 1 {
-				pop(&clips)
-				pop(&panes)
-			}
-		case .Rectangle:
-			fill := c.renderData.rectangle.backgroundColor
-			if fill.a > 0 && both_in(c.boundingBox, clip).height > 0 {
-				colours[{u8(fill.r), u8(fill.g), u8(fill.b), u8(fill.a)}] = true
-				if min(c.boundingBox.width, c.boundingBox.height) <= px(2) && max(c.boundingBox.width, c.boundingBox.height) > px(40) {
-					lines += 1
+	}
+	fmt.printfln("LAYOUT %s %.0f controls %d texts %d colours %d ms %.2f", shot.layout, ui.width, controls, texts, len(watch.colours), time.duration_milliseconds(took))
+	for f in faults {
+		fmt.printfln("BAD %s %.0f %v: %s", shot.layout, ui.width, f.kind, f.text)
+	}
+}
+
+// What was found, said once with the first case it was in and how often.
+@(private = "file")
+Found :: struct {
+	first: string,
+	times: int,
+}
+
+@(private = "file")
+sweep_found: map[string]Found
+@(private = "file")
+sweep_cases: int
+
+@(private = "file")
+sweep_settle :: proc(frames := 4) {
+	for _ in 0 ..< frames {
+		free_all(context.temp_allocator)
+		_ = lay_out(ui, 0)
+		ui.pressed, ui.released, ui.wheel = false, false, {}
+		clear(&ui.keys)
+		strings.builder_reset(&ui.typed)
+	}
+}
+
+@(private = "file")
+sweep_case :: proc(name: string, tip: u32 = 0) {
+	sweep_cases += 1
+	for f in layout_faults(tip) {
+		sweep_say(name, fmt.tprintf("%v: %s", f.kind, f.text))
+	}
+}
+
+@(private = "file")
+sweep_say :: proc(name, text: string) {
+	context.allocator = windows[.Main].ctx.allocator
+	if had, known := &sweep_found[text]; known {
+		had.times += 1
+	} else {
+		sweep_found[strings.clone(text)] = {strings.clone(name), 1}
+	}
+}
+
+@(private = "file")
+sweep_size :: proc(width, height, scale: f32) {
+	if scale != ui.scale {
+		clay.SetCurrentContext(ui.clay)
+		clay.ResetMeasureTextCache()
+	}
+	ui.scale = scale
+	ui.width, ui.height = math.round(width * scale), math.round(height * scale)
+}
+
+@(private = "file")
+layout_sweep :: proc() {
+	least := [2]f32{f32(ui.least.x), f32(ui.least.y)}
+	named := [?][2]f32{least, {900, 600}, {1280, 800}, {1920, 1080}}
+	scales := [?]f32{1, 1.25, 1.5, 2}
+	old := ui.theme
+	for scale in scales {
+		for size in named {
+			sweep_size(max(size.x, least.x), max(size.y, least.y), scale)
+			for theme in ([2]Palette{DARK, LIGHT}) {
+				ui.theme = theme
+				for open in ([2]bool{false, true}) {
+					for foot in Sweep_Foot {
+						shot.open_all, shot.foot = open, foot
+						sweep_settle()
+						sweep_case(fmt.tprintf("%.0fx%.0f at %v, %s%s, foot %v", size.x, size.y, scale, theme == LIGHT ? "light" : "dark", open ? ", all open" : "", foot))
+					}
 				}
 			}
-			if c.id in focusable_ids {
-				put(&seen, &found, c, clip, panes[len(panes) - 1])
-			}
-		case .Border:
-			b := c.renderData.border
-			if b.color.a > 0 && b.width != {} && both_in(c.boundingBox, clip).height > 0 && c.boundingBox.width > px(40) && c.id not_in focusable_ids {
-				lines += 1
-			}
-			if c.id in focusable_ids {
-				put(&seen, &found, c, clip, panes[len(panes) - 1])
-			}
-		case .Text:
-			t := c.renderData.text
-			colours[{u8(t.textColor.r), u8(t.textColor.g), u8(t.textColor.b), 255}] = true
-			append(&seen, Seen{.Text, c.boundingBox, clip, panes[len(panes) - 1], c.zIndex, strings.clone(string(t.stringContents.chars[:t.stringContents.length]))})
+			ui.theme = old
 		}
-	}
-	// Controls without a fill of their own are where the layout has them.
-	for id in ui.order {
-		if id not_in found {
-			if data := clay.GetElementData({id = id}); data.found {
-				append(&seen, Seen{.Control, data.boundingBox, window, -1, 0, layout_name(id)})
+		for width := least.x; width <= 1920; width += 40 {
+			sweep_size(width, width < 1240 ? least.y : 800, scale)
+			for full in ([2]bool{false, true}) {
+				shot.open_all, shot.foot = full, full ? .Error : .Own
+				sweep_settle()
+				sweep_case(fmt.tprintf("width %.0f at %v%s", width, scale, full ? ", all open, error" : ""))
 			}
 		}
 	}
-	controls, texts := 0, 0
-	visible := make([dynamic]Seen)
-	for s in seen {
-		if part := both_in(s.box, s.clip); part.width < 1 || part.height < s.box.height * .5 || s.box.width <= 0 {
+	shot.open_all, shot.foot = false, .Own
+	for size in named {
+		sweep_size(max(size.x, least.x), max(size.y, least.y), 1)
+		name := fmt.aprintf("%.0fx%.0f", size.x, size.y)
+		defer delete(name)
+		sweep_menus(name)
+		sweep_tips(name)
+	}
+	keys := make([dynamic]string)
+	for text in sweep_found {
+		append(&keys, text)
+	}
+	slice.sort(keys[:])
+	for text in keys {
+		had := sweep_found[text]
+		fmt.printfln("FAULT %s %s (%s, %d times)", shot.layout, text, had.first, had.times)
+	}
+	fmt.printfln("SWEEP %s cases %d faults %d", shot.layout, sweep_cases, len(keys))
+}
+
+@(private = "file")
+sweep_box :: proc(id: u32) -> (box: clay.BoundingBox, seen: bool) {
+	for n in watch.nodes {
+		if n.id == id {
+			return n.seen, n.seen.width > 4 && n.seen.height > 4
+		}
+	}
+	return
+}
+
+// The overlays that are open, by where they are in the watch.
+@(private = "file")
+sweep_overlays :: proc() -> (count: int) {
+	for n, i in watch.nodes {
+		count += n.layer == i && !strings.contains(n.name, "tooltip") ? 1 : 0
+	}
+	return
+}
+
+@(private = "file")
+sweep_press :: proc(at: [2]f32) {
+	ui.pointer = at
+	sweep_settle(2)
+	ui.pressed, ui.down = true, true
+	sweep_settle(1)
+	ui.released, ui.down = true, false
+	sweep_settle(1)
+	ui.pointer = {-10, -10}
+	sweep_settle(3)
+}
+
+// Opens each menu, looks at where it lies, and closes it by Esc and by a click
+// beside it.
+@(private = "file")
+sweep_menus :: proc(name: string) {
+	sweep_settle()
+	_ = layout_faults()
+	openers := slice.clone(ui.openers[:])
+	defer delete(openers)
+	for id in openers {
+		box, seen := sweep_box(id)
+		if !seen {
 			continue
 		}
-		append(&visible, s)
-		if s.kind == .Control {
-			controls += 1
-		} else {
-			texts += 1
-		}
-	}
-	fmt.printfln("LAYOUT %s %.0f controls %d texts %d lines %d colours %d", shot.layout, ui.width, controls, texts, lines, len(colours))
-	said := make(map[string]bool)
-	bad :: proc(said: ^map[string]bool, what: string) {
-		if what not_in said {
-			said[strings.clone(what)] = true
-			fmt.printfln("BAD %s %.0f %s", shot.layout, ui.width, what)
-		}
-	}
-	for a, i in visible {
-		// Cut off at a side, or out of the window.
-		if a.box.x < a.clip.x - 1 || right(a.box) > right(a.clip) + 1 {
-			bad(&said, fmt.tprintf("cut: %s ends %.0f px outside", a.name, max(a.clip.x - a.box.x, right(a.box) - right(a.clip))))
-		} else if a.box.x < -1 || right(a.box) > ui.width + 1 || bottom(a.box) > ui.height + 1 && a.pane <= 0 {
-			bad(&said, fmt.tprintf("outside: %s leaves the window", a.name))
-		}
-		for b in visible[i + 1:] {
-			if a.z != b.z {
-				continue
+		middle := [2]f32{box.x + box.width / 2, box.y + box.height / 2}
+		for by_key in ([2]bool{false, true}) {
+			_ = layout_faults()
+			before := sweep_overlays()
+			sweep_press(middle)
+			sweep_case(fmt.tprintf("%s, menu of %s", name, ui_names[id] or_else ""))
+			if sweep_overlays() <= before {
+				break
 			}
-			if a.kind == .Text && b.kind == .Text || a.kind == .Control && b.kind == .Control {
-				if over_each_other(a.box, b.box, 1.5) && !holds_all(a.box, b.box) && !holds_all(b.box, a.box) {
-					bad(&said, fmt.tprintf("over: %s lies over %s", a.name, b.name))
-				}
+			if by_key {
+				append(&ui.keys, Key{key = sdl.K_ESCAPE})
+				sweep_settle(3)
 			} else {
-				text, control := a.kind == .Text ? a : b, a.kind == .Text ? b : a
-				if over_each_other(text.box, control.box, 1.5) && !holds_all(control.box, text.box) {
-					bad(&said, fmt.tprintf("over: the text %s lies over %s", text.name, control.name))
-				}
+				sweep_press(sweep_free(box))
 			}
-			if a.kind != .Control || b.kind != .Control || a.pane != b.pane {
-				continue
-			}
-			// One over the other: their edges are the same, or plainly not.
-			gap := max(a.box.y, b.box.y) - min(bottom(a.box), bottom(b.box))
-			if gap >= 0 && gap < px(40) {
-				if d := abs(a.box.x - b.box.x); d > .6 && d < px(4) {
-					bad(&said, fmt.tprintf("edge: %s starts %.1f px beside %s", a.name, d, b.name))
-				}
-				if d := abs(right(a.box) - right(b.box)); d > .6 && d < px(4) && abs(a.box.width - b.box.width) < px(60) {
-					bad(&said, fmt.tprintf("edge: %s ends %.1f px beside %s", a.name, d, b.name))
-				}
-			}
-			// Beside each other: on one middle line.
-			side := max(a.box.x, b.box.x) - min(right(a.box), right(b.box))
-			if side >= 0 && side < px(40) && both_in({0, a.box.y, 1, a.box.height}, {0, b.box.y, 1, b.box.height}).height > min(a.box.height, b.box.height) * .5 {
-				if d := abs(a.box.y + a.box.height / 2 - b.box.y - b.box.height / 2); d > .75 && d < px(6) {
-					bad(&said, fmt.tprintf("line: %s is %.1f px higher or lower than %s", a.name, d, b.name))
-				}
+			_ = layout_faults()
+			if sweep_overlays() > before {
+				sweep_say(name, fmt.tprintf("Overlay: the menu of %s stays open after %s", ui_names[id] or_else "", by_key ? "Esc" : "a click beside it"))
+				append(&ui.keys, Key{key = sdl.K_ESCAPE})
+				sweep_settle(3)
 			}
 		}
-	}
-	// Rows of the same kind, one under the other: the same way apart.
-	rows := make([dynamic]Seen)
-	for s in visible {
-		if s.kind == .Control {
-			append(&rows, s)
-		}
-	}
-	slice.sort_by(rows[:], proc(a, b: Seen) -> bool {
-		if a.pane != b.pane {
-			return a.pane < b.pane
-		}
-		if abs(a.box.x - b.box.x) > .5 {
-			return a.box.x < b.box.x
-		}
-		return a.box.y < b.box.y
-	})
-	for i in 2 ..< len(rows) {
-		a, b, c := rows[i - 2], rows[i - 1], rows[i]
-		same := a.pane == c.pane && a.pane == b.pane && abs(a.box.x - c.box.x) < .5 && abs(a.box.x - b.box.x) < .5 && abs(a.box.height - b.box.height) < .5 && abs(b.box.height - c.box.height) < .5
-		first, second := b.box.y - bottom(a.box), c.box.y - bottom(b.box)
-		if d := abs(first - second); same && first >= 0 && second >= 0 && max(first, second) < px(20) && d > .75 && d < px(4) {
-			bad(&said, fmt.tprintf("gap: %s and %s are %.1f px further apart than the one before", b.name, c.name, math.abs(d)))
+		if at, _ := sweep_box(id); at == {} {
+			return
 		}
 	}
 }
 
-// What an element is called in the code.
+// A place with no control and no overlay under it.
 @(private = "file")
-layout_name :: proc(id: u32) -> string {
-	return ui_names[id] or_else fmt.tprintf("#%x", id)
+sweep_free :: proc(not: clay.BoundingBox) -> [2]f32 {
+	for y := ui.height - 6; y > 0; y -= 14 {
+		next: for x := f32(6); x < ui.width; x += 22 {
+			for n, i in watch.nodes {
+				if (n.control || n.layer == i || n.drawn) && x >= n.seen.x - 2 && x <= n.seen.x + n.seen.width + 2 && y >= n.seen.y - 2 && y <= n.seen.y + n.seen.height + 2 {
+					continue next
+				}
+			}
+			return {x, y}
+		}
+	}
+	return {2, 2}
 }
+
+@(private = "file")
+sweep_tips :: proc(name: string) {
+	sweep_settle()
+	_ = layout_faults()
+	order := slice.clone(ui.order[:])
+	defer delete(order)
+	for id in order {
+		box, seen := sweep_box(id)
+		if !seen {
+			continue
+		}
+		ui.pointer = {box.x + min(box.width / 2, 40), box.y + box.height / 2}
+		sweep_settle(3)
+		shown := false
+		for n in watch.nodes {
+			shown ||= n.name == "tooltip"
+		}
+		if shown {
+			sweep_case(fmt.tprintf("%s, tip of %s", name, ui_names[id] or_else ""), id)
+		}
+	}
+	ui.pointer = {-10, -10}
+	sweep_settle(2)
+}
+
+SWEEP_ERROR :: "The model could not be saved: the folder /home/someone/projects/my_very_long_game_name/Assets/models/characters is not there any more, or another program holds the file open. Close it and press the button again."
 
 // The names of the controls of a picture that is checked; nothing otherwise.
 ui_names: map[u32]string

@@ -150,7 +150,7 @@ ragdoll_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Ragdoll, "toolgun · Physics", size, {720, 480}) {
+	if !window_open(.Ragdoll, "toolgun · Physics", size, {860, 560}) {
 		return
 	}
 	if windows[.Ragdoll].focus == 0 {
@@ -919,17 +919,6 @@ ragdoll_show_list :: proc(list: Ragdoll_List) {
 	s.reveal = true
 }
 
-@(private = "file")
-ragdoll_pose_text :: proc(pose: f32) -> string {
-	switch {
-	case pose == 0:
-		return "Rest"
-	case pose > 0:
-		return fmt.tprintf("%.0f%% of each limit", pose * 100)
-	}
-	return fmt.tprintf("%.0f%% the other way", -pose * 100)
-}
-
 // What shows over the preview: reading, a failure, or the body under the pointer.
 @(private = "file")
 ragdoll_overlay :: proc() {
@@ -1113,7 +1102,8 @@ RAGDOLL_REFERENCES := [?]string{"Human", "Citizen"}
 ragdoll_fit_panel :: proc() {
 	s := &app.ragdoll
 	session := ragdoll_session()
-	if property_row("Made for") {
+	label("Made for", ui.theme.text, SIZE_SMALL, wrap = .None)
+	{
 		mode := int(s.mode)
 		modes := RAGDOLL_MODES
 		if s.fitted && s.mode == .Auto {
