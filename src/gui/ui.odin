@@ -1,6 +1,7 @@
 package main
 
 import "base:runtime"
+import "core:math/linalg"
 import "core:mem/virtual"
 import "core:slice"
 import "core:strings"
@@ -73,6 +74,10 @@ Ui :: struct {
 	// When the tooltip that is asked for was first asked for, and whether
 	// this frame asked for one.
 	tip_since:        u64,
+	// Who pressed something knows what it is, and a tip would only cover what
+	// came of it: none until the pointer went on from there.
+	tip_hushed:       bool,
+	tip_hushed_at:    [2]f32,
 	// A drop-down is open, was in the frame before, and takes this Esc: nothing
 	// under it gets that key.
 	menu_open, menu_was, menu_esc: bool,
@@ -270,6 +275,11 @@ focus_frame_begin :: proc() {
 	ui.shape = .DEFAULT
 	if !ui.tip_asked {
 		ui.tip_since = 0
+	}
+	if ui.pressed {
+		ui.tip_hushed, ui.tip_hushed_at = true, ui.pointer
+	} else if ui.tip_hushed && linalg.distance(ui.pointer, ui.tip_hushed_at) > px(SPACE_3) {
+		ui.tip_hushed = false
 	}
 	ui.tip_asked = false
 	ui.menu_was, ui.menu_open, ui.menu_esc = ui.menu_open, false, false

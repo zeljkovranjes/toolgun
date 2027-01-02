@@ -50,7 +50,7 @@ Anim_Acts :: struct {
 ACT_NAMES := [Anim_Act]string{.None = "", .Weight = "Fix balance", .Film = "Film", .Sounds = "Sounds"}
 
 @(private = "file")
-ACT_TITLES := [Anim_Act]string{.None = "", .Weight = "Fix the weight", .Film = "Make a film", .Sounds = "Steps and sounds"}
+ACT_TITLES := [Anim_Act]string{.None = "", .Weight = "Fix balance", .Film = "Make a film", .Sounds = "Steps and sounds"}
 
 @(private = "file")
 ACT_TIPS := [Anim_Act]string {
@@ -256,7 +256,12 @@ anim_act_foot :: proc() {
 	case .Film:
 		if a.filming != nil {
 			// What was made so far stays, and is told when the clip is through.
-			if foot_work("anim-film-stop", usecases.progress_cancelled(&a.filming.progress) ? "Stopping, after clip" : "Filming clip", sync.atomic_load(&a.filming.anim.done), len(a.filming.anim.names)) {
+			names, stopping := a.filming.anim.names, usecases.progress_cancelled(&a.filming.progress)
+			text := stopping ? "Stopping after this clip" : "Filming it"
+			if len(names) > 1 {
+				text = stopping ? "Stopping after clip" : "Filming clip"
+			}
+			if foot_work("anim-film-stop", text, sync.atomic_load(&a.filming.anim.done), len(names)) {
 				usecases.progress_cancel(&a.filming.progress)
 			}
 			return

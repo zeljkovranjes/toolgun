@@ -228,6 +228,9 @@ tooltip :: proc(text: string, font := Font.Mono) {
 		return
 	}
 	ui.tip_asked = true
+	if ui.tip_hushed {
+		return
+	}
 	if ui.tip_since == 0 {
 		ui.tip_since = ui.last_frame
 	}
