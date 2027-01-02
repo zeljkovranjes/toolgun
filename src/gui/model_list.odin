@@ -662,8 +662,44 @@ model_open_waits :: proc(id: Model_List_Id, path, current: string, open: proc(pa
 	return true
 }
 
+// Whether a window stays open to ask first, as a tool in it holds changes made
+// by hand that are not saved. Closed a second time it goes.
+window_close_waits :: proc(w: ^Ui) -> bool {
+	if w.closing {
+		return false
+	}
+	for info, id in MODEL_LISTS {
+		if windows[info.window].window == w.window && model_list_changed(id) {
+			w.closing, w.again = true, true
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+window_close_ask :: proc() {
+	if !ui.closing {
+		return
+	}
+	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2)}, backgroundColor = ui.theme.surface}) {
+		if banner(.Warning) {
+			glyph(.Warning)
+			banner_body("close-ask", "Close it? What you changed is not saved.")
+			if button("close-ask-close", "Close it", .Primary) {
+				event := sdl.Event{window = {type = .WINDOW_CLOSE_REQUESTED, windowID = sdl.GetWindowID(ui.window)}}
+				_ = sdl.PushEvent(&event)
+			}
+			if button("close-ask-stay", "Keep working") || act_cancel() {
+				ui.closing, ui.again = false, true
+			}
+		}
+	}
+}
+
 // Asks about the file that waits, over whatever the tool shows.
 model_lists_ask :: proc() {
+	window_close_ask()
 	for &info, id in MODEL_LISTS {
 		l := &model_lists[id]
 		if info.window != ui.kind || l.waiting.open == nil {

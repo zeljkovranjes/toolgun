@@ -650,7 +650,7 @@ same_bones :: proc(a, b: domain.Skeleton) -> bool {
 		return false
 	}
 	for bone, i in a.bones {
-		if bone.name != b.bones[i].name {
+		if !model.same_bone_name(bone.name, b.bones[i].name) {
 			return false
 		}
 	}
