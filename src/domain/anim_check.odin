@@ -6,6 +6,8 @@ import "core:math/linalg"
 import "core:slice"
 import "core:strings"
 
+import "../formats/model"
+
 // Looks through a clip for what an eye would stop at: bones that tremble,
 // feet that slide or hang in the air while they stand, parts in each other or
 // in the floor, and ends that do not meet. Lengths are judged against the
@@ -208,6 +210,23 @@ REVERSALS :: 3
 @(private = "file")
 ROUGH :: 8
 
+// Each bone's own skin farthest from its joint, in the outline; -1 for a bone
+// with none, whose joint stands for it.
+@(private = "file")
+anim_tips :: proc(body: Anim_Body) -> []int {
+	n := len(body.skeleton.bones)
+	rest := make([]Transform, n, context.temp_allocator)
+	model.rest_world(body.skeleton, rest)
+	tips := make([]int, n, context.temp_allocator)
+	slice.fill(tips, -1)
+	for p, i in body.outline {
+		if old := tips[p.bone]; old < 0 || linalg.length(p.rest - rest[p.bone].translation) > linalg.length(body.outline[old].rest - rest[p.bone].translation) {
+			tips[p.bone] = i
+		}
+	}
+	return tips
+}
+
 @(private = "file")
 anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, found: ^[dynamic]Anim_Finding) {
 	clip := take.clip
@@ -226,26 +245,40 @@ anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 			}
 		}
 	}
-	// How the turn of a bone changes from one frame to the next, as the way
-	// its farthest skin is thrown: change[f] is what frame f does to it.
+	// How the move of each bone's farthest skin changes from one frame to the
+	// next: change[f] is what frame f does to it. The skin and not the bone's
+	// turn, since a forearm that twists back what its upper arm twisted does
+	// not show.
 	change := make([][3]f32, frames, context.temp_allocator)
 	size := make([]f32, frames, context.temp_allocator)
 	// The move itself from each frame to the next.
 	moved := make([][3]f32, frames, context.temp_allocator)
+	path := make([][3]f32, frames, context.temp_allocator)
 	near := make([dynamic]f32, context.temp_allocator)
+	tips := anim_tips(body)
+	// The frames a bone was found at fault on: what hangs on it shakes with it
+	// and is not named again.
+	blamed := make([]bool, n * frames, context.temp_allocator)
 	for bone, b in body.skeleton.bones[:min(n, len(body.skeleton.bones))] {
-		reach := body.reach[b]
-		if reach <= 0 || !body.seen[b] {
+		if !body.seen[b] {
 			continue
 		}
 		change[0], change[frames - 1] = {}, {}
 		size[0], size[frames - 1] = 0, 0
-		root := bone.parent < 0 || b == body.hips
-		for f in 0 ..< frames - 1 {
-			moved[f] = rotation_vector(clip.rotations[(f + 1) * n + b] * conj(clip.rotations[f * n + b])) * reach
-			if root {
-				moved[f] += clip.translations[(f + 1) * n + b] - clip.translations[f * n + b]
+		// Where the body goes is its own; a limb is seen against the body.
+		own := bone.parent < 0 || b == body.hips || anim_below(body.skeleton, body.hips, b)
+		for f in 0 ..< frames {
+			at := take.world[f * n + b].translation
+			if tips[b] >= 0 {
+				at = take.skin[f * len(body.outline) + tips[b]]
 			}
+			path[f] = own ? at : at - take.world[f * n + body.hips].translation
+			if bone.parent >= 0 {
+				blamed[b * frames + f] = blamed[bone.parent * frames + f]
+			}
+		}
+		for f in 0 ..< frames - 1 {
+			moved[f] = path[f + 1] - path[f]
 		}
 		for f in 1 ..< frames - 1 {
 			change[f] = moved[f] - moved[f - 1]
@@ -269,12 +302,21 @@ anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 			}
 			swings := f - first + 1
 			f += 1
+			if blamed[b * frames + worst] {
+				continue
+			}
+			blame :: proc(blamed: []bool, first, last: int) {
+				for g in max(first - 1, 0) ..= min(last + 1, len(blamed) - 1) {
+					blamed[g] = true
+				}
+			}
 			back := 0
 			for g in first ..< first + swings {
 				back += int(linalg.dot(moved[g - 1], moved[g]) < 0)
 			}
 			if swings >= ROUGH || (swings >= SWINGS && back >= REVERSALS) {
 				// What dangles alone may flutter; what carries others is the body.
+				blame(blamed[b * frames:][:frames], first, first + swings)
 				append(found, Anim_Finding {
 					kind     = .Shake,
 					severity = body.carried[b] > 2 ? anim_grade(.Shake, size[worst], least, body.contract.limits.shake) : .Warning,
@@ -306,9 +348,13 @@ anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 			if size[worst] > limits.jolt * body.size && size[worst] > 5 * usual && peak > STANDS_OUT * others && !struck[worst] {
 				// A kick comes back to where the bone was; a punch goes one way and
 				// is meant more often than not.
-				there := rotation_vector(clip.rotations[worst * n + b] * conj(clip.rotations[(first - 1) * n + b])) * reach
-				back := rotation_vector(clip.rotations[min(first + swings, frames - 1) * n + b] * conj(clip.rotations[(first - 1) * n + b])) * reach
-				returns := linalg.length(back) < .5 * linalg.length(there)
+				there, back: f32
+				for g in first ..< min(first + swings + 1, frames) {
+					back = linalg.length(path[g] - path[first - 1])
+					there = max(there, back)
+				}
+				returns := back < .5 * there
+				blame(blamed[b * frames:][:frames], first, first + swings)
 				append(found, Anim_Finding {
 					kind     = .Jolt,
 					severity = body.carried[b] > 2 && returns ? anim_grade(.Jolt, size[worst], limits.jolt * body.size, body.contract.limits.jolt) : .Warning,
@@ -322,17 +368,6 @@ anim_check_shake :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, 
 			}
 		}
 	}
-}
-
-// A turn as its axis times its angle, the short way round.
-@(private = "file")
-rotation_vector :: proc(q: quaternion128) -> [3]f32 {
-	v, w := [3]f32{imag(q), jmag(q), kmag(q)}, real(q)
-	if w < 0 {
-		v, w = -v, -w
-	}
-	s := linalg.length(v)
-	return s < 1e-9 ? 2 * v : v * (2 * math.atan2(s, w) / s)
 }
 
 @(private = "file")

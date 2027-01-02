@@ -194,6 +194,7 @@ clip_names_and_trims :: proc(t: ^testing.T) {
 	testing.expect_value(t, domain.sanitize_clip_name("..", context.temp_allocator), "clip")
 	testing.expect_value(t, domain.clip_name_for("mixamo.com", "Reload", 1), "Reload")
 	testing.expect_value(t, domain.clip_name_for("Take 001", "Wave", 1), "Wave")
+	testing.expect_value(t, domain.clip_name_for("Scene", "walk", 1), "walk")
 	testing.expect_value(t, domain.clip_name_for("Walk", "anims", 3), "Walk")
 	name, renamed := domain.unique_name("Idle", {"idle", "Idle_2"}, context.temp_allocator)
 	testing.expect(t, name == "Idle_3" && renamed, name)

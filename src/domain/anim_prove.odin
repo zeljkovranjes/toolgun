@@ -61,9 +61,15 @@ anim_spoil :: proc(body: Anim_Body, take: Anim_Take, kind: Anim_Kind) -> (clip: 
 	clip = clone_clip(take.clip, context.temp_allocator)
 	n, frames := clip.bone_count, clip.frames
 	up := body.profile.up
-	turn :: proc(clip: ^Clip, bone, frame: int, degrees: f32) {
+	// Across the bone: a turn about its own length moves little skin.
+	turn :: proc(body: Anim_Body, clip: ^Clip, bone, frame: int, degrees: f32) {
+		along := [3]f32{0, 0, 1}
+		if len(body.children[bone]) > 0 {
+			along = body.skeleton.bones[body.children[bone][0]].rest.translation
+		}
+		across := linalg.cross(along, abs(along.x) > abs(along.y) ? [3]f32{0, 1, 0} : [3]f32{1, 0, 0})
 		q := &clip.rotations[frame * clip.bone_count + bone]
-		q^ = linalg.normalize(q^ * linalg.quaternion_angle_axis_f32(degrees * math.RAD_PER_DEG, [3]f32{1, 0, 0}))
+		q^ = linalg.normalize(q^ * linalg.quaternion_angle_axis_f32(degrees * math.RAD_PER_DEG, linalg.normalize0(across)))
 	}
 	// Everything moved in model space, whatever the roots are turned to.
 	shift :: proc(body: Anim_Body, clip: ^Clip, frame: int, by: [3]f32) {
@@ -103,7 +109,7 @@ anim_spoil :: proc(body: Anim_Body, take: Anim_Take, kind: Anim_Kind) -> (clip: 
 			}
 		}
 		for f in calm ..< min(calm + 10, frames) {
-			turn(&clip, limb, f, f % 2 == 0 ? angle : -angle)
+			turn(body, &clip, limb, f, f % 2 == 0 ? angle : -angle)
 		}
 		return clip, true
 	case .Jolt:
@@ -124,7 +130,7 @@ anim_spoil :: proc(body: Anim_Body, take: Anim_Take, kind: Anim_Kind) -> (clip: 
 		if free < 0 {
 			return
 		}
-		turn(&clip, limb, free, degrees(body, limb, max(limits.jolt * 8, .5)))
+		turn(body, &clip, limb, free, degrees(body, limb, max(limits.jolt * 8, .5)))
 		return clip, true
 	case .Slide, .Float:
 		for run in slice.concatenate(take.stands, context.temp_allocator) {
@@ -168,7 +174,7 @@ anim_spoil :: proc(body: Anim_Body, take: Anim_Take, kind: Anim_Kind) -> (clip: 
 			return
 		}
 		for f in 0 ..< frames {
-			turn(&clip, limb, f, degrees(body, limb, max(limits.seam * 8, .1)) * f32(f) / f32(frames - 1))
+			turn(body, &clip, limb, f, degrees(body, limb, max(limits.seam * 8, .1)) * f32(f) / f32(frames - 1))
 		}
 		return clip, true
 	case .Twist, .Join, .Balance, .Fall:
