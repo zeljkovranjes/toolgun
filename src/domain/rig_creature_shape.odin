@@ -164,6 +164,31 @@ creature_facing :: proc(c: ^Rig_Character, kind: Creature_Kind) -> Creature_Faci
 			moment, sure = offset, true
 		}
 	}
+	// In flight, its wings spread and its feet off the ground, a head is round
+	// and a tail is a flat fan.
+	if evidence.pairs == 0 && d.x > 1.2*d.z && d.y < .5*d.z {
+		n: [2]f32
+		sum, squares: [2][2]f32
+		for p in s.points {
+			u := (p.z-s.lo.z)/d.z*2 - 1
+			if abs(u) > .6 && abs(p.x-s.mid) < .15*d.x {
+				k := u > 0 ? 1 : 0
+				n[k] += 1
+				sum[k] += p.xy
+				squares[k] += p.xy*p.xy
+			}
+		}
+		if min(n[0], n[1]) >= 12 {
+			round: [2]f32
+			for &r, k in round {
+				spread := squares[k]/n[k] - (sum[k]/n[k])*(sum[k]/n[k])
+				r = spread.y/max(spread.x, 1e-12)
+			}
+			if max(round[0], round[1]) > 2*min(round[0], round[1]) {
+				moment, sure = round[1]-round[0], true
+			}
+		}
+	}
 	// A coil does not have a bilateral forward axis. Let the medial
 	// solver decide which end is thicker without rotating the asset.
 	if kind == .Auto && (d.y < .22*max(d.x,d.z) && min(d.x,d.z) > 1.5*d.y && evidence.share > .08 ||

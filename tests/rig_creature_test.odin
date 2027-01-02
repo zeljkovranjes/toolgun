@@ -114,6 +114,28 @@ creature_faces_as_its_file_says_when_in_doubt :: proc(t: ^testing.T) {
 	testing.expectf(t, c.meshes[0].vertices[13*16*3].z > 0, "its beak is at %v", c.meshes[0].vertices[13*16*3])
 }
 
+// In flight a head is round and a tail is flat, whichever way the file has it.
+@(test)
+creature_in_flight_faces_its_round_end :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	for back in ([2]bool{false, true}) {
+		c := character_of({
+			{{0, 40, 0}, {12, 11, 30}}, {{0, 42, 42}, {8, 8, 16}}, {{0, 38, -46}, {22, 2, 24}},
+			{{62, 44, 4}, {58, 3, 14}}, {{-62, 44, 4}, {58, 3, 14}}, {{7, 26, -18}, {2, 8, 3}}, {{-7, 26, -18}, {2, 8, 3}},
+		})
+		if back {
+			for &v in c.meshes[0].vertices {
+				v.x, v.z = -v.x, -v.z
+			}
+		}
+		domain.rig_creature_orient(c, .Bird, .Auto)
+		testing.expectf(t, c.meshes[0].vertices[13*16].z > 0, "turned %v: its head is at %v", back, c.meshes[0].vertices[13*16])
+	}
+}
+
 @(test)
 creature_detects_rotated_ungulate_and_keeps_opposite_hooves_independent :: proc(t: ^testing.T) {
 	arena: virtual.Arena
