@@ -70,7 +70,7 @@ parse_finish :: proc(parsed: Arguments) -> (finish: domain.Finish_Options, namin
 	if value, has := parsed.flags["ground"]; has {
 		switch value {
 		case "on":
-			finish.ground = true
+			finish.ground, finish.ground_own = true, true
 		case "off":
 			finish.ground = false
 		case:

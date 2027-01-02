@@ -287,7 +287,7 @@ smartport_asset_path :: proc(file: string, allocator := context.allocator) -> (a
 smartport_compiled_skeleton :: proc(m: resource.Model, allocator := context.allocator) -> domain.Skeleton {
 	bones := make([]model.Bone, len(m.bones), allocator)
 	for b, i in m.bones {
-		bones[i] = {b.name, b.parent, {b.position, b.rotation, {1, 1, 1}}}
+		bones[i] = {name = b.name, parent = b.parent, rest = {b.position, b.rotation, {1, 1, 1}}}
 	}
 	return {bones = bones, up_axis = .Z, unit_meters = 0.0254, unit_stated = true}
 }

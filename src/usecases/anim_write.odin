@@ -9,6 +9,7 @@ import "core:strings"
 
 import "../domain"
 import "../formats/dmx"
+import "../formats/vmdl"
 
 // Where new clips go when the user does not say: beside the model, with what
 // was done behind its name, in its own format, or as the files s&box reads for
@@ -27,14 +28,15 @@ anim_made_path :: proc(model_path, suffix: string, allocator := context.allocato
 // The note on a clip in a model that says Toolgun made it: suffix is what is put
 // behind its name.
 anim_made_note :: proc(suffix: string, allocator := context.allocator) -> string {
-	return strings.concatenate({"made by toolgun: ", strings.trim_prefix(suffix, "_")}, allocator)
+	return strings.concatenate({vmdl.MADE_NOTE, strings.trim_prefix(suffix, "_")}, allocator)
 }
 
 // Writes clips made on a session's model: into the model itself when to is that
 // VMDL (suffix behind their names beside the drawn ones, in place of those the
 // same made before, the model backed up), else to a new file: .dmx (one for
-// each clip), .fbx, .glb, .gltf or .bvh.
-anim_write_clips :: proc(s: Services, session: Anim_Session, clips: []domain.Clip, to, suffix: string, overwrite: bool, engine_path: string, allocator := context.allocator) -> (files: []string, notes: []string, error: string) {
+// each clip), .fbx, .glb, .gltf or .bvh. With replace each takes the place of
+// the model's own clip of its name, which keeps its settings and its events.
+anim_write_clips :: proc(s: Services, session: Anim_Session, clips: []domain.Clip, to, suffix: string, overwrite: bool, engine_path: string, replace := false, allocator := context.allocator) -> (files: []string, notes: []string, error: string) {
 	context.allocator = allocator
 	source := session.source
 	target := s.files.absolute_path(to, context.temp_allocator)
@@ -48,6 +50,9 @@ anim_write_clips :: proc(s: Services, session: Anim_Session, clips: []domain.Cli
 		clip.name, _ = domain.unique_name(clip.name, names[:])
 		append(&names, clip.name)
 	}
+	if replace && target != own {
+		return nil, nil, fmt.aprintf("--replace is for the model's own clips: %s is not the model", filepath.base(to))
+	}
 	switch strings.to_lower(filepath.ext(to), context.temp_allocator) {
 	case ".vmdl":
 		if target != own {
@@ -55,11 +60,11 @@ anim_write_clips :: proc(s: Services, session: Anim_Session, clips: []domain.Cli
 		}
 		wanted := make([]Append_Clip, len(named), context.temp_allocator)
 		for clip, i in named {
-			wanted[i].as_name = strings.concatenate({clip.name, suffix}, context.temp_allocator)
+			wanted[i].as_name = replace ? clip.name : strings.concatenate({clip.name, suffix}, context.temp_allocator)
 		}
 		made := named
 		result, append_error := retarget_append(s, source.path, {
-			file = source.path, clips = wanted, made = true, note = anim_made_note(suffix),
+			file = source.path, clips = wanted, made = true, note = replace ? "" : anim_made_note(suffix), swap = replace, swap_suffix = suffix,
 			maker = {data = &made, make = proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (domain.Clip, string) {
 					return (^[]domain.Clip)(data)[index], ""
 				}},
@@ -72,7 +77,9 @@ anim_write_clips :: proc(s: Services, session: Anim_Session, clips: []domain.Cli
 		}
 		append(&said, ..result.notes)
 		for c in result.clips {
-			if c.replaced {
+			if c.replaced && replace {
+				append(&said, fmt.aprintf("%s plays the new frames: its loop setting, its events and its place in the model stay", c.name))
+			} else if c.replaced {
 				append(&said, fmt.aprintf("%s, which an earlier run made, is replaced", c.name))
 			}
 		}

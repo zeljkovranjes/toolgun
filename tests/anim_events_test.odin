@@ -15,8 +15,8 @@ import "../src/formats/vmdl"
 made_body :: proc(rest: f32) -> domain.Anim_Body {
 	context.allocator = context.temp_allocator
 	bones := make([]model.Bone, 2)
-	bones[0] = {"base", -1, {{0, rest, 0}, 1, {1, 1, 1}}}
-	bones[1] = {"head", 0, model.TRANSFORM_IDENTITY}
+	bones[0] = {name = "base", parent = -1, rest = {{0, rest, 0}, 1, {1, 1, 1}}}
+	bones[1] = {name = "head", parent = 0, rest = model.TRANSFORM_IDENTITY}
 	mesh: model.Mesh
 	mesh.positions, mesh.joints, mesh.weights = make([][3]f32, 8), make([][4]u16, 8), make([][4]f32, 8)
 	for &p, i in mesh.positions {
@@ -65,6 +65,14 @@ anim_events_hear_a_hammer_that_is_stopped :: proc(t: ^testing.T) {
 		testing.expect_value(t, struck[0].bone, 1)
 		testing.expect(t, struck[0].strength > .3 && struck[0].strength < 1)
 	}
+	// Too slow for a hit by a little, it is told of and no more.
+	near := make([dynamic]domain.Anim_Event, context.temp_allocator)
+	slower := domain.anim_events(body, made_take(body, 60, proc(f: int) -> (height, degrees: f32) {
+		s := f32(min(f, 38)) / 38
+		return 1, 80 - 80 * s * s
+	}), context.temp_allocator, &near)
+	testing.expect_value(t, len(slower), 0)
+	testing.expectf(t, len(near) == 1 && near[0].frame == 38 && near[0].speed < near[0].least, "%v", near)
 	eased := domain.anim_events(body, made_take(body, 30, proc(f: int) -> (height, degrees: f32) {
 		s := f32(min(f, 20)) / 20
 		return 1, 80 - 80 * s * s * (3 - 2 * s)

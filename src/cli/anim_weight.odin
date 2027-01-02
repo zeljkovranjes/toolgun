@@ -16,7 +16,7 @@ import "../usecases"
 // [--strength 0..1] [--load KG[@BONE]] [--picture DIR] [--to FILE] ...: whether
 // a body of the model's weight could move as its clips do, and clips it could.
 anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"clips", "strength", "picture", "to", "contract", "fail-on", "engine"}, max(int), {"check", "fix", "overwrite", "json"}, {"load"})
+	parsed, error, ok := parse_arguments(args, {"clips", "strength", "picture", "to", "contract", "fail-on", "engine"}, max(int), {"check", "fix", "overwrite", "replace", "json"}, {"load"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -26,6 +26,7 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, check := parsed.flags["check"]
 	_, fix := parsed.flags["fix"]
 	_, overwrite := parsed.flags["overwrite"]
+	_, replace := parsed.flags["replace"]
 	to, has_to := parsed.flags["to"]
 	picture, has_picture := parsed.flags["picture"]
 	strength_text, has_strength := parsed.flags["strength"]
@@ -38,8 +39,11 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 	case:
 		return usage_error(fmt.tprintf("--fail-on takes fault, warning or never, not '%s'", fail_on))
 	}
-	if !fix && (has_to || has_strength || overwrite) {
-		return usage_error("--to, --strength and --overwrite go with --fix")
+	if !fix && (has_to || has_strength || overwrite || replace) {
+		return usage_error("--to, --strength, --overwrite and --replace go with --fix")
+	}
+	if replace && has_to {
+		return usage_error(REPLACE_OR_TO)
 	}
 	strength := f32(1)
 	if has_strength {
@@ -168,11 +172,13 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 
 	written, said: []string
 	if fix && len(made) > 0 {
-		if to == "" {
+		if replace {
+			to = a.files[0]
+		} else if to == "" {
 			to = usecases.anim_made_path(a.files[0], usecases.ANIM_BALANCED)
 		}
 		write_error: string
-		written, said, write_error = usecases.anim_write_clips(s, session, made[:], to, usecases.ANIM_BALANCED, overwrite, a.engine)
+		written, said, write_error = usecases.anim_write_clips(s, session, made[:], to, usecases.ANIM_BALANCED, overwrite, a.engine, replace)
 		if write_error != "" {
 			return could_not_run(write_error)
 		}

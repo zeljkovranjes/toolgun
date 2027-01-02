@@ -15,7 +15,8 @@ import "../draco"
 import "../model"
 
 // glTF stores no frame rate; animations are sampled at this one.
-SAMPLE_FPS :: 30
+// The rate of an animation whose keys fit no usual one.
+SAMPLE_FPS :: 60
 
 // Gives the bytes of a buffer or image a .gltf names by a relative URI; the
 // caller resolves it against the file's folder.
@@ -38,7 +39,8 @@ read :: proc(data: []byte, loader: Loader, allocator := context.allocator, allow
 	for a, i in d.animations {
 		frames, fps, issue := dense_clock(&d, a)
 		if issue != "" {
-			frames, fps = int(math.round(animation_length(&d, a) * SAMPLE_FPS)) + 1, SAMPLE_FPS
+			frames, fps = 0, key_rate(&d, a)
+			frames = int(math.round(animation_length(&d, a) * fps)) + 1
 		}
 		clips[i] = {name = string_of(a, "name"), frames = frames, fps = fps}
 		if clips[i].name == "" {
@@ -49,12 +51,12 @@ read :: proc(data: []byte, loader: Loader, allocator := context.allocator, allow
 	return scene, ""
 }
 
-read_clip :: proc(data: []byte, loader: Loader, index: int, allocator := context.allocator, own_rate := false) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
+read_clip :: proc(data: []byte, loader: Loader, index: int, allocator := context.allocator) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
 	takes: ^Takes
 	if takes, error = open_takes(data, loader, allocator); error != "" {
 		return
 	}
-	return read_take(takes, index, allocator, own_rate)
+	return read_take(takes, index, allocator)
 }
 
 // A file parsed once for as many of its animations as are wanted.
@@ -73,7 +75,7 @@ open_takes :: proc(data: []byte, loader: Loader, allocator := context.allocator)
 }
 
 // read_clip of a file that is open.
-read_take :: proc(takes: ^Takes, index: int, allocator := context.allocator, own_rate := false) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
+read_take :: proc(takes: ^Takes, index: int, allocator := context.allocator) -> (clip: model.Clip, skeleton: model.Skeleton, error: string) {
 	context.allocator = allocator
 	d := &takes.document
 	if index < 0 || index >= len(d.animations) {
@@ -82,18 +84,25 @@ read_take :: proc(takes: ^Takes, index: int, allocator := context.allocator, own
 	if frames, fps, issue := dense_clock(d, d.animations[index]); issue == "" {
 		return sample(d, d.animations[index], frames, fps), d.skeleton, ""
 	}
-	return sample(d, d.animations[index], fps = own_rate ? key_rate(d, d.animations[index]) : SAMPLE_FPS), d.skeleton, ""
+	return sample(d, d.animations[index], fps = key_rate(d, d.animations[index])), d.skeleton, ""
 }
 
-// The frame rate an animation's keys were made at, for poses that fall on its
-// keys; twice the usual rate when they fit none.
+// The frame rate an animation's keys were made at: a pose between two keys is
+// not one it was made with, so at another rate its fast moves are cut short.
 @(private)
 key_rate :: proc(d: ^Document, animation: json.Value) -> f32 {
 	rates := [?]f32{24, 25, 30, 48, 50, 60, 90, 100, 120}
 	for rate in rates {
 		fits := true
+		last := -1
 		search: for sampler in array_of(animation, "samplers") {
-			input, ok := accessor(d, int(number_of(sampler, "input", -1)))
+			// Most channels share their times.
+			index := int(number_of(sampler, "input", -1))
+			if index == last {
+				continue
+			}
+			last = index
+			input, ok := accessor(d, index)
 			if !ok {
 				continue
 			}
@@ -109,7 +118,7 @@ key_rate :: proc(d: ^Document, animation: json.Value) -> f32 {
 			return rate
 		}
 	}
-	return SAMPLE_FPS * 2
+	return SAMPLE_FPS
 }
 
 @(private)
@@ -230,6 +239,15 @@ load_document :: proc(d: ^Document, data: []byte, loader: Loader) -> (error: str
 
 @(private)
 load_skeleton :: proc(d: ^Document) -> (error: string) {
+	joint := make([]bool, len(d.nodes), context.temp_allocator)
+	skinned := false
+	for skin in array_of(d.root, "skins") {
+		for j in array_of(skin, "joints") {
+			if k := int(number(j)); k >= 0 && k < len(joint) {
+				joint[k], skinned = true, true
+			}
+		}
+	}
 	bones := make([]model.Bone, len(d.bones))
 	for node, b in d.bones {
 		parent := nearest_bone(d, d.parent[node])
@@ -241,6 +259,7 @@ load_skeleton :: proc(d: ^Document) -> (error: string) {
 			name   = string_of(d.nodes[node], "name"),
 			parent = parent,
 			rest   = model.transform_from_matrix(local),
+			holder = skinned && !d.weapon && !joint[node] && (parent < 0 || bones[parent].holder),
 		}
 		if bones[b].name == "" {
 			bones[b].name = strings.concatenate({"node_", int_text(node)})
@@ -1244,7 +1263,7 @@ deformation_timeline :: proc(d: ^Document, clock, tracks: int) -> (int, f32, str
 }
 
 @(private)
-sample :: proc(d: ^Document, animation: json.Value, dense_frames := 0, fps: f32 = SAMPLE_FPS) -> model.Clip {
+sample :: proc(d: ^Document, animation: json.Value, dense_frames := 0, fps: f32) -> model.Clip {
 	frames := dense_frames
 	if frames == 0 {
 		frames = int(math.round(animation_length(d, animation) * fps)) + 1

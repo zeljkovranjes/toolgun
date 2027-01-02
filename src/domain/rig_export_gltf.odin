@@ -455,18 +455,25 @@ gltf_write :: proc(character: ^Rig_Character, rig: ^Rig_Generated, clips: []mode
 	w: Writer
 	w.data = make([dynamic]byte, 0, 1 << 16)
 	n := len(rig.bones)
-	inverse := make([]f32, n * 16)
+	// The skin's joints: every bone but what only holds them.
+	joint_of := make([]int, n)
+	held := make([dynamic]int, 0, n)
+	inverse := make([dynamic]f32, 0, n * 16)
 	for b, i in rig.bones {
 		if b.parent >= i || b.parent < -1 {
 			return nil, nil, "Invalid export bone hierarchy."
 		}
 		m := rig_matrix_rigid_inverse(rig_matrix_from(b.rotation, b.position / 100))
-		copy(inverse[i * 16:], m[:])
+		joint_of[i] = len(held)
+		if !b.holder {
+			append(&held, i)
+			append(&inverse, ..m[:])
+		}
 	}
 	// Named as a skin's joints even with no mesh to move: programs tell a
 	// skeleton from other nodes by it.
-	skinned := n > 0
-	inverse_accessor := skinned ? floats(&w, inverse, 16, "MAT4") : -1
+	skinned := len(held) > 0
+	inverse_accessor := skinned ? floats(&w, inverse[:], 16, "MAT4") : -1
 
 	Target :: struct {
 		position, normal: int,
@@ -592,7 +599,7 @@ gltf_write :: proc(character: ^Rig_Character, rig: ^Rig_Generated, clips: []mode
 						if index >= len(row) {
 							continue
 						}
-						joints[v * 4 + k] = int(row[index].bone)
+						joints[v * 4 + k] = joint_of[row[index].bone]
 						weights[v * 4 + k] = row[index].weight
 					}
 				}
@@ -807,7 +814,7 @@ gltf_write :: proc(character: ^Rig_Character, rig: ^Rig_Generated, clips: []mode
 		open(&j, '{')
 		key(&j, "joints")
 		open(&j, '[')
-		for i in 0 ..< n {
+		for i in held {
 			comma(&j)
 			integer(&j, i)
 		}

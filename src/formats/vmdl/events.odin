@@ -20,10 +20,19 @@ Sound_Event :: struct {
 	attachment: string,
 }
 
+// What the user puts at a time by hand: no later run takes it for its own.
+@(private = "file")
+ADDED_EVENT_NOTE :: "toolgun anim events: put here by hand"
+
 Clip_Events :: struct {
 	clip:   string,
 	steps:  []Footstep,
 	sounds: []Sound_Event,
+	// Put in beside what is there, which stays; what is there already is not
+	// put in again.
+	added:  []Sound_Event,
+	// Only the added ones are written: what an earlier run found stays too.
+	only_added: bool,
 }
 
 // What a model's own text says of the clips named and of its attachments.
@@ -78,9 +87,11 @@ collect_attachments :: proc(list: kv3.Value, out: ^[dynamic]Attachment, allocato
 	}
 }
 
+// An event Toolgun found: by itself, or with the clip it made.
 @(private = "file")
-is_own_event :: proc(node: kv3.Value) -> bool {
-	return kv3.get_string(node, "_class") == "AnimEvent" && kv3.get_string(node, "note") == OWN_EVENT_NOTE
+is_own_event :: proc(node: kv3.Value, _ := "") -> bool {
+	note := kv3.get_string(node, "note")
+	return kv3.get_string(node, "_class") == "AnimEvent" && (note == OWN_EVENT_NOTE || strings.has_prefix(note, MADE_NOTE))
 }
 
 // A model's text with each clip's events in its AnimFile, in place of those a
@@ -142,15 +153,33 @@ splice_events :: proc(text: string, clips: []Clip_Events, attachments: []Attachm
 // An AnimFile's text, from its '{' to its '}', with a clip's events.
 @(private = "file")
 with_events :: proc(text: string, clip: ^Clip_Events, newline: string) -> string {
-	return with_children(text, OWN_EVENT_NOTE, len(clip.steps) + len(clip.sounds) > 0, newline, proc(w: ^Writer, data: rawptr) {
+	node, _ := kv3.parse(text, context.temp_allocator)
+	added := make([dynamic]Sound_Event, context.temp_allocator)
+	next: for e in clip.added {
+		for c in kv3.get_array(node, "children") {
+			if kv3.get_string(c, "event_class") == SOUND_EVENT && int(kv3.get_number(c, "event_frame", -1)) == e.frame && strings.equal_fold(kv3.get_string(kv3.get(c, "event_keys"), "name"), e.sound) {
+				continue next
+			}
+		}
+		append(&added, e)
+	}
+	clip.added = added[:]
+	none :: proc(_: kv3.Value, _: string) -> bool {return false}
+	return with_children(text, "", clip.only_added ? none : is_own_event, len(clip.steps) + len(clip.sounds) + len(clip.added) > 0, newline, proc(w: ^Writer, data: rawptr) {
 		event_nodes(w, (^Clip_Events)(data))
 	}, clip)
 }
 
-// An AnimFile's text with the children write gives, if it has any, in place of
-// those with this note.
+// Whether a child of an AnimFile has this note.
 @(private)
-with_children :: proc(text, note: string, any_new: bool, newline: string, write: proc(w: ^Writer, data: rawptr), data: rawptr) -> string {
+has_note :: proc(node: kv3.Value, note: string) -> bool {
+	return kv3.get_string(node, "note") == note
+}
+
+// An AnimFile's text with the children write gives, if it has any, in place of
+// those that gone says, of a note.
+@(private)
+with_children :: proc(text, note: string, gone: proc(node: kv3.Value, note: string) -> bool, any_new: bool, newline: string, write: proc(w: ^Writer, data: rawptr), data: rawptr) -> string {
 	node, _ := kv3.parse(text, context.temp_allocator)
 	_, children, has := member_of(node, "children")
 	if !has {
@@ -177,9 +206,9 @@ with_children :: proc(text, note: string, any_new: bool, newline: string, write:
 
 	start, _, _ := kv3.member_span(text, children)
 	spans, _, _ := kv3.item_spans(text, start, context.temp_allocator)
-	gone := make([dynamic]Edit, context.temp_allocator)
+	cuts := make([dynamic]Edit, context.temp_allocator)
 	for c, i in kv3.get_array(node, "children") {
-		if kv3.get_string(c, "note") != note {
+		if !gone(c, note) {
 			continue
 		}
 		// With the line break before it, as it was put in.
@@ -193,9 +222,9 @@ with_children :: proc(text, note: string, any_new: bool, newline: string, write:
 		if to < len(text) && text[to] == ',' {
 			to += 1
 		}
-		append(&gone, Edit{from, to, ""})
+		append(&cuts, Edit{from, to, ""})
 	}
-	left := apply(text, gone[:], context.temp_allocator)
+	left := apply(text, cuts[:], context.temp_allocator)
 	if !any_new {
 		return left
 	}
@@ -209,16 +238,18 @@ event_nodes :: proc(w: ^Writer, clip: ^Clip_Events) {
 	for f in clip.steps {
 		footstep_node(w, f, OWN_EVENT_NOTE)
 	}
-	for e in clip.sounds {
-		open_object(w, "")
-		str_member(w, "_class", "AnimEvent")
-		str_member(w, "note", OWN_EVENT_NOTE)
-		str_member(w, "event_class", SOUND_EVENT)
-		number(w, "event_frame", f32(e.frame))
-		open_object(w, "event_keys")
-		str_member(w, "name", e.sound)
-		str_member(w, "attachment", e.attachment)
-		close_object(w, false)
-		close_object(w, true)
+	for list, by_hand in ([2][]Sound_Event{clip.sounds, clip.added}) {
+		for e in list {
+			open_object(w, "")
+			str_member(w, "_class", "AnimEvent")
+			str_member(w, "note", by_hand == 1 ? ADDED_EVENT_NOTE : OWN_EVENT_NOTE)
+			str_member(w, "event_class", SOUND_EVENT)
+			number(w, "event_frame", f32(e.frame))
+			open_object(w, "event_keys")
+			str_member(w, "name", e.sound)
+			str_member(w, "attachment", e.attachment)
+			close_object(w, false)
+			close_object(w, true)
+		}
 	}
 }

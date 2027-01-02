@@ -77,7 +77,7 @@ convert_open :: proc(s: Services, path: string, motion_model := "", allocator :=
 	files: Clip_Files
 	defer clip_files_close(&files)
 	for &clip, i in session.clips {
-		if clip, error = retarget_load_clip(s, source^, i, own_rate = true, files = &files); error != "" {
+		if clip, error = retarget_load_clip(s, source^, i, files = &files); error != "" {
 			return
 		}
 		if clip.name == "" || clip.name == "motion" {

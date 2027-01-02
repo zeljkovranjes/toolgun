@@ -31,6 +31,8 @@ Bone :: struct {
 	parent: int,
 	// The rest (bind) pose, local to the parent. A skinned mesh is in this pose.
 	rest:   Transform,
+	// Not a bone in its file, only what bones hang from (an armature).
+	holder: bool,
 }
 
 Skeleton :: struct {
@@ -179,6 +181,8 @@ Clip :: struct {
 	scales:       [][3]f32,
 	// The morphs the clip moves; empty where a reader does not take them.
 	morphs:       []Morph_Track,
+	// Copied onto the body it was made on: it stands and ends as it was made.
+	copied:       bool,
 }
 
 // A morph's weight in every frame of a clip, by its mesh and place there.

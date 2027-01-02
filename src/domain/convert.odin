@@ -94,11 +94,12 @@ convert_scene :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, clips: []m
 		bones[i] = {
 			name   = convert_name(&names, b.name, "bone", &out.renamed),
 			parent = b.parent,
+			holder = b.holder,
 			rest   = b.parent < 0 ? world[i] : model.transform_under(world[b.parent], world[i]),
 		}
 		bones[i].rest.rotation = linalg.normalize(bones[i].rest.rotation)
 		bones[i].rest.scale = 1
-		rig_bones[i] = {name = bones[i].name, parent = b.parent, position = world[i].translation, rotation = world[i].rotation, deform = true}
+		rig_bones[i] = {name = bones[i].name, parent = b.parent, position = world[i].translation, rotation = world[i].rotation, deform = true, holder = b.holder}
 	}
 	out.skeleton = {bones = bones, up_axis = .Y, unit_meters = 0.01, unit_stated = true}
 	out.rig.bones = rig_bones
@@ -148,6 +149,14 @@ convert_scene :: proc(skeleton: model.Skeleton, meshes: []model.Mesh, clips: []m
 	unused: int
 	for m, i in meshes {
 		out.character.meshes[i], out.rig.weights[i] = convert_mesh(m, turn, unit, n)
+		for row in out.rig.weights[i] {
+			for influence in row {
+				// A mesh that hangs from it needs a bone there.
+				for k := int(influence.bone); k >= 0 && bones[k].holder; k = bones[k].parent {
+					bones[k].holder, rig_bones[k].holder = false, false
+				}
+			}
+		}
 		out.character.meshes[i].name = convert_name(&names, m.name, "mesh", &unused)
 	}
 	return out, ""

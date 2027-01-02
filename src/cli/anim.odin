@@ -57,7 +57,9 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	defer usecases.anim_reader_end(&reader)
 	checked, proofs := usecases.anim_check_clips(&reader, prove)
-	if len(checked) == 0 {
+	// What stands, what holds and the weight are known before there are clips.
+	bare := save && len(session.source.clips) == 0
+	if len(checked) == 0 && !bare {
 		return anim_none_read(a, session, reader, "check")
 	}
 	if save {
@@ -142,6 +144,8 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	fmt.printfln("%d clips, %d faults, %d warnings", len(checked), faults, warnings)
 	return anim_read_all(a, session, reader, code)
 }
+
+REPLACE_OR_TO :: "--replace puts the clip where the drawn one is in the model, and --to beside it: choose one"
 
 // A model, the files with more clips, and the clips asked for: what the anim
 // commands read alike.

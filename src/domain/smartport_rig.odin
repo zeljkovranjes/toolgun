@@ -204,7 +204,7 @@ smartport_rig_make :: proc(request: Smartport_Rig_Request, allocator := context.
 	// The target, then the source's helpers it lacks at the source's binds.
 	bones := make([dynamic]model.Bone, 0, len(target.bones) + len(source.bones))
 	for b in target.bones {
-		append(&bones, model.Bone{b.name, b.parent, {b.rest.translation, b.rest.rotation, {1, 1, 1}}})
+		append(&bones, model.Bone{name = b.name, parent = b.parent, rest = {b.rest.translation, b.rest.rotation, {1, 1, 1}}})
 	}
 	for b in source.bones {
 		if b.name in names {
@@ -223,7 +223,7 @@ smartport_rig_make :: proc(request: Smartport_Rig_Request, allocator := context.
 				}
 			}
 		}
-		append(&bones, model.Bone{b.name, parent, {b.rest.translation * rig.motion_scale, b.rest.rotation, {1, 1, 1}}})
+		append(&bones, model.Bone{name = b.name, parent = parent, rest = {b.rest.translation * rig.motion_scale, b.rest.rotation, {1, 1, 1}}})
 	}
 	rig.source = source
 	rig.target = {bones = bones[:], up_axis = target.up_axis, unit_meters = target.unit_meters, unit_stated = target.unit_stated}

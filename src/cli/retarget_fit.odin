@@ -17,7 +17,7 @@ FITTED :: "_fitted"
 // [--clips A,B] [--to FILE] [--dry-run] [--force] [--overwrite] [--json]:
 // moves what a clip's hands and feet hold to another height.
 retarget_fit_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"clips", "to", "contract", "engine"}, max(int), {"dry-run", "force", "overwrite", "json"}, {"contact"})
+	parsed, error, ok := parse_arguments(args, {"clips", "to", "contract", "engine"}, max(int), {"dry-run", "force", "overwrite", "replace", "json"}, {"contact"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -37,7 +37,11 @@ retarget_fit_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, dry_run := parsed.flags["dry-run"]
 	_, force := parsed.flags["force"]
 	_, overwrite := parsed.flags["overwrite"]
+	_, replace := parsed.flags["replace"]
 	to := parsed.flags["to"]
+	if replace && to != "" {
+		return usage_error(REPLACE_OR_TO)
+	}
 	a := anim_arguments(s, parsed)
 	session, open_error := usecases.anim_open(s, a.files[0], a.files[1:], parsed.flags["contract"], a.engine)
 	if open_error != "" {
@@ -88,11 +92,13 @@ retarget_fit_command :: proc(s: usecases.Services, args: []string) -> int {
 
 	written, said: []string
 	if !dry_run && len(made) > 0 {
-		if to == "" {
+		if replace {
+			to = a.files[0]
+		} else if to == "" {
 			to = usecases.anim_made_path(a.files[0], FITTED)
 		}
 		write_error: string
-		written, said, write_error = usecases.anim_write_clips(s, session, made[:], to, FITTED, overwrite, a.engine)
+		written, said, write_error = usecases.anim_write_clips(s, session, made[:], to, FITTED, overwrite, a.engine, replace)
 		if write_error != "" {
 			return failure(write_error)
 		}

@@ -18,7 +18,7 @@ MENDED :: "_mended"
 // [--contact HAND=PART,...] [--check | --fix] [--to-a FILE] [--to-b FILE]
 // [--overwrite] [--json]: two bodies in one clip, looked at together.
 anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"clips", "offset", "to-a", "to-b", "contract-a", "contract-b", "engine"}, 2, {"check", "fix", "overwrite", "json"}, {"contact"})
+	parsed, error, ok := parse_arguments(args, {"clips", "offset", "to-a", "to-b", "contract-a", "contract-b", "engine"}, 2, {"check", "fix", "overwrite", "replace", "json"}, {"contact"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -28,13 +28,17 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 	_, check := parsed.flags["check"]
 	_, fix := parsed.flags["fix"]
 	_, overwrite := parsed.flags["overwrite"]
+	_, replace := parsed.flags["replace"]
 	_, as_json := parsed.flags["json"]
 	to := [domain.Duo_Side]string{.A = parsed.flags["to-a"], .B = parsed.flags["to-b"]}
 	if check && fix {
 		return usage_error("--check looks and --fix changes: choose one")
 	}
-	if !fix && (to != {} || overwrite) {
-		return usage_error("--to-a, --to-b and --overwrite go with --fix")
+	if !fix && (to != {} || overwrite || replace) {
+		return usage_error("--to-a, --to-b, --overwrite and --replace go with --fix")
+	}
+	if replace && to != {} {
+		return usage_error(REPLACE_OR_TO)
 	}
 	models := [domain.Duo_Side]string{.A = parsed.positional[0], .B = parsed.positional[len(parsed.positional) - 1]}
 	clips: [domain.Duo_Side]string
@@ -83,7 +87,7 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 	engine := engine_for(s, parsed)
 	goes: [domain.Duo_Side]string
 	for side in domain.Duo_Side {
-		if goes[side] = to[side]; goes[side] == "" {
+		if goes[side] = replace ? models[side] : to[side]; goes[side] == "" {
 			// One model for both has two files.
 			goes[side] = usecases.anim_made_path(models[side], models[.A] == models[.B] ? fmt.tprintf("%s_%s", MENDED, side == .A ? "a" : "b") : MENDED)
 		}
@@ -109,7 +113,7 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 			if !mended.changed {
 				break
 			}
-			files, said_there, write_error := usecases.anim_write_clips(s, session.sides[side], {mended.clips[side]}, goes[side], MENDED, overwrite, engine)
+			files, said_there, write_error := usecases.anim_write_clips(s, session.sides[side], {mended.clips[side]}, goes[side], MENDED, overwrite, engine, replace)
 			if write_error != "" {
 				return could_not_run(write_error)
 			}

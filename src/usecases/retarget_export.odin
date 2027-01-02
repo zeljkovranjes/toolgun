@@ -501,6 +501,15 @@ Append_Request :: struct {
 	// The clips are the maker's own (a walk), under as_name: file is the model
 	// and need not hold any.
 	made:      bool,
+	// Whether the clips loop; else the model's contract says it where it names
+	// them (NAME.anim.json), and then how they move.
+	loop:      Maybe(bool),
+	// Each clip takes the place of the model's own AnimFile of its name: that
+	// plays the new frames, and its loop setting, its events and all else on it
+	// stay. The frames are as many and as fast as before. swap_suffix is put
+	// behind the name of the file they go to.
+	swap:      bool,
+	swap_suffix: string,
 	// What made the clips, as their note says it: clips an earlier run of the
 	// same made are replaced, never one of the user's. "" adds them always.
 	note:      string,
@@ -637,6 +646,10 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		}
 	}
 
+	rules, rules_error := anim_rules_said(s, path)
+	if rules_error != "" {
+		append(&notes, fmt.aprintf("%s: whether the clips loop is not taken from it", rules_error))
+	}
 	// Names: the replaced clip's, or each clip's own made unique among the
 	// model's and those added before it.
 	Replacing :: enum {
@@ -751,7 +764,17 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		name, renamed := replaced_name, false
 		// The file of the clip an earlier run made, if this one remakes it.
 		before := ""
-		if replacing != .Own {
+		if request.swap {
+			for n in own {
+				if n.class == "AnimFile" && strings.equal_fold(n.name, want.as_name) {
+					name = n.name
+				}
+			}
+			if name == "" {
+				return {}, fmt.aprintf("%s lists no clip named %s itself: there is none to replace", filepath.base(path), want.as_name)
+			}
+			entries[k].swapped = true
+		} else if replacing != .Own {
 			wanted := want.as_name != "" ? want.as_name : domain.clip_name_for(info.name, filepath.stem(source.path), len(source.clips))
 			wanted = domain.sanitize_clip_name(wanted, context.temp_allocator)
 			others := make([dynamic]string, context.temp_allocator)
@@ -786,14 +809,14 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			}
 		}
 		if stem == "" {
-			stem = free_stem(s, folder, name, &used_files)
+			stem = free_stem(s, folder, strings.concatenate({name, request.swap_suffix}, context.temp_allocator), &used_files)
 		}
 		dmx_files[k] = join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
 		entries[k].name, entries[k].note = name, request.note
 		entries[k].source = sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
-		clips[k] = {name = name, from = info.name, frames = info.frames, fps = info.fps, renamed = renamed, replaced = replacing != .None || entries[k].remade}
+		clips[k] = {name = name, from = info.name, frames = info.frames, fps = info.fps, renamed = renamed, replaced = replacing != .None || entries[k].remade || entries[k].swapped}
 		append(&files, Output_File{path = dmx_files[k], kind = .Clip, note = name})
-		if graph_path != "" {
+		if graph_path != "" && !request.swap {
 			anim_files[k] = join({folder, strings.concatenate({stem, ".anim"}, context.temp_allocator)})
 			random: [16]byte
 			crypto.rand_bytes(random[:])
@@ -900,14 +923,20 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		append(&files, Output_File{path = graph_backup, kind = .Backup, note = filepath.base(graph_file)})
 		append(&files, Output_File{path = graph_file, kind = .Graph, note = fmt.aprintf("%d nodes play %s", result.graph_references, entries[0].name)})
 	}
-	remade := 0
+	if request.swap && graph_path != "" {
+		append(&notes, fmt.aprintf("%s plays the clips by files of its own: there the drawn ones stay", filepath.base(graph_path)))
+	}
+	remade, swapped := 0, 0
 	for e in entries {
 		remade += int(e.remade)
+		swapped += int(e.swapped)
 	}
 	note := fmt.aprintf("%d clips added", len(entries) + len(variants) - remade)
 	switch {
 	case replacing == .Own:
 		note = fmt.aprintf("%s replaced", replaced_name)
+	case swapped > 0:
+		note = fmt.aprintf("%d clips replaced", swapped)
 	case remade == len(entries):
 		note = fmt.aprintf("%d clips made again", remade)
 	case remade > 0:
@@ -975,6 +1004,11 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				finished.extract.bone = target.skeleton.bones[hips].name
 				finished.extract.rz = true
 			}
+		}
+		if want_loop, said := request.loop.?; said {
+			finished.looping = want_loop
+		} else if yes, in_contract := anim_rule_loops(rules, {clips[k].name}).?; in_contract {
+			finished.looping = yes
 		}
 		clips[k].frames, clips[k].fps = carried.frames, carried.fps
 		clips[k].looping, entries[k].looping = finished.looping, finished.looping

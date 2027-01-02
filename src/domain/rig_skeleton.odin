@@ -501,7 +501,7 @@ rig_skeleton_solver_create :: proc(anatomy: ^Rig_Anatomy, profile: ^Rig_Profile,
 			aim = {0, 1, 0}
 		}
 		ids[definition.role] = len(bones)
-		append(&bones, Rig_Bone{definition.role, definition.name, parent, p.position, rig_skeleton_frame(aim, definition.aim_axis, definition.roll, normal), definition.deform})
+		append(&bones, Rig_Bone{definition.role, definition.name, parent, p.position, rig_skeleton_frame(aim, definition.aim_axis, definition.roll, normal), definition.deform, false})
 	}
 	rig = new(Rig_Generated)
 	rig^ = {profile = profile, bones = bones[:], anatomy = anatomy}

@@ -83,7 +83,7 @@ Usage:
                           [--sway] [--fit-collision]
                           [--mirror] [--engine DIR] [--dry-run]
   toolgun retarget append VMDL --clip FILE[:CLIP] [--as NAME] [--replace NAME]
-                          [--trim A-B | --cut A-B] [--no-footsteps]
+                          [--trim A-B | --cut A-B] [--loop auto|on|off] [--no-footsteps]
                           [--no-motion-extraction] [--additive first|rest|CLIP:FRAME]
                           [--mirror] [--engine DIR] [--dry-run]
   toolgun retarget mirror VMDL_OR_FILE --clip NAME [--as NAME]
@@ -138,7 +138,7 @@ Usage:
                           [--mesh-balance X] [--key-spacing N] [--mesh-iterations N]
                           [--mesh-sweeps N] [--window-iterations N] [--mesh-threads N]
   toolgun retarget fit MODEL [CLIPS...] --contact WHAT=KIND@HEIGHT[,...] [--clips A,B]
-                          [--to FILE] [--dry-run] [--force] [--overwrite]
+                          [--to FILE | --replace] [--dry-run] [--force] [--overwrite]
                           [--contract FILE.anim.json] [--json] [--engine DIR]
   toolgun arm inspect FILE [--target] [--graph PATH] [--fps N] [--project DIR]
                           [--engine DIR] [--json]
@@ -176,7 +176,7 @@ Usage:
   toolgun anim check MODEL [CLIPS...] [--clips A,B] [--contract FILE.anim.json] [--save-contract]
                           [--prove] [--fail-on fault|warning|never] [--json] [--engine DIR]
   toolgun anim duo MODEL_A [MODEL_B] [--clips A,B] [--offset X,Y,Z,DEG] [--check | --fix]
-                          [--contact HAND=PART,...] [--to-a FILE] [--to-b FILE] [--overwrite]
+                          [--contact HAND=PART,...] [--to-a FILE] [--to-b FILE] [--replace] [--overwrite]
                           [--contract-a FILE] [--contract-b FILE] [--json] [--engine DIR]
   toolgun ragdoll MODEL [--to NEW.vmdl] [--mode auto|humanoid|chain] [--reference human|citizen]
                           [--density KG_M3] [--mass KG] [--percentile P] [--capsules]
@@ -228,7 +228,7 @@ Usage:
                           [--slow 4] [--max-mb 20] [--only mp4,sheet,gif] [--size WxH]
                           [--marks] [--contract FILE] [--json] [--engine DIR]
   toolgun anim events MODEL [CLIPS...] [--clips A,B]
-                          [--sound step=PATH.sound,land=PATH.sound,hit=PATH.sound]
+                          [--sound step=PATH,land=PATH,hit=PATH] [--add CLIP:SECONDS=PATH[@BONE] ...]
                           [--write] [--contract FILE] [--json] [--engine DIR]
   toolgun face shapes FILE [--engine DIR]
   toolgun face transfer SOURCE TARGET --to NEW.vmdl [--markers FILE] [--save-markers FILE]
@@ -259,7 +259,7 @@ Usage:
                           [--threads N] [--dry-run] [--json] [--timing]
   toolgun anim weight MODEL [CLIPS...] [--clips A,B] [--check | --fix]
                           [--fail-on fault|warning|never] [--strength 0..1] [--load KG[@BONE] ...]
-                          [--picture DIR] [--to FILE] [--overwrite] [--contract FILE.anim.json]
+                          [--picture DIR] [--to FILE | --replace] [--overwrite] [--contract FILE.anim.json]
                           [--json] [--engine DIR]
   toolgun check MODEL.vmdl --contract FILE.json [--json] [--all] [--engine DIR]
   toolgun check [PATH] [--only KINDS] [--compile | --compile-all] [--fix KINDS|all]
@@ -320,8 +320,10 @@ changes unless --replace names the clip to swap. Both read the model back after.
 
 retarget marks each clip append and convert write as s&box's stock clips are: an AE_FOOTSTEP
 event where each foot comes down (found on the clip as written; --no-footsteps
-leaves them out), the AnimGraph2 clip's foot-down markers, looping when the first
-and last poses match, and motion extracted from the hips along the ground when the
+leaves them out), the AnimGraph2 clip's foot-down markers, looping when the clip goes
+on from its last pose into its first (one move out of a stance and back, as a punch, does
+not) or as "loops" in the NAME.anim.json beside the model says, and --loop on or off over
+both, and motion extracted from the hips along the ground when the
 clip travels (--no-motion-extraction leaves the motion in the clip).
 
 retarget convert retargets FILE's clips (all, or those named) onto an s&box
@@ -335,14 +337,18 @@ After the retarget, --trim keeps frames A to B of a clip, --cut removes them and
 --root-motion keeps the hips' travel in the clip (keep), takes it out and keeps the
 stride's sway (in-place), keeps it for s&box to extract from the hips (extract), or
 extracts it when the clip travels (auto). --loop on loops every clip, its end blended
-into its start over --loop-blend seconds (0.25); auto loops a clip whose ends match.
+into its start over --loop-blend seconds (0.25); auto loops a clip that goes on from its
+end into its beginning, or what the model's NAME.anim.json says.
 --ground off leaves a clip that floats or sinks as it is. --reduce drops the keys a
 blend of their neighbours gives within 0.1 degrees and 0.0002 of the height, or
 DEGREES,SHARE. --names motion names each clip without a name by its motion, as stock
 clips are named (Walk_N, Run_E, Idle), instead of by its source. --graph writes a
 starter AnimGraph2 graph beside the model (idle, walk and run blended by ground
 speed); --report json prints the report as JSON.
---passes picks the steps to run (baseline,contacts,proxies,patch,penetration,check);
+A clip for the same body (the same bones in the same places, and the same skin where FILE
+has any) is copied as it is: it is not put on the ground, and no step mends it.
+--passes picks the steps to run (baseline,contacts,proxies,patch,penetration,check), on
+the same body too;
 --penetration picks step 5: legacy (the sphere-proxy post-pass, the default) or guard
 (Retarget Guard's smooth vertex-level solve on the target's skin, which leaves deep
 conflicts partly in);
@@ -465,7 +471,8 @@ the edge as it did. A climb that loops goes faster or slower, to end on a rung. 
 limb that cannot reach is named with how much it is short, and that clip, or one with
 a new fault, is not made without --force. New clips are NAME_fitted, in a new file
 beside the model (--to: .dmx, .fbx, .glb, .gltf, .bvh), or in the model itself with
---to MODEL.vmdl, backed up first, in place of those it made there before.
+--to MODEL.vmdl, backed up first, in place of those it made there before. --replace puts
+each in the place of the drawn clip in the model: its name, loop setting and events stay.
 
 arm retargets first-person hand and arm animation (the Arm Retargeter, a port of
 sbox-humanoid-hand-retargeter) from an FBX's takes or a weapon model's sequences onto
@@ -515,13 +522,14 @@ A small fault is a warning, a clear one fails: exit 1 (--fail-on warning: both,
 never: neither). Exit 3 is a model or clip that could not be read.
 --save-contract writes NAME.anim.json beside the model (or the --contract file) with
 the feet, hands and clips as found; what the file says already stays as it is, and only
-what it lacks is added. Correct it there: "feet" and "hands" (bones), "weight_kg",
+what it lacks is added; a model without clips gets the rest. Correct it there: "feet" and "hands" (bones), "weight_kg",
 "inside" (pairs of parts that may touch), "limits" (shake_mm, jolt_mm, slide_mm,
 float_mm, twist_deg, floor_mm, through_mm, seam_mm, join_mm: a limit you set is
 exact) and per clip "loops", "starts" and "ends" (the clip it joins, or free),
 "uneven" (it stands on stairs or a ledge) and "ignore". "limbs" has each limb by its
 first bone, with the "name" and "role" that body and gibs go by. It is read on every check,
-and what it names that the model does not have is noted.
+and what it names that the model does not have is noted. A clip that loops in the model
+and not in the file, or the other way round, is a warning.
 --prove spoils the clips in memory, one fault at a time, and fails when one is not
 found.
 
@@ -536,7 +544,8 @@ says so for the whole clip (b:hand-left=trunk for B's hand on A), which two bodi
 different sizes need. --fix brings hands back onto the other's surface and parts the
 bodies, smoothly, with the feet where they stand, into NAME_mended files beside the
 models (--to-a, --to-b; a model's own .vmdl adds the clip there, backed up first, or
-puts it in place of the one it made there before). Of two clips of different lengths the
+puts it in place of the one it made there before; --replace puts it in place of the drawn
+one, whose name, loop setting and events stay). Of two clips of different lengths the
 longer keeps its end as drawn. What cannot be mended is named and left, and the exit is
 1, as it is when a mended body has a fault of its own it had not; it is 3 when it could
 not look or write.
@@ -878,12 +887,15 @@ needs ffmpeg: toolgun mocap ffmpeg brings it, or put your own on the PATH. When 
 film that --only names is not made the exit is 1.
 
 anim events finds when a clip is heard: steps (a foot comes down), land (the body
-comes down after nothing touched) and hit (a part that moves fast is stopped: a
-punch, a door that shuts), each with its time, bone and a strength from 0 to 1 by
-the speed it had. --write puts them into the model's VMDL, which is backed up
-first: each step as an AE_FOOTSTEP, and the kinds --sound names as
-AE_CL_PLAYSOUND at an attachment on that bone, added where there is none. Writing
-again replaces what it wrote before; events of your own stay.
+comes down after nothing touched, or drops onto itself as its legs give way) and hit (a
+part that moves fast is stopped: a punch, a door that shuts), each with its time, bone
+and a strength from 0 to 1 by the speed it had. What is a little too slow for a hit is
+named as almost one. --write puts them into the model's VMDL, which is backed up
+first: the kinds --sound names as AE_CL_PLAYSOUND at an attachment on that bone, added
+where there is none, and each step without a sound of its own as an AE_FOOTSTEP. PATH is a
+.sound, or a .wav in the project, which gets a .sound beside it. --add die:1.2=PATH puts
+a sound at a time by hand, and writes that alone without --write. Writing again replaces
+what it found before; events of your own and those put in by hand stay.
 
 setup sets s&box up when none is found: through Steam (its native build on
 Linux), or from source with --source (cloned into --folder; by default the
@@ -902,17 +914,20 @@ which every tool keeps using. The old copy stays beside the link until
 anim weight says whether a body of the model's weight could move as its clips do: what
 touches the ground can only push, and off the ground the body falls at 9.81 m/s2 and keeps
 its spin. It warns where more than a quarter of the weight is not carried (balance_weights
-in NAME.anim.json) or a fall is more than 3 m/s2 off (fall_mps2). A clip that never touches
+in NAME.anim.json) or a fall is more than 3 m/s2 off (fall_mps2), and says which way the
+body falls, how far its weight is outside its feet, for how long and what would hold it. A
+clip that never touches
 the ground is left out, and so is one whose ignore has both balance and fall. All it finds
 are warnings: it exits 1 for them only with --fail-on warning, and 3 when it could not
 look or write. --fix moves the trunk as little
 as it can until the weight is carried, over the whole clip at once: feet and hands on the
 ground stay, a loop stays one, and where clips join each other their poses stay. A clip
 with nothing wrong is left alone. One that would get a fault anim check did not find in it
-is mended less, or left as it is with the fault named. It writes new clips and changes none: to
+is mended less, or left as it is with the fault named. It writes new clips and changes none, but with --replace: to
 NAME_balanced beside the model, or --to a new .fbx, .glb, .gltf, .bvh or .dmx (one for each
 clip). --to the .vmdl weighed adds them to it as CLIP_balanced, after a backup, in place of
-those it made before. A pose that
+those it made before, and --replace puts each in the place of the drawn clip there: its
+name, loop setting and events stay. A pose that
 nothing near it could hold is left and named. --strength takes part of the change, --load
 adds a weight in the right hand or on a BONE, and --picture draws the path of the weight,
 what stands and what is lacking, a PNG for each clip.

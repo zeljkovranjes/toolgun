@@ -108,7 +108,7 @@ anim_read :: proc(s: Services, session: Anim_Session, files: ^Clip_Files, index:
 	if from.additive && !additive {
 		return {}, fmt.aprintf("%s is added onto other clips: not checked by itself", name), true
 	}
-	clip, clip_error := retarget_load_clip(s, session.source, index, own_rate = true, files = files)
+	clip, clip_error := retarget_load_clip(s, session.source, index, files = files)
 	if clip_error != "" {
 		return {}, fmt.aprintf("%s: %s", name, clip_error), false
 	}
@@ -191,6 +191,11 @@ anim_check_clips :: proc(r: ^Anim_Reader, prove: bool, allocator := context.allo
 		context.temp_allocator = r.room
 		c := Anim_Checked{take.clip.name, anim_clip_file(r.session, i), take.clip.frames, take.clip.fps, take.loops, take.rule, nil}
 		c.found = domain.anim_check(body, take)
+		if from := r.session.source.clip_sources[i]; c.file == "" && r.session.source.kind == .VMDL && !from.additive {
+			if said, is_said := take.rule.loops.?; is_said && said != from.looping {
+				c.found = domain.anim_with_finding(c.found, {kind = .Seam, severity = .Warning, clip = c.name, last = c.frames - 1, other = from.looping ? "loops" : "once"})
+			}
+		}
 		append(&list, c)
 		append(&poses, anim_poses(take, kept))
 		if prove {
@@ -221,10 +226,7 @@ anim_check_clips :: proc(r: ^Anim_Reader, prove: bool, allocator := context.allo
 	checked = list[:]
 	for f in domain.anim_joins(body, poses[:], kept, len(checked)) {
 		c := &checked[f.take]
-		both := make([]domain.Anim_Finding, len(c.found) + 1)
-		copy(both, c.found)
-		both[len(c.found)] = f
-		c.found = both
+		c.found = domain.anim_with_finding(c.found, f)
 	}
 	return
 }

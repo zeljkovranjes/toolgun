@@ -46,7 +46,13 @@ Anim_Entry :: struct {
 	// The model lists an AnimFile of this name that has this note: it plays the
 	// new file, and what the user set on it stays.
 	remade:         bool,
+	// The model lists an AnimFile of this name that plays the new file, all of
+	// it, from now on: everything else on it stays.
+	swapped:        bool,
 }
+
+// What the note of a clip Toolgun made begins with.
+MADE_NOTE :: "made by toolgun: "
 
 // Root motion taken out of a clip and given to the graph (ModelDoc's
 // ExtractMotion, an AnimGraph2 clip's m_bExtractMotion): from bone ("" for
@@ -329,7 +335,7 @@ splice_animations :: proc(text: string, entries: []Anim_Entry, replace: string, 
 		if replace != "" && strings.equal_fold(e.name, replace) {
 			continue
 		}
-		if e.remade {
+		if e.remade || e.swapped {
 			span: [2]int
 			ok := list_at >= 0
 			if ok {
@@ -338,7 +344,7 @@ splice_animations :: proc(text: string, entries: []Anim_Entry, replace: string, 
 			if !ok {
 				return "", strings.concatenate({"VMDL: it lists no AnimFile named ", e.name, " of its own"})
 			}
-			append(&edits, Edit{span[0], span[1], remade(text[span[0]:span[1]], e, newline)})
+			append(&edits, Edit{span[0], span[1], e.swapped ? swapped(text[span[0]:span[1]], e.source) : remade(text[span[0]:span[1]], e, newline)})
 			continue
 		}
 		append(&added, e)
@@ -411,18 +417,39 @@ splice_animations :: proc(text: string, entries: []Anim_Entry, replace: string, 
 // children that came with it.
 @(private = "file")
 remade :: proc(text: string, a: Anim_Entry, newline: string) -> string {
-	node, _ := kv3.parse(text, context.temp_allocator)
-	_, member, has := member_of(node, "source_filename")
-	out := text
-	if start, end, ok := kv3.member_span(text, member); ok && has {
-		w := Writer{b = strings.builder_make(context.temp_allocator)}
-		quoted_value(&w, a.source)
-		out = apply(text, {{start, end, strings.to_string(w.b)}}, context.temp_allocator)
-	}
 	a := a
-	return with_children(out, a.note, has_children(a), newline, proc(w: ^Writer, data: rawptr) {
+	return with_children(with_members(text, {{"source_filename", quoted(a.source)}}), a.note, has_note, has_children(a), newline, proc(w: ^Writer, data: rawptr) {
 		anim_children(w, (^Anim_Entry)(data)^)
 	}, &a)
+}
+
+// An AnimFile playing other frames in place of its own, which were cut, turned
+// round or given their rate as it was read: the new ones have that in them.
+@(private = "file")
+swapped :: proc(text, source: string) -> string {
+	return with_members(text, {{"source_filename", quoted(source)}, {"start_frame", "-1"}, {"end_frame", "-1"}, {"framerate", "-1"}, {"take", "0"}, {"reverse", "false"}})
+}
+
+@(private = "file")
+quoted :: proc(value: string) -> string {
+	w := Writer{b = strings.builder_make(context.temp_allocator)}
+	quoted_value(&w, value)
+	return strings.to_string(w.b)
+}
+
+// A node's text with the members it has of these names given other values.
+@(private = "file")
+with_members :: proc(text: string, members: [][2]string) -> string {
+	node, _ := kv3.parse(text, context.temp_allocator)
+	edits := make([dynamic]Edit, context.temp_allocator)
+	for m in members {
+		if _, member, has := member_of(node, m[0]); has {
+			if start, end, ok := kv3.member_span(text, member); ok {
+				append(&edits, Edit{start, end, m[1]})
+			}
+		}
+	}
+	return apply(text, edits[:], context.temp_allocator)
 }
 
 // The names of the AnimFiles and other named nodes a model's own text lists
@@ -1205,7 +1232,7 @@ anim_children :: proc(w: ^Writer, a: Anim_Entry) {
 		close_object(w, true)
 	}
 	for f in a.footsteps {
-		footstep_node(w, f, a.note)
+		footstep_node(w, f, a.note != "" ? a.note : OWN_EVENT_NOTE)
 	}
 }
 

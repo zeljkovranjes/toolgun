@@ -339,10 +339,8 @@ clip_file_open :: proc(s: Services, files: ^Clip_Files, path: string) -> (file: 
 }
 
 // Decodes one clip of a source onto its skeleton: bones the clip does not move
-// hold their rest. own_rate keeps the frame rate a glTF animation's keys are at
-// in place of the one glTF clips are read with. files is for several clips in a
-// row.
-retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, allocator := context.allocator, own_rate := false, files: ^Clip_Files = nil) -> (clip: domain.Clip, error: string) {
+// hold their rest. files is for several clips in a row.
+retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, allocator := context.allocator, files: ^Clip_Files = nil) -> (clip: domain.Clip, error: string) {
 	context.allocator = allocator
 	one: Clip_Files
 	defer clip_files_close(&one)
@@ -389,7 +387,7 @@ retarget_load_clip :: proc(s: Services, source: Retarget_Source, index: int, all
 			turn_fbx_clip(&clip, &own, source.skeleton, file.fbx.axes)
 		}
 	case ".glb", ".gltf", ".vrm":
-		clip, own, error = gltf.read_take(file.gltf, from.take, own_rate = own_rate)
+		clip, own, error = gltf.read_take(file.gltf, from.take)
 	case ".bvh":
 		clip, own, error = bvh.read_clip(string(data))
 		if error == "" {

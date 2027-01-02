@@ -26,6 +26,10 @@ Anim_Event :: struct {
 	strength: f32,
 	// The leg that came down; "" for what is no step.
 	slot:     string,
+	// How fast a hit came, and how fast one comes at least in this clip, both
+	// in sizes of the body a second; 0 for what is no hit.
+	speed:    f32,
+	least:    f32,
 }
 
 // The speeds at which a step, a landing and a hit are as strong as can be.
@@ -45,6 +49,14 @@ LAND_DROP :: f32(.2)
 LAND_LONG_DROP :: f32(.05)
 @(private = "file")
 LAND_LONG :: f32(.3)
+
+// A body comes down on itself, its feet on the ground all the time, when skin
+// that was this far up (shares of its size) touches the ground and the body
+// falls this fast (sizes a second): one that lies down slowly is not heard.
+@(private = "file")
+FALL_FROM :: f32(.15)
+@(private = "file")
+FALL_SPEED :: f32(.5)
 
 // Seconds within which the feet of a body that lands come down.
 @(private = "file")
@@ -67,6 +79,15 @@ HIT_USUAL :: f32(5)
 HIT_LEFT :: f32(.3)
 @(private = "file")
 HIT_STOP :: f32(.05)
+
+// One slower than that, but not by more than this share, is told of.
+@(private = "file")
+HIT_NEAR :: f32(.6)
+
+// A body that is thrown back by this share of its size in HIT_BEFORE staggers:
+// what whips and stops on it then strikes nothing.
+@(private = "file")
+HIT_THROWN :: f32(.02)
 
 // The share of its fastest in the seconds before that a part still has when it
 // is stopped: what swings to and fro has lost most of it where it turns.
@@ -133,15 +154,17 @@ HIT_TOGETHER :: f32(.07)
 @(private = "file")
 LAND_SHAKES :: f32(.12)
 
-// Every step, landing and hit of a clip, in its order.
-anim_events :: proc(body: Anim_Body, take: Anim_Take, allocator := context.allocator) -> []Anim_Event {
+// Every step, landing and hit of a clip, in its order. near gets what would be a
+// hit if it were a little faster.
+anim_events :: proc(body: Anim_Body, take: Anim_Take, allocator := context.allocator, near: ^[dynamic]Anim_Event = nil) -> []Anim_Event {
 	events := make([dynamic]Anim_Event, allocator)
 	if take.clip.frames < 3 || body.size <= 0 {
 		return events[:]
 	}
 	anim_steps(body, take, &events)
 	anim_lands(body, take, &events)
-	anim_hits(body, take, &events)
+	anim_falls(body, take, &events)
+	anim_hits(body, take, &events, near)
 	slice.stable_sort_by(events[:], proc(a, b: Anim_Event) -> bool {return a.frame < b.frame})
 	return events[:]
 }
@@ -217,7 +240,7 @@ anim_steps :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Even
 			}
 			// A loop's last frame is its first again.
 			frame := take.loops && f == last ? 0 : f
-			append(events, Anim_Event{.Step, frame, foot.bone, clamp(speed / (FULL_STEP * body.size), 0, 1), foot.slot})
+			append(events, Anim_Event{kind = .Step, frame = frame, bone = foot.bone, strength = clamp(speed / (FULL_STEP * body.size), 0, 1), slot = foot.slot})
 		}
 	}
 }
@@ -358,7 +381,7 @@ anim_lands :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Even
 			continue
 		}
 		if air > 0 && top - height > (f32(air) > LAND_LONG * take.clip.fps ? LAND_LONG_DROP : LAND_DROP) * body.size {
-			append(events, Anim_Event{.Land, f, bone, clamp((before - height) * take.clip.fps / (FULL_LAND * body.size), 0, 1), ""})
+			append(events, Anim_Event{kind = .Land, frame = f, bone = bone, strength = clamp((before - height) * take.clip.fps / (FULL_LAND * body.size), 0, 1)})
 		}
 		air = 0
 	}
@@ -378,6 +401,64 @@ anim_lands :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Even
 	resize(events, kept)
 }
 
+// A body whose legs give way lands too, though its feet never left the ground.
+@(private = "file")
+anim_falls :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Event) {
+	n, k := len(body.skeleton.bones), len(body.outline)
+	if len(body.feet) == 0 || k == 0 {
+		return
+	}
+	// The skin that is off the ground as it stands, up from the feet: knees and
+	// shins too, as a body comes down on those.
+	high := make([dynamic]int, context.temp_allocator)
+	outer: for p, i in body.outline {
+		for hand in body.hands {
+			if anim_below(body.skeleton, p.bone, hand.chain[0]) {
+				continue outer
+			}
+		}
+		if linalg.dot(p.rest, body.profile.up) - body.ground > FALL_FROM * body.size {
+			append(&high, i)
+		}
+	}
+	if len(high) == 0 {
+		return
+	}
+	known := len(events)
+	shakes, moment := anim_frames(take, LAND_SHAKES), max(anim_frames(take, .1), 1)
+	up := false
+	top: f32
+	for f in 0 ..< take.clip.frames {
+		height := anim_body_height(body, take.world[f * n:][:n])
+		low, bone := max(f32), 0
+		for i in high {
+			if h := linalg.dot(take.skin[f * k + i], body.profile.up); h < low {
+				low, bone = h, body.outline[i].bone
+			}
+		}
+		if low > take.ground + FALL_FROM * body.size {
+			top = up ? max(top, height) : height
+			up = true
+		}
+		if !up || low > take.ground + LAND_CLEAR * body.size {
+			continue
+		}
+		up = false
+		from := max(f - moment, 0)
+		speed := f32(0)
+		if f > from {
+			speed = (anim_body_height(body, take.world[from * n:][:n]) - height) * take.clip.fps / f32(f - from)
+		}
+		heard := speed < FALL_SPEED * body.size || top - height < LAND_DROP * body.size
+		for e in events[:known] {
+			heard ||= e.kind == .Land && abs(e.frame - f) <= shakes
+		}
+		if !heard {
+			append(events, Anim_Event{kind = .Land, frame = f, bone = bone, strength = clamp(speed / (FULL_LAND * body.size), 0, 1)})
+		}
+	}
+}
+
 // How high a body is: its weight where it has feet to land on, else the bone
 // that carries it, which a part that swings down from a hinge does not take
 // along.
@@ -394,14 +475,15 @@ anim_body_height :: proc(body: Anim_Body, world: []Transform) -> f32 {
 }
 
 @(private = "file")
-anim_hits :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Event) {
+anim_hits :: proc(body: Anim_Body, take: Anim_Take, events, near: ^[dynamic]Anim_Event) {
 	n, k := len(body.skeleton.bones), len(body.outline)
 	frames, fps := take.clip.frames, take.clip.fps
 	Hit :: struct {
-		frame, bone: int,
-		speed:       f32,
+		frame, bone:  int,
+		speed, least: f32,
 	}
 	hits := make([dynamic]Hit, context.temp_allocator)
+	slower := make([dynamic]Hit, context.temp_allocator)
 	stop := max(anim_frames(take, HIT_STOP), 1)
 	together := max(anim_frames(take, HIT_TOGETHER), 1)
 	shakes := anim_frames(take, LAND_SHAKES)
@@ -449,7 +531,7 @@ anim_hits :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Event
 		least := max(HIT_SPEED * body.size, HIT_USUAL * slow[len(slow) / 4])
 		for f in 1 ..< frames - 2 {
 			speed := speeds[f]
-			if speed < least || speed < HIT_FULL * slice.max(speeds[max(f - before, 0):f]) {
+			if speed < HIT_NEAR * least || speed < HIT_FULL * slice.max(speeds[max(f - before, 0):f]) {
 				continue
 			}
 			point, step := fastest(body, take, bone, first, after, f)
@@ -474,7 +556,11 @@ anim_hits :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Event
 							struck = hand.bone
 						}
 					}
-					append(&hits, Hit{g, struck, speed})
+					// What went another way than the body strikes all the same.
+					went := place(body, take, bone, point, g) - place(body, take, bone, point, max(g - before, 0))
+					if linalg.dot(went, body.profile.forward) > -.5 * linalg.length(went) || !anim_thrown_back(body, take, g) {
+						append(speed < least ? &slower : &hits, Hit{g, struck, speed, least})
+					}
 					break
 				}
 			}
@@ -483,7 +569,8 @@ anim_hits :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Event
 
 	// A blow stops the whole body a little: what stops together is one hit, at
 	// the part that was fastest.
-	slice.sort_by(hits[:], proc(a, b: Hit) -> bool {return a.speed > b.speed})
+	faster :: proc(a, b: Hit) -> bool {return a.speed > b.speed}
+	slice.sort_by(hits[:], faster)
 	known := len(events)
 	outer: for h in hits {
 		for e, i in events {
@@ -491,8 +578,40 @@ anim_hits :: proc(body: Anim_Body, take: Anim_Take, events: ^[dynamic]Anim_Event
 				continue outer
 			}
 		}
-		append(events, Anim_Event{.Hit, h.frame, h.bone, clamp(h.speed / (FULL_HIT * body.size), 0, 1), ""})
+		append(events, hit_event(body, h))
 	}
+	if near == nil {
+		return
+	}
+	slice.sort_by(slower[:], faster)
+	first := len(near)
+	next: for h in slower {
+		for list in ([2][]Anim_Event{events[:], near[first:]}) {
+			for e in list {
+				if e.kind != .Step && abs(e.frame - h.frame) <= shakes {
+					continue next
+				}
+			}
+		}
+		append(near, hit_event(body, h))
+	}
+	slice.stable_sort_by(near[first:], proc(a, b: Anim_Event) -> bool {return a.frame < b.frame})
+
+	hit_event :: proc(body: Anim_Body, h: Hit) -> Anim_Event {
+		return {kind = .Hit, frame = h.frame, bone = h.bone, strength = clamp(h.speed / (FULL_HIT * body.size), 0, 1), speed = h.speed / body.size, least = h.least / body.size}
+	}
+}
+
+// Whether the whole body is on its way back as a part of it stops.
+@(private = "file")
+anim_thrown_back :: proc(body: Anim_Body, take: Anim_Take, frame: int) -> bool {
+	if len(body.feet) == 0 {
+		return false
+	}
+	n := len(body.skeleton.bones)
+	from := max(frame - anim_frames(take, HIT_BEFORE), 0)
+	moved := take.world[frame * n + body.hips].translation - take.world[from * n + body.hips].translation
+	return linalg.dot(moved, body.profile.forward) < -HIT_THROWN * body.size
 }
 
 // Whether a bone is part of a leg, or a foot hung beside one (a rig that moves

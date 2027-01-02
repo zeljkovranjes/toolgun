@@ -101,7 +101,7 @@ ag2_graph_skeleton :: proc(f: ^Smartport_Files, graph: jsondoc.Value, allocator 
 	bones := make([]domain.Bone, len(compiled.bones) - first, allocator)
 	for b, i in compiled.bones[first:] {
 		parent := b.parent - first
-		bones[i] = {strings.clone(b.name, allocator), parent < 0 ? -1 : parent, {b.position, b.rotation, {1, 1, 1}}}
+		bones[i] = {name = strings.clone(b.name, allocator), parent = parent < 0 ? -1 : parent, rest = {b.position, b.rotation, {1, 1, 1}}}
 	}
 	return {bones = bones, up_axis = .Z, unit_meters = 0.0254, unit_stated = true}, ""
 }
