@@ -617,9 +617,10 @@ public static class ToolgunTools
 		// What publishes, installs, updates or starts programs is the user's to do.
 		if ( !AssetCommands.Contains( args[0] ) )
 			throw new ToolgunError( $"'{args[0]}' is not one of toolgun's commands for assets: {string.Join( ", ", AssetCommands )}" );
-		// Files by their path in Assets, as the other tools take them; a word alone may be a clip's name.
+		// The files it reads by their path in Assets, as the other tools take them. What other
+		// options are given stays as it is: a sound or a material is written into the model so.
 		for ( var i = 1; i < args.Count; i++ )
-			if ( !args[i].StartsWith( '-' ) && args[i].Contains( '/' ) )
+			if ( args[i].Contains( '/' ) && !args[i].StartsWith( '-' ) && (!args[i - 1].StartsWith( "--" ) || ReadOptions.Contains( args[i - 1] )) )
 				args[i] = Cli.Resolve( args[i] );
 		// Commands that take no install refuse the option.
 		return Cli.Run( args, engine: false );
@@ -745,6 +746,9 @@ public static class ToolgunTools
 	}
 
 	static readonly string[] AssetCommands = ["anim", "arm", "body", "character", "check", "cloth", "collide", "convert", "face", "gibs", "guide", "hold", "import", "lod", "material", "ragdoll", "retarget", "rig", "shader", "sway", "walk", "weapon"];
+
+	// The options that name a file to read.
+	static readonly string[] ReadOptions = ["--append", "--contract", "--face", "--item", "--target"];
 
 	// A path the tool must have, resolved.
 	static string Required( string path, string name )
