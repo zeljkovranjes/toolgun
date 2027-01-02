@@ -75,6 +75,7 @@ build/toolgun collide fit ./my_cool_game/Assets/models/chair.vmdl
 - `toolgun guide creature` prints the order of work for a whole new creature, `guide person` for a person.
 - `toolgun anim check MODEL` finds trembling bones, sliding feet, limbs in each other and loops that do not meet.
 - `toolgun body creature.vmdl` gives any creature a ragdoll, limbs that come off and a list of its limbs for your game.
+- `toolgun anim weight hero.glb --fix` moves the body over its feet where a clip is out of balance, and writes the clips to a new file.
 - `toolgun check . --only damping` finds ragdoll bodies that stop in the air; `--fix damping` mends them.
 - `toolgun anim film fox.vmdl --to films` films each animation: an mp4 at real time and slowly, a sheet of stills and a GIF under 20 MB.
 - `toolgun anim events fox.vmdl --sound hit=sounds/hit.sound --write` finds footsteps, landings and hits and writes them into the model.

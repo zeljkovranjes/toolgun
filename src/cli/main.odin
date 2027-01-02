@@ -243,6 +243,10 @@ Usage:
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--engine X.Y] [--engine-dir DIR] [--aes KEY,...] [--mappings FILE.usmap]
                           [--threads N] [--dry-run] [--json] [--timing]
+  toolgun anim weight MODEL [CLIPS...] [--clips A,B] [--check | --fix]
+                          [--fail-on fault|warning|never] [--strength 0..1] [--load KG[@BONE] ...]
+                          [--picture DIR] [--to FILE] [--overwrite] [--contract FILE.anim.json]
+                          [--json] [--engine DIR]
   toolgun check MODEL.vmdl --contract FILE.json [--json] [--all] [--engine DIR]
   toolgun check [PATH] [--only KINDS] [--compile | --compile-all] [--fix KINDS|all]
                           [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
@@ -820,6 +824,20 @@ by default), checks the copy file by file, and leaves a link at the old path,
 which every tool keeps using. The old copy stays beside the link until
 --remove-old; the move prints how to undo it. It needs no root, unlike doctor
 --fix's ntfs3 fix for a project on an ntfs-3g mount.
+
+anim weight says whether a body of the model's weight could move as its clips do: what
+touches the ground can only push, and off the ground the body falls at 9.81 m/s2 and keeps
+its spin. It warns where more than a quarter of the weight is not carried (balance_weights
+in NAME.anim.json) or a fall is more than 3 m/s2 off (fall_mps2). A clip that never touches
+the ground is left out, and so is one whose ignore has both balance and fall. All it finds
+are warnings: it exits 1 for them only with --fail-on warning. --fix moves the trunk as little
+as it can until the weight is carried, over the whole clip at once: feet and hands on the
+ground stay, and a loop stays one. It writes new clips and changes none: to
+NAME_balanced beside the model, or --to a new .fbx, .glb, .gltf, .bvh or .dmx (one for each
+clip). --to the .vmdl weighed adds them to it as CLIP_balanced, after a backup. A pose that
+nothing near it could hold is left and named. --strength takes part of the change, --load
+adds a weight in the right hand or on a BONE, and --picture draws the path of the weight,
+what stands and what is lacking, a PNG for each clip.
 
 check MODEL.vmdl --contract FILE.json validates one model against the parameters,
 attachments, materials, bounds, collision and ModelDoc rules in a JSON contract.

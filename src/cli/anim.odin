@@ -11,7 +11,7 @@ import "../usecases"
 
 anim_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
-		return usage_error("anim needs a command: check, film or events")
+		return usage_error("anim needs a command: check, weight, film or events")
 	}
 	switch args[0] {
 	case "check":
@@ -20,6 +20,8 @@ anim_command :: proc(s: usecases.Services, args: []string) -> int {
 		return anim_film_command(s, args[1:])
 	case "events":
 		return anim_events_command(s, args[1:])
+	case "weight":
+		return anim_weight_command(s, args[1:])
 	}
 	return usage_error(fmt.tprintf("unknown anim command '%s'", args[0]))
 }
