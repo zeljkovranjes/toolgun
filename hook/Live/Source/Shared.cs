@@ -116,9 +116,10 @@ public static class Cli
 	/// --engine. Returns the command and what it printed; a command that fails (an exit code
 	/// other than 0, or the timeout) is a ToolgunError with its output. What a command that
 	/// writes put into the project's Assets is registered with the asset system and compiled,
-	/// so the editor has it at once.
+	/// so the editor has it at once. findings says that exit 1 means the command found faults,
+	/// which it lists, and not that it failed.
 	/// </summary>
-	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true, bool writes = true )
+	public static async Task<string> Run( IEnumerable<string> arguments, bool engine = true, bool writes = true, bool findings = false )
 	{
 		var args = arguments.Where( x => x is not null ).ToList();
 		if ( engine )
@@ -130,10 +131,11 @@ public static class Cli
 		var output = Shorten( result.Output );
 		if ( result.TimedOut )
 			throw new ToolgunError( $"{command}\nstopped after {Timeout.TotalMinutes:0} minutes\n{output}" );
-		if ( result.ExitCode != 0 )
+		// A check that found something has done its work: what it found is the answer.
+		if ( result.ExitCode != 0 && !(findings && result.ExitCode == 1) )
 			throw new ToolgunError( $"{command}\nexit {result.ExitCode}\n{output}" );
 		var registered = writes ? await Register( assets, started ) : "";
-		return $"{command}\nexit 0 after {result.Took.TotalSeconds:0.0} s{registered}\n{output}";
+		return $"{command}\nexit {result.ExitCode} after {result.Took.TotalSeconds:0.0} s{registered}\n{output}";
 	}
 
 	// s&box finds files written outside the editor only on its next scan: the ones toolgun

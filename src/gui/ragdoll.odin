@@ -29,6 +29,10 @@ Ragdoll_Job :: struct {
 	ragdoll:   domain.Ragdoll,
 	request:   usecases.Ragdoll_Write_Request,
 	result:    usecases.Ragdoll_Write_Result,
+	// The full body with it: pieces at every limb and the list of limbs.
+	full:      bool,
+	body:      usecases.Body_Request,
+	limbs:     int,
 }
 
 Ragdoll_Output_Mode :: enum {
@@ -139,7 +143,7 @@ ragdoll_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Ragdoll, "toolgun · Ragdoll and hitboxes", size, {720, 480}) {
+	if !window_open(.Ragdoll, "toolgun · Physics", size, {720, 480}) {
 		return
 	}
 	if windows[.Ragdoll].focus == 0 {
@@ -249,7 +253,14 @@ ragdoll_job_run :: proc(job: ^Job, s: usecases.Services) {
 		job.ok = job.error == ""
 	case .Ragdoll_Write:
 		session := &job.reads[0].ragdoll.session
-		r.result, job.error = usecases.ragdoll_write(s, session^, r.ragdoll, r.request, engine.path)
+		if r.full {
+			made: usecases.Body_Result
+			made, job.error = usecases.body_make(s, session.source.path, r.body, engine.path)
+			r.result = {model_file = made.model_file, files = made.files, notes = made.notes, written = made.written}
+			r.limbs = len(made.limbs)
+		} else {
+			r.result, job.error = usecases.ragdoll_write(s, session^, r.ragdoll, r.request, engine.path)
+		}
 		job.ok = job.error == ""
 	}
 }
@@ -581,7 +592,8 @@ ragdoll_blocked :: proc() -> string {
 	return ""
 }
 
-ragdoll_write_start :: proc() {
+// full writes the whole body with the same settings.
+ragdoll_write_start :: proc(full := false) {
 	s := &app.ragdoll
 	if s.writing != nil || ragdoll_blocked() != "" {
 		return
@@ -607,6 +619,24 @@ ragdoll_write_start :: proc() {
 	job.ragdoll.ragdoll = r
 	if s.output_mode == .New_Model || ragdoll_session().source.kind != .VMDL {
 		job.ragdoll.request.to = job_text(job, strings.trim_space(field_text(&s.output)))
+	}
+	if full {
+		options, _ := ragdoll_options()
+		options.surface = job_text(job, options.surface)
+		edits := clone_slice(s.edits[:], allocator)
+		for &e in edits {
+			e.bone, e.edit.surface = job_text(job, e.bone), job_text(job, e.edit.surface)
+		}
+		changes := clone_slice(s.changes[:], allocator)
+		for &c in changes {
+			c.hitbox, c.add_on = job_text(job, c.hitbox), job_text(job, c.add_on)
+			c.edit.surface = job_text(job, c.edit.surface)
+			if tags, has := c.edit.tags.?; has {
+				c.edit.tags = job_text(job, tags)
+			}
+		}
+		job.ragdoll.full = true
+		job.ragdoll.body = {to = job.ragdoll.request.to, ragdoll = options, reference = s.reference, edits = edits, hitboxes = changes}
 	}
 	s.writing = job_go_reading(job, s.opened)
 	windows[.Ragdoll].again = true
@@ -841,6 +871,12 @@ ragdoll_header :: proc() {
 		model_list_button(.Ragdoll)
 		if button("ragdoll-write", busy ? "Writing…" : "Write ragdoll", .Primary, enabled = blocked == "" && !busy) {
 			ragdoll_write_start()
+		}
+		if button("ragdoll-full-body", "Full body", enabled = blocked == "" && !busy) {
+			ragdoll_write_start(full = true)
+		}
+		if hovered(clay.ID("ragdoll-full-body")) {
+			tooltip(blocked != "" ? blocked : "Write the ragdoll with joints for each limb, pieces that come off and a list of the limbs", .Regular)
 		}
 		if hovered(clay.ID("ragdoll-write")) {
 			tooltip(blocked != "" ? blocked : "Write ragdoll · Ctrl+Enter", .Regular)
@@ -1082,7 +1118,7 @@ ragdoll_result :: proc() {
 	if banner(.Success) {
 		glyph(.Success)
 		if clay.UI()({layout = {sizing = {grow(), fit()}, childGap = pxu(SPACE_1), layoutDirection = .TopToBottom}}) {
-			body(fmt.tprintf("Wrote the ragdoll into %s", filepath.base(result.model_file)))
+			body(job.ragdoll.full ? fmt.tprintf("Wrote the full body into %s: %s", filepath.base(result.model_file), presenters.plural(job.ragdoll.limbs, "limb", "limbs")) : fmt.tprintf("Wrote the ragdoll into %s", filepath.base(result.model_file)))
 			// A new model's meshes, clips and textures lie in a folder of its own.
 			inside := 0
 			for f in result.files {

@@ -31,12 +31,18 @@ Toolgun is a desktop toolkit for [s&box](https://sbox.game/). Rig characters, re
 
 ## Features
 
+- **Import:** bring in Unity, Unreal and Godot assets, convert models, animations and materials, and turn a model into a working s&box weapon with attachments.
+- **Character:** rig models and add face shapes, ragdolls, sway and soft bones.
+- **Animation:** retarget, edit and check animations, or capture them from video. In Movie Maker, send any animation to a character, make it hold items and look at things, and clean up its motion.
+- **Model:** make LODs and collision, and break props and characters apart.
+- **Finish:** check a project's assets and shaders, and publish to sbox.game.
+- **Projects:** create and switch s&box projects, with their models listed in every tool.
 - **Characters:** rig models and add face shapes, ragdolls, sway and soft bones.
 - **Animation:** retarget and edit animations, or capture them from video.
 - **Motion editor (disabled):** make characters sit, reach, do recorded moves and take hits with MotionBricks.
 - **Movie Maker:** send any animation to a character, make it hold items and look at things, and clean up its motion.
 - **Weapons:** turn a model into a working s&box weapon with attachments.
-- **Models:** make LODs, collision and materials, and break props and characters apart.
+- **Models:** make LODs, materials and collision that follows the mesh, and break props and characters apart.
 - **Import and publish:** convert files, bring in Unity, Unreal and Godot assets, and publish to sbox.game.
 - **Projects:** create, check and switch s&box projects, with their models listed in every tool.
 
@@ -58,16 +64,25 @@ When a new version is out, the bottom of the launcher shows **Update to v…**. 
 build/toolgun-gui
 build/toolgun project new "My Cool Game" --template game.playercontroller
 build/toolgun project check ./my_cool_game
+build/toolgun collide check ./my_cool_game
+build/toolgun collide fit ./my_cool_game/Assets/models/chair.vmdl
 ```
 
 `project check` exits with code 1 if it finds a project error. Run `toolgun --help` for all commands, or `toolgun COMMAND --help` for one.
 
 - `toolgun gibs crate.vmdl --pieces-only` writes only the broken pieces and their materials.
+- `toolgun character MESH --clips FOLDER --to NEW.vmdl` rigs a mesh, puts your clips on it, adds a ragdoll and checks it all.
+- `toolgun guide creature` prints the order of work for a whole new creature, `guide person` for a person.
 - `toolgun anim check MODEL` finds trembling bones, sliding feet, limbs in each other and loops that do not meet.
 - `toolgun retarget fit MODEL --clips Vault --contact hands=rail@1.2` takes a vault, a climb or a pull-up to another height.
 - `toolgun anim duo MODEL_A MODEL_B --clips A,B` finds hands off the other body and bodies in each other; `--fix` mends them.
+- `toolgun body creature.vmdl` gives any creature a ragdoll, limbs that come off and a list of its limbs for your game.
+- `toolgun anim weight hero.glb --fix` moves the body over its feet where a clip is out of balance, and writes the clips to a new file.
 - `toolgun check . --only damping` finds ragdoll bodies that stop in the air; `--fix damping` mends them.
+- `toolgun anim film fox.vmdl --to films` films each animation: an mp4 at real time and slowly, a sheet of stills and a GIF under 20 MB.
+- `toolgun anim events fox.vmdl --sound hit=sounds/hit.sound --write` finds footsteps, landings and hits and writes them into the model.
 - `toolgun rig creature.fbx --profile existing --to creature.vmdl` keeps the file's bones and how they are turned, so its clips still play.
+`project check` exits with code 1 if it finds a project error. `collide check` lists how far each model's collision is off what it draws and exits with code 1 if one is over the limit. `collide fit` makes hulls that stay within it. Run `toolgun --help` for all commands.
 
 </details>
 

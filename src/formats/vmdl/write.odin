@@ -1153,26 +1153,34 @@ anim_children :: proc(w: ^Writer, a: Anim_Entry) {
 		str_member(w, "motion_type", "Single")
 		close_object(w, true)
 	}
-	buffer: [32]byte
 	for f in a.footsteps {
-		open_object(w, "")
-		str_member(w, "_class", "AnimEvent")
-		str_member(w, "event_class", FOOTSTEP_EVENT)
-		number(w, "event_frame", f32(int(f.frame + 0.5)))
-		open_object(w, "event_keys")
-		if f.attachment != "" {
-			str_member(w, "Attachment", f.attachment)
-		}
-		// Stock models write the foot as a string.
-		str_member(w, "Foot", strconv.write_int(buffer[:], i64(f.foot), 10))
-		number(w, "Volume", f.volume)
-		if f.leg != "" {
-			str_member(w, "Leg", f.leg)
-		}
-		close_object(w, false)
-		close_object(w, true)
+		footstep_node(w, f)
 	}
 	close_array(w)
+}
+
+@(private)
+footstep_node :: proc(w: ^Writer, f: Footstep, note := "") {
+	buffer: [32]byte
+	open_object(w, "")
+	str_member(w, "_class", "AnimEvent")
+	if note != "" {
+		str_member(w, "note", note)
+	}
+	str_member(w, "event_class", FOOTSTEP_EVENT)
+	number(w, "event_frame", f32(int(f.frame + 0.5)))
+	open_object(w, "event_keys")
+	if f.attachment != "" {
+		str_member(w, "Attachment", f.attachment)
+	}
+	// Stock models write the foot as a string.
+	str_member(w, "Foot", strconv.write_int(buffer[:], i64(f.foot), 10))
+	number(w, "Volume", f.volume)
+	if f.leg != "" {
+		str_member(w, "Leg", f.leg)
+	}
+	close_object(w, false)
+	close_object(w, true)
 }
 
 // A ModelDoc document (a model or prefab) with every sequence it lists that is

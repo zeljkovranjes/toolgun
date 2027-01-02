@@ -19,15 +19,16 @@ import "../presenters"
 // toolgun-gui --session NAME [--engine DIR] [--project PATH] [--tool KEY]: toolgun's
 // window for one s&box editor, as the editor's toolgun button starts it (NAME is
 // sbox-PID). The window uses that editor's install and opens its project, and KEY
-// (a tool's key, as in GUI settings: retargeter, rigger, asset_check …) opens that
-// tool's window. One window serves a session: the first listens on a loopback port
-// it writes, with a token, to sessions/NAME in toolgun's settings folder; a later
-// launch with the same NAME hands its tool to it, which comes to the front, and
+// (a tool's key, or the one of a part of it: physics, retargeter, asset_check …,
+// see presenters.TOOL_PARTS) opens that tool's window. One window serves a session:
+// the first listens on a loopback port it writes, with a token, to sessions/NAME in
+// toolgun's settings folder; a later launch with the same NAME hands its tool to it,
+// which comes to the front, and
 // exits.
 Session :: struct {
 	name:      string,
 	engine:    string,
-	tool:      Maybe(presenters.Tool),
+	tool:      Maybe(presenters.Tool_Link),
 	// The rendezvous file and what a hand-off must carry.
 	file:      string,
 	token:     string,
@@ -36,7 +37,7 @@ Session :: struct {
 	// Hand-offs the listener took, for the main thread: a tool, or nil for the
 	// toolgun window.
 	lock:      sync.Mutex,
-	asked:     [dynamic]Maybe(presenters.Tool),
+	asked:     [dynamic]Maybe(presenters.Tool_Link),
 }
 
 session: Session
@@ -50,8 +51,9 @@ session_parse :: proc(args: []string) {
 		case "--engine":
 			session.engine = value
 		case "--tool":
-			session.tool = session_tool(value)
-			if session.tool == nil {
+			if link, known := presenters.tool_link(value); known {
+				session.tool = link
+			} else {
 				fmt.eprintfln("toolgun: --tool %s is not a tool's key", value)
 			}
 		}
@@ -120,7 +122,7 @@ session_hand_off :: proc() -> bool {
 	defer net.close(socket)
 	key := "-"
 	if tool, has := session.tool.?; has {
-		key = presenters.TOOLS[tool].key
+		key = presenters.tool_link_key(tool)
 	}
 	message := fmt.tprintf("%s %s\n", token, key)
 	if _, err := net.send_tcp(socket, transmute([]byte)message); err != nil {
@@ -135,7 +137,7 @@ session_hand_off :: proc() -> bool {
 // After the window is up: opens the asked tool, and listens for later launches.
 session_start :: proc() {
 	if tool, has := session.tool.?; has {
-		tool_open(tool)
+		tool_open_link(tool)
 	}
 	if session.file == "" {
 		return
@@ -173,9 +175,9 @@ session_listen :: proc() {
 		token, _, key := strings.partition(line, " ")
 		if token == session.token {
 			sync.mutex_lock(&session.lock)
-			request: Maybe(presenters.Tool)
-			if key != "-" {
-				request = session_tool(key)
+			request: Maybe(presenters.Tool_Link)
+			if link, known := presenters.tool_link(key); known {
+				request = link
 			}
 			append(&session.asked, request)
 			sync.mutex_unlock(&session.lock)
@@ -198,7 +200,7 @@ session_poll :: proc() {
 	sync.mutex_unlock(&session.lock)
 	for request in asked {
 		if tool, has := request.?; has {
-			tool_open(tool)
+			tool_open_link(tool)
 		} else {
 			_ = launcher_open()
 		}
@@ -210,14 +212,4 @@ session_end :: proc() {
 	if session.listening {
 		_ = os.remove(session.file)
 	}
-}
-
-@(private = "file")
-session_tool :: proc(key: string) -> Maybe(presenters.Tool) {
-	for info, tool in presenters.TOOLS {
-		if info.key == key {
-			return tool
-		}
-	}
-	return nil
 }

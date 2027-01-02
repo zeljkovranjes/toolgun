@@ -1,4 +1,5 @@
-// Collision for a model: convex hulls from V-HACD (collision_vhacd.odin), one
+// Collision for a model: convex hulls from V-HACD (collision_vhacd.odin) or
+// ones that follow the mesh within a tolerance (collision_follow.odin), one
 // hull around everything, or a box, sphere or capsule fitted to the mesh. Each
 // shape gets a surface (concrete, metal, wood, ...) guessed from the names of
 // the materials it covers, and is written as ModelDoc shapes in the model's
@@ -7,6 +8,7 @@ package domain
 
 import "core:math"
 import "core:math/linalg"
+import "core:mem/virtual"
 import "core:strings"
 
 import "../formats/vmdl"
@@ -14,6 +16,9 @@ import "../formats/vmdl"
 Collision_Mode :: enum u8 {
 	// A handful of convex hulls (V-HACD).
 	Hulls,
+	// As many convex hulls as it takes to reach into no open air and leave no
+	// surface bare beyond a tolerance.
+	Follow,
 	// One convex hull around the whole model.
 	Hull,
 	Box,
@@ -25,6 +30,7 @@ Collision_Mode :: enum u8 {
 
 COLLISION_MODE_NAMES := [Collision_Mode]string {
 	.Hulls   = "hulls",
+	.Follow  = "follow",
 	.Hull    = "hull",
 	.Box     = "box",
 	.Sphere  = "sphere",
@@ -34,9 +40,13 @@ COLLISION_MODE_NAMES := [Collision_Mode]string {
 
 Collision_Options :: struct {
 	mode:         Collision_Mode,
-	// Hulls: at most this many, of at most max_vertices each.
+	// Hulls and Follow: at most this many, of at most max_vertices each
+	// (Follow: no more than FOLLOW_CORNERS).
 	max_hulls:    int,
 	max_vertices: int,
+	// Follow: how far a hull may be off the mesh, in the model's units; 0
+	// picks it by the model's size (collision_within), its units taken as inches.
+	within:       f64,
 	// Hulls: voxels in the model's bounds, and how close (percent of its
 	// volume) a hull must hold its piece to stop splitting it.
 	resolution:   int,
@@ -51,6 +61,16 @@ COLLISION_DEFAULTS :: Collision_Options {
 	max_vertices = 32,
 	resolution   = 400_000,
 	volume_error = 1,
+}
+
+// The settings a mode starts with.
+collision_defaults :: proc(mode: Collision_Mode) -> Collision_Options {
+	o := COLLISION_DEFAULTS
+	o.mode = mode
+	if mode == .Follow {
+		o.max_hulls, o.max_vertices = FOLLOW_MAX_HULLS, FOLLOW_CORNERS
+	}
+	return o
 }
 
 // A model within this percentage of its convex hull's volume is near convex:
@@ -100,13 +120,34 @@ Collision_Shape :: struct {
 	axes:       matrix[3, 3]f32,
 	dimensions: [3]f32,
 	surface:    string,
+	// Its collision tags and the bone it is on, where it takes the place of one
+	// that had some; "" for what ModelDoc gives, and for no bone.
+	tags:       string,
+	bone:       string,
 	// The material whose area it covers most, -1 for none.
 	material:   int,
 	volume:     f32,
 }
 
+// How far off collision is before and after it is made.
+Collision_Measures :: struct {
+	// What the model collides with now, and which of that stays beside the new
+	// shapes: Follow makes no hull where one of those stands already.
+	own:        []Collision_Solid,
+	stays:      []Collision_Solid,
+	// Filled in, in the model's units.
+	within:     f64,
+	before:     Collision_Measure,
+	after:      Collision_Measure,
+	has_before: bool,
+	has_after:  bool,
+	// The most hulls were too few for the tolerance.
+	bound:      bool,
+}
+
 // Builds the collision of meshes (model space) with their materials' names.
-collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collision_Options, allocator := context.allocator) -> []Collision_Shape {
+// measures, when given, is told how far it and the model's own are off.
+collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collision_Options, allocator := context.allocator, measures: ^Collision_Measures = nil) -> []Collision_Shape {
 	context.allocator = allocator
 	o := options
 	if o.max_hulls <= 0 {
@@ -121,7 +162,7 @@ collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collisio
 	if o.volume_error <= 0 {
 		o.volume_error = COLLISION_DEFAULTS.volume_error
 	}
-	if o.mode == .None {
+	if o.mode == .None && measures == nil {
 		return nil
 	}
 	// Every mesh in one buffer, each triangle with its material.
@@ -161,7 +202,45 @@ collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collisio
 		cloud[i] = {f64(p.x), f64(p.y), f64(p.z)}
 	}
 	mode := o.mode
+	// The air round the mesh, in an arena of its own: it is by far the largest.
+	air_heap: virtual.Arena
+	defer virtual.arena_destroy(&air_heap)
+	air: Collision_Air
+	has_air := false
+	if mode == .Follow || measures != nil {
+		if o.within <= 0 {
+			lo, hi := hull_bounds({points = cloud})
+			o.within = collision_within(hull_length(hi - lo) * INCH_METERS) / INCH_METERS
+		}
+		double_sided := make([]bool, len(tri_material), context.temp_allocator)
+		for m, t in tri_material {
+			double_sided[t] = m >= 0 && int(m) < len(materials) && materials[m].double_sided
+		}
+		if o.within > 0 && virtual.arena_init_growing(&air_heap) == nil {
+			air, has_air = collision_air(positions, indices[:], double_sided, o.within, virtual.arena_allocator(&air_heap))
+		}
+	}
+	if measures != nil {
+		measures.within = o.within
+		if has_air && len(measures.own) > 0 {
+			measures.before, measures.has_before = collision_measure(&air, measures.own), true
+		}
+	}
 	switch mode {
+	case .Follow:
+		if has_air {
+			// Not in the temp allocator, which it frees on return.
+			hulls, bound := collision_follow(&air, measures != nil ? measures.stays : nil, o.max_hulls, o.max_vertices)
+			for h in hulls {
+				append(&shapes, hull_shape(h))
+			}
+			if measures != nil {
+				measures.bound = bound
+			}
+		}
+		if len(shapes) == 0 && (measures == nil || len(measures.stays) == 0) {
+			mode = .Box
+		}
 	case .Hulls:
 		// The fewest shapes that fit: a model whose own volume is within
 		// COLLISION_CONVEX_ERROR of its convex hull's is near convex, and gets
@@ -203,6 +282,17 @@ collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collisio
 		append(&shapes, sphere_shape(cloud))
 	case .Capsule:
 		append(&shapes, capsule_shape(cloud))
+	}
+	if measures != nil && has_air && mode != .None {
+		solids := make([dynamic]Collision_Solid, 0, len(shapes) + len(measures.stays), context.temp_allocator)
+		for s in shapes {
+			append(&solids, collision_shape_solid(s, context.temp_allocator))
+		}
+		append(&solids, ..measures.stays)
+		measures.after, measures.has_after = collision_measure(&air, solids[:]), true
+	}
+	if len(shapes) == 0 {
+		return nil
 	}
 
 	// Each triangle's area goes to the shape that holds its centre (the
@@ -248,6 +338,55 @@ collision_build :: proc(meshes: []Mesh, materials: []Material, options: Collisio
 		}
 	}
 	return shapes[:]
+}
+
+// A shape to measure. A round one is a hull of many faces, within a hundredth
+// of its radius.
+collision_shape_solid :: proc(s: Collision_Shape, allocator := context.allocator) -> Collision_Solid {
+	points: [dynamic][3]f64
+	points.allocator = context.temp_allocator
+	switch s.kind {
+	case .Hull:
+		for p in s.points {
+			append(&points, [3]f64{f64(p.x), f64(p.y), f64(p.z)})
+		}
+	case .Box:
+		for i in 0 ..< 8 {
+			h := s.dimensions / 2
+			p := s.origin + s.axes * [3]f32{i & 1 == 0 ? -h.x : h.x, i & 2 == 0 ? -h.y : h.y, i & 4 == 0 ? -h.z : h.z}
+			append(&points, [3]f64{f64(p.x), f64(p.y), f64(p.z)})
+		}
+	case .Sphere, .Capsule:
+		collision_round_points(s.point0, s.point1, s.radius, true, &points)
+	}
+	return collision_solid(points[:], allocator = allocator)
+}
+
+// Points round a capsule (a sphere where its ends are one), or round a cylinder
+// with flat ends.
+collision_round_points :: proc(a, b: [3]f32, radius: f32, caps: bool, points: ^[dynamic][3]f64) {
+	SIDES :: 24
+	RINGS :: 6
+	p0, p1 := [3]f64{f64(a.x), f64(a.y), f64(a.z)}, [3]f64{f64(b.x), f64(b.y), f64(b.z)}
+	up := hull_normalize(p1 - p0)
+	if up == {} {
+		up = {0, 0, 1}
+	}
+	side := hull_normalize(hull_cross(up, abs(up.z) < .9 ? [3]f64{0, 0, 1} : [3]f64{1, 0, 0}))
+	other := hull_cross(up, side)
+	for end in 0 ..< 2 {
+		at, out := end == 0 ? p0 : p1, end == 0 ? -up : up
+		for ring in 0 ..< (caps ? RINGS : 1) {
+			rise := math.PI / 2 * f64(ring) / RINGS
+			for i in 0 ..< SIDES {
+				turn := math.TAU * f64(i) / SIDES
+				append(points, at + f64(radius) * (math.cos(rise) * (math.cos(turn) * side + math.sin(turn) * other) + math.sin(rise) * out))
+			}
+		}
+		if caps {
+			append(points, at + f64(radius) * out)
+		}
+	}
 }
 
 // A shape as shape_of tests it: a hull's planes (normal, offset), and the
@@ -608,6 +747,7 @@ collision_modeldoc :: proc(shapes: []Collision_Shape, node_scale: f32, name: str
 	for s, i in shapes {
 		o := vmdl.Physics_Shape {
 			surface = s.surface,
+			tags    = s.tags,
 		}
 		switch s.kind {
 		case .Hull:

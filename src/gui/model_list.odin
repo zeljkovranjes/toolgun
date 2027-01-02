@@ -379,7 +379,7 @@ MODEL_GAPS := [Model_Gap]struct {
 	mark:      Maybe(domain.Model_Mark),
 	one, many: string,
 	link:      string,
-	tool:      presenters.Tool,
+	tool:      presenters.Tool_Part,
 } {
 	.Collision  = {.Lod, .Collision, "model without collision", "models without collision", "Make collision", .Lod},
 	.Lods       = {.Lod, .Lods, "large model without LODs", "large models without LODs", "Make LODs", .Lod},
@@ -431,7 +431,7 @@ model_gaps_panel :: proc() {
 }
 
 // Opens a tool with its list on what lacks mark.
-model_list_show :: proc(id: Model_List_Id, mark: Maybe(domain.Model_Mark), tool: presenters.Tool) {
+model_list_show :: proc(id: Model_List_Id, mark: Maybe(domain.Model_Mark), tool: presenters.Tool_Part) {
 	tool_open(tool)
 	w := &windows[MODEL_LISTS[id].window]
 	if w.window == nil {

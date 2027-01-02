@@ -11,27 +11,39 @@ import "../usecases"
 
 anim_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(args) == 0 {
-		return usage_error("anim needs a command: check or duo")
+		return usage_error("anim needs a command: check, duo, weight, film or events")
 	}
 	switch args[0] {
 	case "check":
 		return anim_check_command(s, args[1:])
 	case "duo":
 		return anim_duo_command(s, args[1:])
+	case "film":
+		return anim_film_command(s, args[1:])
+	case "events":
+		return anim_events_command(s, args[1:])
+	case "weight":
+		return anim_weight_command(s, args[1:])
 	}
 	return usage_error(fmt.tprintf("unknown anim command '%s'", args[0]))
 }
 
 // toolgun anim check MODEL [CLIPS...] [--clips A,B] [--contract FILE]
-// [--save-contract] [--prove] [--strict] [--json] [--engine DIR]: looks through a model's
+// [--save-contract] [--prove] [--fail-on fault|warning|never] [--json] [--engine DIR]: looks through a model's
 // clips for what an eye would stop at, and exits 1 when something is wrong.
 anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"clips", "contract", "engine"}, max(int), {"save-contract", "prove", "strict", "json"})
+	parsed, error, ok := parse_arguments(args, {"clips", "contract", "fail-on", "engine"}, max(int), {"save-contract", "prove", "json"})
 	if !ok {
 		return usage_error(error)
 	}
 	if len(parsed.positional) == 0 {
 		return usage_error("anim check needs a MODEL, and may take files or folders with more clips")
+	}
+	fail_on := parsed.flags["fail-on"]
+	switch fail_on {
+	case "", "fault", "warning", "never":
+	case:
+		return usage_error(fmt.tprintf("--fail-on takes fault, warning or never, not '%s'", fail_on))
 	}
 	_, as_json := parsed.flags["json"]
 	_, save := parsed.flags["save-contract"]
@@ -74,8 +86,8 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	for p in proofs {
 		blind += int(p.tried && !p.found)
 	}
-	_, strict := parsed.flags["strict"]
-	code := faults + blind > 0 || (strict && warnings > 0) ? EXIT_FAILURE : EXIT_OK
+	failed := fail_on != "never" && faults > 0 || fail_on == "warning" && warnings > 0
+	code := failed || blind > 0 ? EXIT_FAILURE : EXIT_OK
 
 	if as_json {
 		doc: jsondoc.Object

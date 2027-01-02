@@ -164,8 +164,13 @@ Usage:
   toolgun hold start FILE --to FOLDER [--clip NAME] [--from SECONDS] [--until SECONDS] [--engine DIR]
   toolgun hold fit FOLDER [--item FILE.hold_item.json]
   toolgun hold save FOLDER --to NEW.fbx|.glb|.gltf [--item FILE.hold_item.json] [--overwrite]
+  toolgun guide [creature|person]
+  toolgun character FILE --to NEW.vmdl [--profile human-male|human-female|citizen|CREATURE|existing]
+                          [--clips FILE|FOLDER,...] [--videos FILE|FOLDER,...] [--face HEAD] [--sway]
+                          [--no-ragdoll] [--in-place] [--film FOLDER] [--allow-deformation-errors]
+                          [--engine DIR] [--dry-run]
   toolgun anim check MODEL [CLIPS...] [--clips A,B] [--contract FILE.anim.json] [--save-contract]
-                          [--prove] [--strict] [--json] [--engine DIR]
+                          [--prove] [--fail-on fault|warning|never] [--json] [--engine DIR]
   toolgun anim duo MODEL_A [MODEL_B] [--clips A,B] [--offset X,Y,Z,DEG] [--check | --fix]
                           [--contact HAND=PART,...] [--to-a FILE] [--to-b FILE] [--overwrite]
                           [--contract-a FILE] [--contract-b FILE] [--json] [--engine DIR]
@@ -176,15 +181,21 @@ Usage:
                           [--add-hitbox BONE[:KEY=VALUE,...]] [--remove-hitbox NAME]
                           [--compare] [--no-backup] [--dry-run]
                           [--json] [--timing] [--engine DIR]
+  toolgun body MODEL [--to NEW.vmdl] [--gibs on|off] [--sway on|off] [--mass KG]
+                          [--limbs-only] [--no-backup] [--dry-run] [--json] [--engine DIR]
   toolgun sway MODEL [--to NEW.vmdl] [--set BONE:PRESET[,KEY=VALUE...]] [--clear]
                           [--soft X,Y,Z,NX,NY,NZ,RADIUS[,alone][,name=soft_1]] [--remove-soft BONE]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
   toolgun lod MODEL [--to NEW.vmdl] [--levels 0.5,0.25,0.12] [--thresholds T,...]
                           [--max-error PERCENT] [--pixel-error PX] [--no-lods]
-                          [--collision hulls|hull|box|sphere|capsule|none] [--hulls N]
+                          [--collision hulls|follow|hull|box|sphere|capsule|none] [--hulls N]
                           [--hull-vertices N] [--resolution VOXELS] [--surface NAME]
+                          [--within CM] [--keep WORD,...]
                           [--replace-ragdoll] [--no-backup] [--dry-run] [--json]
                           [--timing] [--engine DIR]
+  toolgun collide check MODEL.vmdl|FOLDER|PROJECT [--within CM] [--json] [--engine DIR]
+  toolgun collide fit MODEL [--to NEW.vmdl] [--within CM] [--max-hulls N] [--keep WORD,...]
+                          [--surface NAME] [--no-backup] [--dry-run] [--json] [--engine DIR]
   toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR] (disabled)
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
                           [--animation-only] [--overwrite] [--dry-run] [--json]
@@ -205,6 +216,12 @@ Usage:
                           [--prefab on|off] [--static on|off]
                           [--pieces-only [--keep-settings]]
                           [--no-backup] [--dry-run] [--json] [--timing] [--engine DIR]
+  toolgun anim film MODEL [CLIPS...] [--clips A,B] --to DIR [--views front,side,top,quarter]
+                          [--slow 4] [--max-mb 20] [--only mp4,sheet,gif] [--size WxH]
+                          [--marks] [--contract FILE] [--json] [--engine DIR]
+  toolgun anim events MODEL [CLIPS...] [--clips A,B]
+                          [--sound step=PATH.sound,land=PATH.sound,hit=PATH.sound]
+                          [--write] [--contract FILE] [--json] [--engine DIR]
   toolgun face shapes FILE [--engine DIR]
   toolgun face transfer SOURCE TARGET --to NEW.vmdl [--markers FILE] [--save-markers FILE]
                           [--source-front AXIS] [--target-front AXIS] [--only NAME,...]
@@ -232,6 +249,10 @@ Usage:
                           [--size original|4k|2k|1k|512] [--normal auto|opengl|directx|keep|flip]
                           [--engine X.Y] [--engine-dir DIR] [--aes KEY,...] [--mappings FILE.usmap]
                           [--threads N] [--dry-run] [--json] [--timing]
+  toolgun anim weight MODEL [CLIPS...] [--clips A,B] [--check | --fix]
+                          [--fail-on fault|warning|never] [--strength 0..1] [--load KG[@BONE] ...]
+                          [--picture DIR] [--to FILE] [--overwrite] [--contract FILE.anim.json]
+                          [--json] [--engine DIR]
   toolgun check MODEL.vmdl --contract FILE.json [--json] [--all] [--engine DIR]
   toolgun check [PATH] [--only KINDS] [--compile | --compile-all] [--fix KINDS|all]
                           [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
@@ -462,18 +483,30 @@ travel, its scaling and the weapon grip; --dry-run bakes without writing. api ru
 the library's JSON requests (inspectSource, inspectTarget, convert); mano retargets
 a MANO hand pose onto a rig's hand.
 
+character makes a mesh into a character that plays your clips: it rigs the mesh,
+copies a face from HEAD, captures the videos, puts every clip on the character with
+loops and footsteps, adds the ragdoll and sway, and checks each clip at the end
+(exit 1 when one has a fault). It is rig, face transfer, mocap, retarget convert,
+ragdoll, sway and anim check in a row: do a step again by hand when one goes wrong.
+--dry-run prints the steps and what the licence of each model it uses allows.
+
+guide prints the order of work for a whole new creature or person, and what each
+step has to reach: for an agent, or anybody, who is asked for more than one tool.
+
 anim check looks through a model's clips for what an eye would stop at: bones that
 tremble or jolt, feet that slide, float or twist while they stand, skin under the
 floor, limbs in each other or in the body (between frames too), loops that do not
 meet, and clips that begin or end in no other clip's pose. CLIPS are files or
 folders with more clips for the same skeleton. Limits follow the model's own size.
-A small fault is a warning, a clear one fails: exit 1 (--strict: warnings too).
+A small fault is a warning, a clear one fails: exit 1 (--fail-on warning: both,
+never: neither).
 --save-contract writes NAME.anim.json beside the model with the feet, hands and
 clips as found. Correct it there: "feet" and "hands" (bones), "weight_kg",
 "inside" (pairs of parts that may touch), "limits" (shake_mm, jolt_mm, slide_mm,
 float_mm, twist_deg, floor_mm, through_mm, seam_mm, join_mm: a limit you set is
 exact) and per clip "loops", "starts" and "ends" (the clip it joins, or free),
-"uneven" (it stands on stairs or a ledge) and "ignore". It is read on every check.
+"uneven" (it stands on stairs or a ledge) and "ignore". "limbs" has each limb by its
+first bone, with the "name" and "role" that body and gibs go by. It is read on every check.
 --prove spoils the clips in memory, one fault at a time, and fails when one is not
 found.
 
@@ -520,6 +553,20 @@ all of it or one end, surface, and tags, what game code reads (tags=head helmet)
 --add-hitbox makes another one on a bone, --remove-hitbox leaves one out, and
 --keep-hitboxes takes the model's own hitboxes in place of fitted ones. It warns of
 bodies the model has with a linear_damping over 0.5, which slows them against the world.
+
+body gives a creature or a person its whole body in one go: the ragdoll, then the
+pieces of gibs with a cut at every limb (--gibs off leaves them out), then sway for
+what dangles (--sway on). It finds the limbs of any creature and names them: head,
+front-left leg, leg-2-right, left claw, wing-right, antenna-left, tail. Hips and
+shoulders get cones, knees and other middle joints bend one way from straight, tails
+hang loose, and how far is measured from the rest pose and the model's own clips.
+--mass is the whole body's, else its size gives it. NAME.limbs.json beside the model
+tells a game each limb's name, role, side, bones, length, mass, gib part and bodies;
+ToolgunLimbs.cs, added to the project, reads it. --limbs-only writes only that list.
+To correct a limb, write "limbs": {"BONE": {"name": "left claw", "role": "arm"}} into
+NAME.anim.json beside the model (roles: head, arm, leg, wing, antenna, tail, other) and
+run it again. The model is backed up once, and nothing is written when a step fails.
+With --to, or for a mesh file, a new model is made and the original stays as it is.
 
 sway makes a rigged model's tail, hair, skirt and other loose parts move on their
 own on a bone-merged child renderer in s&box. It finds loose chains on creatures,
@@ -572,6 +619,23 @@ all). The levels are written as DMX files beside the model and listed in its
 LODGroupList, the shapes in its PhysicsShapeList, the model backed up first and
 nothing else in it changed, or with --to into a new VMDL that pulls the model
 in. A mesh file needs --to.
+
+collide check says how far the collision of a model, or of every model in a folder
+or project, is off what it draws: how far a shape reaches into open air (air somebody
+can get to, not inside the mesh or closed off by it), how much of the surface lies
+farther than the limit outside every shape, and where the worst place is. The worst
+come first. --within sets the limit in centimetres; without it each model gets its
+own by its size (2 for an ordinary prop). It exits with 1 when a model is over the
+limit: a shape reaches farther, or over 1% of the surface is bare. Ragdolls are
+listed, not measured. collide fit makes convex hulls that stay within the limit: the
+mesh is taken apart into its loose parts, hollow parts are cut until none is, and
+hulls are joined again where that takes in no open air. Each has at most 18 corners,
+as s&box moves the corners of hulls with many, and thin things get some thickness.
+--max-hulls (128) caps them; with too few the limit cannot be held, which is said.
+New hulls take the surface, tags and bone of the shapes they replace; those with a
+word of --keep in their name stay as they are. The model is backed up first; one with
+a ragdoll, joints or a skin is left alone. The same fit is lod --collision follow,
+with --within, --hulls and --keep.
 
 weapon --attach fits attachments to a gun: red-dot, scope, silencer, muzzle-brake, foregrip,
 laser, flashlight, extended-mag, or model files, each with an optional place after a colon
@@ -763,6 +827,24 @@ it saves nothing beyond the noise) and its SSIM and PSNR against High; --tune
 moves the values one step by what each tier saves and how far it looks from
 High. --materials points the project's .vmat files at the tiered shader.
 
+anim film makes pictures of a model's clips (all, or those --clips names) without
+an editor, a window or a graphics card: CLIPS are files or folders with more of
+them. Each clip gets an mp4 (from the front and the side at real time, a loop three
+times, then --slow times slower), a sheet of stills with the time on each, and a GIF
+of at most --max-mb megabytes: to be that small it gives up colours, then frames,
+then size, and says so. The planks lie still, so a foot that slides is seen to. The
+camera goes along with a clip that travels and shows how far it went. --marks draws
+what anim check finds: a ring at the bone and the finding, while it lasts. The mp4
+needs ffmpeg: toolgun mocap ffmpeg brings it, or put your own on the PATH.
+
+anim events finds when a clip is heard: steps (a foot comes down), land (the body
+comes down after nothing touched) and hit (a part that moves fast is stopped: a
+punch, a door that shuts), each with its time, bone and a strength from 0 to 1 by
+the speed it had. --write puts them into the model's VMDL, which is backed up
+first: each step as an AE_FOOTSTEP, and the kinds --sound names as
+AE_CL_PLAYSOUND at an attachment on that bone, added where there is none. Writing
+again replaces what it wrote before; events of your own stay.
+
 setup sets s&box up when none is found: through Steam (its native build on
 Linux), or from source with --source (cloned into --folder; by default the
 checkout of a source build toolgun finds, else ~/sbox-public).
@@ -776,6 +858,20 @@ by default), checks the copy file by file, and leaves a link at the old path,
 which every tool keeps using. The old copy stays beside the link until
 --remove-old; the move prints how to undo it. It needs no root, unlike doctor
 --fix's ntfs3 fix for a project on an ntfs-3g mount.
+
+anim weight says whether a body of the model's weight could move as its clips do: what
+touches the ground can only push, and off the ground the body falls at 9.81 m/s2 and keeps
+its spin. It warns where more than a quarter of the weight is not carried (balance_weights
+in NAME.anim.json) or a fall is more than 3 m/s2 off (fall_mps2). A clip that never touches
+the ground is left out, and so is one whose ignore has both balance and fall. All it finds
+are warnings: it exits 1 for them only with --fail-on warning. --fix moves the trunk as little
+as it can until the weight is carried, over the whole clip at once: feet and hands on the
+ground stay, and a loop stays one. It writes new clips and changes none: to
+NAME_balanced beside the model, or --to a new .fbx, .glb, .gltf, .bvh or .dmx (one for each
+clip). --to the .vmdl weighed adds them to it as CLIP_balanced, after a backup. A pose that
+nothing near it could hold is left and named. --strength takes part of the change, --load
+adds a weight in the right hand or on a BONE, and --picture draws the path of the weight,
+what stands and what is lacking, a PNG for each clip.
 
 check MODEL.vmdl --contract FILE.json validates one model against the parameters,
 attachments, materials, bounds, collision and ModelDoc rules in a JSON contract.
@@ -929,14 +1025,31 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		return shader_command(s, args[1:])
 	case "material":
 		return material_command(s, args[1:])
+	case "character":
+		return character_command(s, args[1:])
+	case "guide":
+		return guide_command(args[1:])
 	case "anim":
 		return anim_command(s, args[1:])
 	case "ragdoll":
 		return ragdoll_command(s, args[1:])
+	case "body":
+		return body_command(s, args[1:])
 	case "sway":
 		return sway_command(s, args[1:])
 	case "lod":
 		return lod_command(s, args[1:])
+	case "collide":
+		if len(args) < 2 {
+			return usage_error("collide needs a command: check or fit")
+		}
+		switch args[1] {
+		case "check":
+			return collide_check_command(s, args[2:])
+		case "fit":
+			return collide_fit_command(s, args[2:])
+		}
+		return usage_error(fmt.tprintf("unknown collide command '%s'", args[1]))
 	case "motionbricks":
 		return presenters.MOTIONBRICKS ? motionbricks_command(s, args[1:]) : usage_error(presenters.MOTIONBRICKS_DISABLED)
 	case "convert":

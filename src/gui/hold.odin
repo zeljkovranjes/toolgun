@@ -142,7 +142,7 @@ hold_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Hold, "toolgun · Hold item", size, {760, 560}) {
+	if !window_open(.Hold, "toolgun · Movie Maker", size, {760, 560}) {
 		return
 	}
 	if s.started {

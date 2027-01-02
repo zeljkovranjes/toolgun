@@ -57,6 +57,10 @@ Lod_State :: struct {
 	reading_again:   bool,
 	hulls:           Field,
 	hull_vertices:   Field,
+	// Follow's own: how far off the mesh a hull may be in centimetres (empty
+	// for the model's own by its size), and its most hulls.
+	within:          Field,
+	follow_hulls:    Field,
 	surface:         Field,
 	output_mode:     Lod_Output_Mode,
 	output:          Field,
@@ -127,6 +131,8 @@ lod_defaults :: proc() {
 	field_set(&s.pixel_error, LOD_PIXEL_ERROR_TEXT)
 	field_set(&s.hulls, fmt.tprintf("%d", domain.COLLISION_DEFAULTS.max_hulls))
 	field_set(&s.hull_vertices, fmt.tprintf("%d", domain.COLLISION_DEFAULTS.max_vertices))
+	field_set(&s.within, "")
+	field_set(&s.follow_hulls, fmt.tprintf("%d", domain.FOLLOW_MAX_HULLS))
 	field_set(&s.surface, "")
 	s.stale = true
 }
@@ -230,6 +236,9 @@ lod_job_run :: proc(job: ^Job, s: usecases.Services) {
 	#partial switch job.kind {
 	case .Lod_Open:
 		l.session, job.error = usecases.lod_open(s, job.path, engine.path, images = true)
+		if job.error == "" {
+			job.error = usecases.lod_read_collision(s, &l.session)
+		}
 	case .Lod_Build:
 		l.result = usecases.lod_build(job.reads[0].lod.session, l.options)
 	case .Lod_Write:
@@ -408,14 +417,24 @@ lod_options :: proc() -> (options: usecases.Lod_Options, problem: string) {
 	if options.pixel_error, problem = number(&s.pixel_error, "Pixel error", 0.01, 1000); problem != "" {
 		return
 	}
-	collision := domain.COLLISION_DEFAULTS
-	collision.mode = s.collision
+	collision := domain.collision_defaults(s.collision)
 	hulls, vertices: f32
-	if hulls, problem = number(&s.hulls, "Hulls", 1, 256); problem != "" {
-		return
-	}
-	if vertices, problem = number(&s.hull_vertices, "Vertices per hull", 4, 255); problem != "" {
-		return
+	if s.collision == .Follow {
+		within: f32
+		if within, problem = number(&s.within, "Tolerance", 0.01, 1000); problem != "" {
+			return
+		}
+		options.within = f64(within) / 100
+		if hulls, problem = number(&s.follow_hulls, "Hulls", 1, 4096); problem != "" {
+			return
+		}
+	} else {
+		if hulls, problem = number(&s.hulls, "Hulls", 1, 256); problem != "" {
+			return
+		}
+		if vertices, problem = number(&s.hull_vertices, "Vertices per hull", 4, 255); problem != "" {
+			return
+		}
 	}
 	if hulls != f32(int(hulls)) || vertices != f32(int(vertices)) {
 		return options, "Hulls and vertices per hull must be whole numbers."
@@ -431,6 +450,9 @@ lod_options :: proc() -> (options: usecases.Lod_Options, problem: string) {
 		return options, fmt.tprintf("Surface %s is not one of s&box's: %s.", collision.surface, strings.join(domain.COLLISION_SURFACES[:], ", ", context.temp_allocator))
 	}
 	options.collision = collision
+	// A character's bodies follow its bones loosely on purpose.
+	session := lod_session()
+	options.measure = session != nil && !session.skinned && session.bodies.joints == 0
 	if options.no_lods && collision.mode == .None {
 		return options, "With no levels and no collision there is nothing to make."
 	}
@@ -531,8 +553,11 @@ lod_command :: proc() -> string {
 	if v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.pixel_error))); ok {
 		c.pixel_error = v
 	}
-	if v, ok := strconv.parse_int(strings.trim_space(field_text(&s.hulls))); ok {
+	if v, ok := strconv.parse_int(strings.trim_space(field_text(s.collision == .Follow ? &s.follow_hulls : &s.hulls))); ok {
 		c.hulls = v
+	}
+	if v, ok := strconv.parse_f32(strings.trim_space(field_text(&s.within))); ok {
+		c.within = v
 	}
 	if v, ok := strconv.parse_int(strings.trim_space(field_text(&s.hull_vertices))); ok {
 		c.hull_vertices = v
@@ -937,17 +962,26 @@ lod_levels_panel :: proc() {
 }
 
 @(private = "file")
-LOD_COLLISION_NAMES := [?]string{"Hulls", "One hull", "Box", "Sphere", "Capsule", "None"}
+LOD_COLLISION_NAMES := [domain.Collision_Mode]string {
+	.Hulls   = "Hulls",
+	.Follow  = "Follow",
+	.Hull    = "One hull",
+	.Box     = "Box",
+	.Sphere  = "Sphere",
+	.Capsule = "Capsule",
+	.None    = "None",
+}
 
 @(private = "file")
 lod_collision_panel :: proc() {
 	s := &app.lod
 	// Two short rows share one selection.
 	if column(SPACE_1) {
+		names := slice.enumerated_array(&LOD_COLLISION_NAMES)
 		for group in 0 ..< 2 {
-			first := group * 3
+			first, last := group * 3, group == 0 ? 3 : len(names)
 			mode := int(s.collision) - first
-			if segmented(group == 0 ? "lod-collision" : "lod-collision-more", LOD_COLLISION_NAMES[first:first + 3], &mode) {
+			if segmented(group == 0 ? "lod-collision" : "lod-collision-more", names[first:last], &mode) {
 				s.collision = domain.Collision_Mode(mode + first)
 				s.collision_given = true
 				s.stale = true
@@ -966,7 +1000,21 @@ lod_collision_panel :: proc() {
 			}
 		}
 	}
+	lod_collision_off()
 	switch s.collision {
+	case .Follow:
+		muted("Hulls stay this close to the mesh and keep open what is open.", SIZE_SMALL)
+		suits: f32
+		if session := lod_session(); session != nil {
+			suits = f32(domain.collision_within(f64(session.size * session.unit_meters)) * 100)
+			suits = math.round(suits * 10) / 10
+		}
+		if mesh_number("lod-within", "Tolerance (cm)", &s.within, max(suits, 0.1), 0.1, 0.01, 1000) {
+			s.stale = true
+		}
+		if mesh_number("lod-follow-hulls", "Max. hulls", &s.follow_hulls, domain.FOLLOW_MAX_HULLS, 1, 1, 4096) {
+			s.stale = true
+		}
 	case .Hulls:
 		muted("Multiple convex hulls preserve openings and recesses. Near-convex meshes use one hull or a box.", SIZE_SMALL)
 		if mesh_number("lod-hulls", "Max. hulls", &s.hulls, f32(domain.COLLISION_DEFAULTS.max_hulls), 1, 1, 256) {
@@ -982,7 +1030,7 @@ lod_collision_panel :: proc() {
 		case session != nil && session.bodies.shapes > 0:
 			muted(fmt.tprintf("The model keeps its own collision (%s).", presenters.plural(session.bodies.shapes, "shape", "shapes")), SIZE_SMALL)
 		case session != nil && session.skinned:
-			muted("For skinned meshes, use Ragdoll and hitboxes.", SIZE_SMALL)
+			muted("For skinned meshes, use Physics.", SIZE_SMALL)
 		case:
 			muted("No collision is made.", SIZE_SMALL)
 		}
@@ -998,6 +1046,32 @@ lod_collision_panel :: proc() {
 		if field("lod-surface", &s.surface, "From materials", path = true) {
 			s.stale = true
 		}
+	}
+}
+
+// How far the model's present collision is off what it draws, and the one made.
+@(private = "file")
+lod_collision_off :: proc() {
+	session, result := lod_session(), lod_result()
+	if session == nil || result == nil {
+		return
+	}
+	m := result.measures
+	line :: proc(name: string, off: domain.Collision_Measure, within, unit: f64) {
+		if row(SPACE_2) {
+			if domain.collision_over(off, within) {
+				glyph(.Warning, SIZE_SMALL)
+			}
+			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+				label(fmt.tprintf("%s: %s", name, presenters.collide_measure_text(off, within, unit)), ui.theme.text, SIZE_SMALL)
+			}
+		}
+	}
+	if m.has_before {
+		line("Now", m.before, m.within, f64(session.unit_meters))
+	}
+	if m.has_after {
+		line("New", m.after, m.within, f64(session.unit_meters))
 	}
 }
 

@@ -108,7 +108,7 @@ arm_shot_start :: proc() {
 }
 
 arm_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Arm && arm_shot.phase < 2
+	return shot.path != "" && shot.asked == .Arm && arm_shot.phase < 2
 }
 
 // Moves the shot on once the files and the target are read.

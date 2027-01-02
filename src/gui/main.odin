@@ -110,7 +110,7 @@ main :: proc() {
 		busy := app_busy()
 		again := false
 		for &w in windows {
-			again ||= w.window != nil && w.again
+			again ||= window_shown(&w) && w.again
 		}
 		got := false
 		if again {
@@ -141,7 +141,7 @@ main :: proc() {
 		// Only a window with something new draws: with vsync on, every window
 		// that presents waits for the display.
 		for &w in windows {
-			if w.window != nil && w.dirty {
+			if window_shown(&w) && w.dirty {
 				window_frame(&w)
 			}
 		}
@@ -174,6 +174,11 @@ when ODIN_OS == .Linux {
 	}
 }
 
+// Whether a window is on screen, not only open behind another part of its tool.
+window_shown :: proc(w: ^Ui) -> bool {
+	return w.window != nil && !w.hidden
+}
+
 @(private = "file")
 any_window_open :: proc() -> bool {
 	for &w in windows {
@@ -196,10 +201,32 @@ launcher_open :: proc() -> bool {
 	return window_open(.Main, "toolgun", {shot.width, shot.height}, {720, 480})
 }
 
+// Gives the OS window of the part of a tool that is shown to another part of
+// it. What the pointer or the keys had begun in the one left ends there.
+@(private = "file")
+window_hand_over :: proc(from, to: ^Ui, minimum: [2]i32) {
+	to.window, to.renderer, to.id, to.hidden = from.window, from.renderer, from.id, false
+	to.pointer = from.pointer
+	from.hidden = true
+	from.pointer = {-1, -1}
+	from.down, from.right_down, from.dragging = false, false, false
+	if from.text_input {
+		_ = sdl.StopTextInput(from.window)
+		from.text_input = false
+	}
+	_ = sdl.SetWindowMinimumSize(to.window, minimum.x, minimum.y)
+	if shot.window == from.kind {
+		shot.window = to.kind
+	}
+}
+
 // Opens a window, or brings it to the front when it is open (opening again
-// focuses it).
+// focuses it). A part of a tool takes the window its tool has open.
 window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool {
 	w := &windows[kind]
+	if other := tool_window_beside(kind); other != nil {
+		window_hand_over(other, w, minimum)
+	}
 	if w.window != nil {
 		// A shot never brings a window to the front.
 		if shot.path == "" {
@@ -208,8 +235,31 @@ window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool
 			}
 			_ = sdl.RaiseWindow(w.window)
 		}
-		return true
+	} else if !window_create(w, title, size, minimum) {
+		return false
 	}
+	w.theme = windows[.Main].theme
+	// Measuring a new scale and Initialize make another context current; the
+	// window whose frame is being built keeps its own.
+	current := clay.GetCurrentContext()
+	measure_window(w)
+	if w.clay == nil {
+		context.allocator = w.ctx.allocator
+		w.typed = strings.builder_make()
+		memory := make([]u8, clay.MinMemorySize())
+		w.clay = clay.Initialize(clay.CreateArenaWithCapacityAndMemory(uint(len(memory)), raw_data(memory)), {w.width, w.height}, {handler = clay_error})
+		text_measure_attach()
+	}
+	if current != nil {
+		clay.SetCurrentContext(current)
+	}
+	w.last_frame = sdl.GetTicks()
+	w.again = true
+	return true
+}
+
+@(private = "file")
+window_create :: proc(w: ^Ui, title: cstring, size, minimum: [2]i32) -> bool {
 	flags := sdl.WINDOW_RESIZABLE + sdl.WINDOW_HIGH_PIXEL_DENSITY
 	if shot.path != "" {
 		flags += sdl.WINDOW_NOT_FOCUSABLE
@@ -232,33 +282,28 @@ window_open :: proc(kind: Window, title: cstring, size, minimum: [2]i32) -> bool
 	// Translucent fills (the dimmed screen under a window) blend with what is under them.
 	_ = sdl.SetRenderDrawBlendMode(w.renderer, sdl.BLENDMODE_BLEND)
 	w.id = sdl.GetWindowID(w.window)
-	w.theme = windows[.Main].theme
-	measure_window(w)
-	if w.clay == nil {
-		context.allocator = w.ctx.allocator
-		w.typed = strings.builder_make()
-		// Initialize makes the new context current; the window whose frame is
-		// being built keeps its own.
-		current := clay.GetCurrentContext()
-		memory := make([]u8, clay.MinMemorySize())
-		w.clay = clay.Initialize(clay.CreateArenaWithCapacityAndMemory(uint(len(memory)), raw_data(memory)), {w.width, w.height}, {handler = clay_error})
-		text_measure_attach()
-		if current != nil {
-			clay.SetCurrentContext(current)
-		}
-	}
-	w.last_frame = sdl.GetTicks()
-	w.dirty = true
 	return true
 }
 
-// Both close paths run outside Clay layout. Retire only this tool's work
-// and release its textures before destroying their renderer.
+// Both close paths run outside Clay layout. Retire only this tool's work, every
+// part of it, and release its textures before destroying their renderer.
 window_close :: proc(kind: Window) {
-	w := &windows[kind]
-	if w.window == nil {
+	window, renderer := windows[kind].window, windows[kind].renderer
+	if window == nil {
 		return
 	}
+	for &w in windows {
+		if w.window == window {
+			window_retire(&w)
+		}
+	}
+	sdl.DestroyRenderer(renderer)
+	sdl.DestroyWindow(window)
+}
+
+@(private = "file")
+window_retire :: proc(w: ^Ui) {
+	kind := w.kind
 	context = w.ctx
 	switch kind {
 	case .Main:
@@ -268,6 +313,8 @@ window_close :: proc(kind: Window) {
 		rigger_window_closed()
 	case .Arm:
 		arm_window_closed()
+	case .Anim_Check:
+		anim_check_window_closed()
 	case .Weapon:
 		weapon_window_closed()
 	case .Hold:
@@ -314,8 +361,6 @@ window_close :: proc(kind: Window) {
 		sdl.DestroyTexture(w.atlas)
 		w.atlas = nil
 	}
-	sdl.DestroyRenderer(w.renderer)
-	sdl.DestroyWindow(w.window)
 	w.window, w.renderer, w.id = nil, nil, 0
 	if kind != .Main {
 		if clay.GetCurrentContext() == w.clay {
@@ -362,7 +407,7 @@ event_window :: proc(event: ^sdl.Event) -> ^Ui {
 		return &windows[shot.window]
 	}
 	for &w in windows {
-		if w.window != nil && w.id == id {
+		if window_shown(&w) && w.id == id {
 			return &w
 		}
 	}
@@ -524,8 +569,9 @@ window_frame :: proc(w: ^Ui) {
 		w.scrubbing = 0
 	}
 
-	// A text field takes text input only while it has the focus.
-	if w.text_field != w.text_input {
+	// A text field takes text input only while it has the focus, and not once
+	// this frame has given the window to another part.
+	if w.text_field != w.text_input && !w.hidden {
 		w.text_input = w.text_field
 		if w.text_input {
 			_ = sdl.StartTextInput(w.window)
@@ -551,6 +597,7 @@ window_frame :: proc(w: ^Ui) {
 }
 
 window_content :: proc() {
+	tool_drops_pass()
 	model_lists_watch()
 	model_lists_ask()
 	switch ui.kind {
@@ -562,6 +609,8 @@ window_content :: proc() {
 		rigger_frame()
 	case .Arm:
 		arm_frame()
+	case .Anim_Check:
+		anim_check_window()
 	case .Weapon:
 		weapon_frame()
 	case .Hold:

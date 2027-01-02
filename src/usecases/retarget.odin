@@ -102,6 +102,9 @@ Clip_Source :: struct {
 	additive:  bool,
 	// The model says the clip loops.
 	looping:   bool,
+	// The frames a second the model plays it at, over the file's own; 0 for
+	// those.
+	fps:       f32,
 	// Below the roots the clip's own local translations, as ModelDoc compiles
 	// a model's AnimFiles, instead of moves from its file's rest.
 	absolute:  bool,
@@ -1046,7 +1049,7 @@ open_vmdl :: proc(s: Services, source: ^Retarget_Source, text, engine_path: stri
 			info.frames, info.fps = take_length(s, file, a.take, info.fps)
 		}
 		append(&clips, info)
-		append(&clip_sources, Clip_Source{file = file, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone, additive = a.additive, looping = a.looping})
+		append(&clip_sources, Clip_Source{file = file, take = a.take, start = a.start, end = a.end, scale = doc.scale, footsteps = a.footsteps, extracted = a.extract_motion.bone, additive = a.additive, looping = a.looping, fps = max(a.fps, 0)})
 	}
 	graph_skeleton := ""
 	for candidate in animation_graphs(s, source, doc) {
