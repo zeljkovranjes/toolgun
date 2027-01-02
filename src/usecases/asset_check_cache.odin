@@ -159,15 +159,9 @@ cache_save :: proc(s: Services, scan: ^Scan_State) {
 }
 
 @(private = "file")
-put_facts :: proc(w: ^Writer, file: string, facts: ^ac.File_Facts) {
-	put_string(w, file)
-	put_i64(w, facts.size)
-	put_i64(w, facts.modified)
-	put_int(w, int(facts.format))
-	put_string(w, facts.parse_error)
-	put_int(w, facts.parse_line)
-	put_int(w, len(facts.refs))
-	for r in facts.refs {
+put_refs :: proc(w: ^Writer, refs: []ac.Raw_Ref) {
+	put_int(w, len(refs))
+	for r in refs {
 		put_string(w, r.text)
 		put_int(w, r.offset)
 		put_int(w, r.length)
@@ -175,6 +169,36 @@ put_facts :: proc(w: ^Writer, file: string, facts: ^ac.File_Facts) {
 		put_string(w, r.key)
 		put_int(w, r.key_offset)
 	}
+}
+
+@(private = "file")
+get_refs :: proc(r: ^Reader) -> []ac.Raw_Ref {
+	n := get_int(r)
+	if r.bad || n < 0 || n > (len(r.data) - r.at) / (6 * 8) {
+		r.bad = true
+		return nil
+	}
+	refs := make([]ac.Raw_Ref, n)
+	for &ref in refs {
+		ref.text = get_string(r)
+		ref.offset = get_int(r)
+		ref.length = get_int(r)
+		ref.line = get_int(r)
+		ref.key = get_string(r)
+		ref.key_offset = get_int(r)
+	}
+	return refs
+}
+
+@(private = "file")
+put_facts :: proc(w: ^Writer, file: string, facts: ^ac.File_Facts) {
+	put_string(w, file)
+	put_i64(w, facts.size)
+	put_i64(w, facts.modified)
+	put_int(w, int(facts.format))
+	put_string(w, facts.parse_error)
+	put_int(w, facts.parse_line)
+	put_refs(w, facts.refs)
 	put_strings(w, facts.literals)
 	put_strings(w, facts.globs)
 	put_strings(w, facts.packages)
@@ -209,6 +233,7 @@ put_facts :: proc(w: ^Writer, file: string, facts: ^ac.File_Facts) {
 	put_string(w, source.mesh)
 	put_strings(w, source.prefabs)
 	put_strings(w, source.pieces)
+	put_refs(w, source.dragged)
 	put_int(w, facts.width)
 	put_int(w, facts.height)
 	put_strings(w, facts.materials)
@@ -258,7 +283,7 @@ cache_load :: proc(s: Services, path, signature: string) -> (cache: Fact_Cache) 
 	}
 	count := get_int(&r)
 	// Even an empty entry has the fixed-width counts, facts and spans.
-	if r.bad || count < 0 || count > (len(data) - r.at) / (36 * 8) {
+	if r.bad || count < 0 || count > (len(data) - r.at) / (37 * 8) {
 		return
 	}
 	entries := make(map[string]ac.File_Facts, count)
@@ -270,24 +295,11 @@ cache_load :: proc(s: Services, path, signature: string) -> (cache: Fact_Cache) 
 		f.format = ac.Text_Format(get_int(&r))
 		f.parse_error = get_string(&r)
 		f.parse_line = get_int(&r)
-		n := get_int(&r)
-		if r.bad || n < 0 || n > (len(data) - r.at) / (6 * 8) {
-			return
-		}
-		refs := make([]ac.Raw_Ref, n)
-		for &ref in refs {
-			ref.text = get_string(&r)
-			ref.offset = get_int(&r)
-			ref.length = get_int(&r)
-			ref.line = get_int(&r)
-			ref.key = get_string(&r)
-			ref.key_offset = get_int(&r)
-		}
-		f.refs = refs
+		f.refs = get_refs(&r)
 		f.literals = get_strings(&r)
 		f.globs = get_strings(&r)
 		f.packages = get_strings(&r)
-		n = get_int(&r)
+		n := get_int(&r)
 		if r.bad || n < 0 || n > (len(data) - r.at) / (12 * 8) {
 			return
 		}
@@ -327,6 +339,7 @@ cache_load :: proc(s: Services, path, signature: string) -> (cache: Fact_Cache) 
 		source.mesh = get_string(&r)
 		source.prefabs = get_strings(&r)
 		source.pieces = get_strings(&r)
+		source.dragged = get_refs(&r)
 		f.width = get_int(&r)
 		f.height = get_int(&r)
 		f.materials = get_strings(&r)

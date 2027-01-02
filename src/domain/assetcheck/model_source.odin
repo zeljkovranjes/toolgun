@@ -8,7 +8,7 @@ import "../../formats/vmdl"
 
 // What a parsed .vmdl or .vmdl_prefab holds. A list that is there can be
 // empty, so its items are counted.
-read_model_source :: proc(root: kv3.Value, allocator: runtime.Allocator) -> (source: Model_Source) {
+read_model_source :: proc(root: kv3.Value, text: string, allocator: runtime.Allocator) -> (source: Model_Source) {
 	r := Source_Reader {
 		source    = &source,
 		prefabs   = make([dynamic]string, allocator),
@@ -30,6 +30,18 @@ read_model_source :: proc(root: kv3.Value, allocator: runtime.Allocator) -> (sou
 		source.joints -= bending(loose)
 	}
 	source.prefabs, source.pieces = r.prefabs[:], r.pieces[:]
+	dragged := vmdl.dragged_bodies(root, text, context.temp_allocator)
+	source.dragged = make([]Raw_Ref, len(dragged), allocator)
+	for b, i in dragged {
+		source.dragged[i] = {
+			text       = strings.clone(text[b.start:b.end], allocator),
+			offset     = b.start,
+			length     = b.end - b.start,
+			line       = 1 + strings.count(text[:b.start], "\n"),
+			key        = strings.clone(b.body, allocator),
+			key_offset = -1,
+		}
+	}
 	return
 }
 

@@ -344,6 +344,7 @@ analyze :: proc(index: ^Index, options: Options, allocator := context.allocator)
 	check_compiles(&a)
 	check_textures(&a)
 	check_models(&a)
+	check_damping(&a)
 	check_scenes(&a)
 	check_parsing(&a)
 	sort_findings(a.findings[:])
@@ -1590,6 +1591,42 @@ check_models :: proc(a: ^Analysis) {
 				fix      = {kind = .Lod, files = slice.clone([]string{asset.file}), collision = true, description = fmt.aprintf("Make collision for %s", asset.path)},
 			})
 		}
+	}
+}
+
+// Bodies with a high linear_damping: a drag against the world, so a thrown one
+// stops in the air and one lying on something that moves stays behind.
+@(private = "file")
+check_damping :: proc(a: ^Analysis) {
+	index := a.index
+	for asset in index.assets {
+		if (asset.type != .Model && asset.type != .Include) || asset.facts == nil || index.roots[asset.root].kind != .Project {
+			continue
+		}
+		dragged := asset.facts.source.dragged
+		if len(dragged) == 0 {
+			continue
+		}
+		names := make([dynamic]string, context.temp_allocator)
+		edits := make([]Text_Edit, len(dragged))
+		for b, i in dragged {
+			if i < 3 {
+				append(&names, fmt.tprintf("%s %s", b.key != "" ? b.key : "the whole model", b.text))
+			}
+			edits[i] = {file = asset.file, offset = b.offset, length = b.length, old = b.text, new = "0.0"}
+		}
+		if len(dragged) > len(names) {
+			append(&names, fmt.tprintf("%d more", len(dragged) - len(names)))
+		}
+		add(a, Finding {
+			kind     = .High_Damping,
+			file     = display_path(index, asset),
+			absolute = asset.file,
+			preview  = asset.file,
+			line     = dragged[0].line,
+			reason   = fmt.aprintf("linear_damping slows its bodies against the world (%s): thrown they stop in the air, and lying on a moving platform they stay behind. s&box's own ragdolls have none", strings.join(names[:], ", ", context.temp_allocator)),
+			fix      = {kind = .Edit, edits = edits, description = fmt.aprintf("Set linear_damping to 0 on %d %s of %s", len(dragged), len(dragged) == 1 ? "body" : "bodies", asset.path)},
+		})
 	}
 }
 
