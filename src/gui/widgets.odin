@@ -149,6 +149,7 @@ main_button :: proc(id: string, text: string, enabled := true) -> (activated: bo
 	}
 	if !enabled {
 		ui.work.off = eid.id
+		layout_name_keep(eid)
 	}
 	t := ui.theme
 	if clay.UI(eid)({

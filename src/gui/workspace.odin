@@ -29,6 +29,8 @@ Workspace :: struct {
 	said: bool,
 	// The main button that is off, 0 for none.
 	off: u32,
+	// It was off and the foot did not say why.
+	silent: bool,
 	view_open, reset_view: bool,
 	// The result whose notes are open.
 	details: u32,
@@ -383,6 +385,7 @@ workspace_frame :: proc(delta: f32) {
 	if w.editing != ui.focus {
 		w.editing = 0
 	}
+	w.silent = w.off != 0 && (w.message == "" || !w.said)
 	// Commands and status can be strings in the current frame's scratch arena.
 	w.message = ""
 }
