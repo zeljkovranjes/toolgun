@@ -315,14 +315,34 @@ clip_pose :: proc(clip: Clip, seconds: f32, out: []Transform) {
 	}
 }
 
-// Bone index by exact name, or -1.
+// Bone index by name, the exact one first, or -1.
 find_bone :: proc(skeleton: Skeleton, name: string) -> int {
 	for bone, i in skeleton.bones {
 		if bone.name == name {
 			return i
 		}
 	}
+	for bone, i in skeleton.bones {
+		if same_bone_name(bone.name, name) {
+			return i
+		}
+	}
 	return -1
+}
+
+// Whether two files mean the same bone: s&box takes no colon in a name, so the
+// "mixamorig:Hips" of a clip is the "mixamorig_Hips" of the model made of it.
+same_bone_name :: proc(a, b: string) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i in 0 ..< len(a) {
+		x, y := a[i], b[i]
+		if x != y && !(x == ':' && y == '_' || x == '_' && y == ':') {
+			return false
+		}
+	}
+	return true
 }
 
 @(private)

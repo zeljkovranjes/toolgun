@@ -2155,7 +2155,7 @@ frame_alignment :: proc(onto: []model.Bone, skeleton: model.Skeleton, scale: f32
 	ratios := make([dynamic]f32, context.temp_allocator)
 	for b, i in skeleton.bones {
 		for o, k in onto {
-			if o.name == b.name {
+			if model.same_bone_name(o.name, b.name) {
 				append(&pairs, [2][3]f32{source[i].translation * scale, target[k].translation})
 				if b.parent >= 0 && o.parent >= 0 {
 					// As they are in the model: a scaled armature has its

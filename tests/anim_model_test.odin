@@ -3,6 +3,7 @@ package tests
 import "core:fmt"
 import "core:math/linalg"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -324,4 +325,66 @@ anim_model_rule_is_for_the_clip_of_that_name :: proc(t: ^testing.T) {
 			testing.expectf(t, result.written.clips[0].looping == c.loops, "%s: loops %v", c.name, result.written.clips[0].looping)
 		}
 	}
+}
+
+// s&box takes no colon in a bone's name: a clip of the file a model was made of
+// still says "mixamorig:Hips" where the model has "mixamorig_Hips".
+@(test)
+clips_with_colons_in_their_bones_fit_their_own_model :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = context.temp_allocator
+	s := adapters.os_services()
+	folder := temp_folder(t)
+	defer os.remove_all(folder)
+	put_file(t, join(folder, "game.sbproj"), `{"Title": "game", "Type": "game", "Org": "local", "Ident": "game", "Schema": 1}`)
+	skeleton, meshes := made_body(2)
+	path := join(folder, "Assets", "beast.vmdl")
+	mesh := meshes[0]
+	mesh.normals, mesh.uvs = make([][3]f32, len(mesh.positions)), make([][2]f32, len(mesh.positions))
+	named := proc(skeleton: domain.Skeleton, prefix: string) -> domain.Skeleton {
+		out := skeleton
+		out.bones = slice.clone(skeleton.bones)
+		for &b in out.bones {
+			b.name = strings.concatenate({prefix, b.name})
+		}
+		return out
+	}
+	source := join(folder, "beast.dmx")
+	put_file(t, source, string(dmx.write_model(named(skeleton, "rig_"), {mesh}, {"skin"}, "beast")))
+	_, walk_error := usecases.walk_run(s, source, {settings = domain.WALK_SETTINGS, forms = {.Clip}, to = path, name = "walk"}, "")
+	testing.expect_value(t, walk_error, "")
+
+	clip := acted(made_anim_body(2), "peck", 60, still, strikes)
+	added :: proc(t: ^testing.T, s: usecases.Services, path, file, name: string) -> domain.Clip {
+		_, error := usecases.retarget_append(s, path, {file = file, clips = {{as_name = name}}}, "")
+		testing.expect_value(t, error, "")
+		back, back_error := usecases.retarget_open(s, path, context.allocator, "")
+		testing.expect_value(t, back_error, "")
+		for c, i in back.clips {
+			if c.name == name {
+				loaded, load_error := usecases.retarget_load_clip(s, back, i, context.allocator)
+				testing.expect_value(t, load_error, "")
+				return loaded
+			}
+		}
+		testing.expectf(t, false, "%s is not in the model", name)
+		return {}
+	}
+	clips: [2]domain.Clip
+	for prefix, i in ([2]string{"rig_", "rig:"}) {
+		file := join(folder, i == 0 ? "same.dmx" : "colon.dmx")
+		put_file(t, file, string(dmx.write_animation(named(skeleton, prefix), clip, "peck")))
+		clips[i] = added(t, s, path, file, i == 0 ? "same" : "colon")
+	}
+	if testing.expect_value(t, len(clips[1].rotations), len(clips[0].rotations)) {
+		for a, i in clips[0].rotations {
+			if !testing.expect(t, linalg.distance(clips[0].translations[i], clips[1].translations[i]) < 1e-4 && abs(linalg.dot(a, clips[1].rotations[i])) > .99999) {
+				break
+			}
+		}
+	}
+	// The exact name goes first where a model has both.
+	both := model.Skeleton{bones = {{name = "a_b"}, {name = "a:b"}}}
+	testing.expect_value(t, model.find_bone(both, "a:b"), 1)
+	testing.expect_value(t, model.find_bone(both, "a_b"), 0)
 }
