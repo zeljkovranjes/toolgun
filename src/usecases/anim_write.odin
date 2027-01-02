@@ -4,6 +4,7 @@ package usecases
 
 import "core:fmt"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 
 import "../domain"
@@ -23,9 +24,16 @@ anim_made_path :: proc(model_path, suffix: string, allocator := context.allocato
 	return strings.concatenate({model_path[:len(model_path) - len(filepath.ext(model_path))], suffix, extension}, allocator)
 }
 
+// The note on a clip in a model that says Toolgun made it: suffix is what is put
+// behind its name.
+anim_made_note :: proc(suffix: string, allocator := context.allocator) -> string {
+	return strings.concatenate({"made by toolgun: ", strings.trim_prefix(suffix, "_")}, allocator)
+}
+
 // Writes clips made on a session's model: into the model itself when to is that
-// VMDL (suffix behind their names beside the drawn ones, the model backed up),
-// else to a new file: .dmx (one for each clip), .fbx, .glb, .gltf or .bvh.
+// VMDL (suffix behind their names beside the drawn ones, in place of those the
+// same made before, the model backed up), else to a new file: .dmx (one for
+// each clip), .fbx, .glb, .gltf or .bvh.
 anim_write_clips :: proc(s: Services, session: Anim_Session, clips: []domain.Clip, to, suffix: string, overwrite: bool, engine_path: string, allocator := context.allocator) -> (files: []string, notes: []string, error: string) {
 	context.allocator = allocator
 	source := session.source
@@ -33,53 +41,53 @@ anim_write_clips :: proc(s: Services, session: Anim_Session, clips: []domain.Cli
 	own := s.files.absolute_path(source.path, context.temp_allocator)
 	written := make([dynamic]string)
 	said := make([dynamic]string)
+	// A clip of a file may be called as one of the model's is.
+	named := slice.clone(clips, context.temp_allocator)
+	names := make([dynamic]string, context.temp_allocator)
+	for &clip in named {
+		clip.name, _ = domain.unique_name(clip.name, names[:])
+		append(&names, clip.name)
+	}
 	switch strings.to_lower(filepath.ext(to), context.temp_allocator) {
 	case ".vmdl":
 		if target != own {
 			return nil, nil, fmt.aprintf("%s is not the model the clips were made on: they go into that one, or to a new .dmx, .fbx, .glb, .gltf or .bvh", filepath.base(to))
 		}
-		for clip, i in clips {
-			clip := clip
-			request := Append_Request {
-				file      = source.path,
-				no_backup = i > 0,
-				maker     = {data = &clip, make = proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (domain.Clip, string) {
-						return (^domain.Clip)(data)^, ""
-					}},
+		wanted := make([]Append_Clip, len(named), context.temp_allocator)
+		for clip, i in named {
+			wanted[i].as_name = strings.concatenate({clip.name, suffix}, context.temp_allocator)
+		}
+		made := named
+		result, append_error := retarget_append(s, source.path, {
+			file = source.path, clips = wanted, made = true, note = anim_made_note(suffix),
+			maker = {data = &made, make = proc(data: rawptr, s: Services, source: Retarget_Source, index: int, model: Retarget_Source, allocator := context.allocator) -> (domain.Clip, string) {
+					return (^[]domain.Clip)(data)[index], ""
+				}},
+		}, engine_path)
+		if append_error != "" {
+			return nil, nil, append_error
+		}
+		for f in result.files {
+			append(&written, f.path)
+		}
+		append(&said, ..result.notes)
+		for c in result.clips {
+			if c.replaced {
+				append(&said, fmt.aprintf("%s, which an earlier run made, is replaced", c.name))
 			}
-			wanted := Append_Clip{clip = clip.name, as_name = strings.concatenate({clip.name, suffix})}
-			own_clips := len(source.clips) - session.added
-			for c, k in source.clips[own_clips:] {
-				if c.name != clip.name {
-					continue
-				}
-				// A clip from another file; one that is alone in it goes by the
-				// file's name here.
-				request.file = source.clip_sources[own_clips + k].file
-				alone := 0
-				for other in source.clip_sources[own_clips:] {
-					alone += int(other.file == request.file)
-				}
-				if alone == 1 {
-					wanted.clip = ""
-				}
-			}
-			request.clips = {wanted}
-			result, append_error := retarget_append(s, source.path, request, engine_path)
-			if append_error != "" {
-				return written[:], said[:], append_error
-			}
-			for f in result.files {
-				append(&written, f.path)
-			}
-			append(&said, ..result.notes)
 		}
 	case ".dmx":
 		stem := target[:len(target) - len(".dmx")]
-		for clip in clips {
-			path := len(clips) == 1 ? strings.clone(target) : strings.concatenate({stem, "_", convert_file_name(clip.name), ".dmx"})
-			if s.files.kind(path) != .Missing && (!overwrite || anim_is_source(s, source, path)) {
-				return written[:], said[:], fmt.aprintf("%s already exists", path)
+		clear(&names)
+		for clip in named {
+			name, _ := domain.unique_name(convert_file_name(clip.name), names[:])
+			append(&names, name)
+			path := len(named) == 1 ? strings.clone(target) : strings.concatenate({stem, "_", name, ".dmx"})
+			if anim_is_source(s, source, path) {
+				return written[:], said[:], fmt.aprintf("%s holds a clip as drawn: choose another --to", path)
+			}
+			if s.files.kind(path) != .Missing && !overwrite {
+				return written[:], said[:], fmt.aprintf("%s already exists: add --overwrite, or choose another --to", path)
 			}
 			skeleton, in_file := file_units(source.skeleton, clip, source.kind == .VMDL ? source.model_scale : 1)
 			if !write_bytes(s, path, dmx.write_animation(skeleton, in_file, clip.name, allocator = context.temp_allocator)) {
@@ -89,17 +97,20 @@ anim_write_clips :: proc(s: Services, session: Anim_Session, clips: []domain.Cli
 		}
 	case:
 		if anim_is_source(s, source, target) {
-			return nil, nil, fmt.aprintf("%s holds the clips as drawn: choose another name", filepath.base(to))
+			return nil, nil, fmt.aprintf("%s holds the clips as drawn: choose another --to", filepath.base(to))
+		}
+		if s.files.kind(target) != .Missing && !overwrite {
+			return nil, nil, fmt.aprintf("%s already exists: add --overwrite, or choose another --to", to)
 		}
 		conversion := Conversion{source = source}
 		if convert_reads(source.path) {
 			// With its materials and textures, if it reads as the same model.
-			opened, open_error := convert_open(s, source.path)
+			opened, open_error := convert_open(s, source.path, clips = false)
 			if open_error == "" && len(opened.source.skeleton.bones) == len(source.skeleton.bones) {
 				conversion = opened
 			}
 		}
-		conversion.clips = clips
+		conversion.clips = named
 		result, write_error := convert_write(s, &conversion, {to = to, overwrite = overwrite, animation_only = source.kind == .VMDL})
 		if write_error != "" {
 			return nil, nil, write_error

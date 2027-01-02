@@ -501,6 +501,9 @@ Append_Request :: struct {
 	// The clips are the maker's own (a walk), under as_name: file is the model
 	// and need not hold any.
 	made:      bool,
+	// What made the clips, as their note says it: clips an earlier run of the
+	// same made are replaced, never one of the user's. "" adds them always.
+	note:      string,
 	// The rig the maker mapped, for the standing pose, mirrors and events.
 	target_rig: ^Retarget_Rig,
 	// The model was made by this run (a convert's copy): no backup of it.
@@ -542,13 +545,31 @@ Finished_Clip :: struct {
 	steps:   []domain.Footstep_Event,
 }
 
+// What there is to say of clips that move only some of a model's bones, which
+// go by their names, and the problem when they move none.
+@(private)
+clips_move :: proc(clips: model.Skeleton, file: string, onto: model.Skeleton, path: string) -> (note: string, problem: string) {
+	shared := 0
+	for b in clips.bones {
+		shared += model.find_bone(onto, b.name) >= 0 ? 1 : 0
+	}
+	if shared == 0 {
+		return "", fmt.aprintf("%s moves none of %s's bones: clips on another skeleton need retargeting (toolgun retarget convert)", filepath.base(file), filepath.base(path))
+	}
+	if shared < len(onto.bones) / 2 {
+		return fmt.aprintf("the clips move %d of the model's %d bones; the rest hold their rest pose", shared, len(onto.bones)), ""
+	}
+	return
+}
+
 // Adds clips to vmdl_path, which must exist: a DMX each on the model's
 // skeleton in a <model>_animations folder beside it and an AnimFile each in its
 // AnimationList, spliced in so every other byte stays; for a model AnimGraph2
 // drives, an .anim each on the graph's skeleton too. A taken name gets a
 // numbered suffix. Nothing is overwritten unless request.replace names a
 // clip: then that clip alone is swapped (its AnimFile, or the graph's nodes
-// playing it). The model (and a graph changed) is first copied to
+// playing it); or request.note does, which says what its own earlier clips
+// are. The model (and a graph changed) is first copied to
 // <file>.<UTC time>.bak.
 retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request, engine_path := "", allocator := context.allocator) -> (result: Export_Result, error: string) {
 	context.allocator = allocator
@@ -590,20 +611,18 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	if len(source.clips) == 0 && !request.made {
 		return {}, fmt.aprintf("%s holds no animation", filepath.base(source.path))
 	}
-	shared := 0
-	for b in source.skeleton.bones {
-		shared += model.find_bone(target.skeleton, b.name) >= 0 ? 1 : 0
-	}
 	notes := make([dynamic]string)
 	if request.maker.make == nil {
-		if shared == 0 {
-			return {}, fmt.aprintf("%s moves none of %s's bones: clips on another skeleton need retargeting (toolgun retarget convert)", filepath.base(source.path), filepath.base(path))
+		note, problem := clips_move(source.skeleton, source.path, target.skeleton, path)
+		if problem != "" {
+			return {}, problem
 		}
-		if shared < len(target.skeleton.bones) / 2 {
-			append(&notes, fmt.aprintf("the clips move %d of the model's %d bones; the rest hold their rest pose", shared, len(target.skeleton.bones)))
+		if note != "" {
+			append(&notes, note)
 		}
 	}
-	for n in source.notes {
+	// Of a model itself its caller knows them.
+	for n in request.made ? nil : source.notes {
 		append(&notes, n)
 	}
 	indices := make([]int, len(request.clips), context.temp_allocator)
@@ -730,15 +749,49 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 	for want, k in request.clips {
 		info := request.made ? Clip_Info{name = want.as_name} : source.clips[indices[k]]
 		name, renamed := replaced_name, false
+		// The file of the clip an earlier run made, if this one remakes it.
+		before := ""
 		if replacing != .Own {
 			wanted := want.as_name != "" ? want.as_name : domain.clip_name_for(info.name, filepath.stem(source.path), len(source.clips))
-			name, renamed = domain.unique_name(domain.sanitize_clip_name(wanted, context.temp_allocator), taken[:])
+			wanted = domain.sanitize_clip_name(wanted, context.temp_allocator)
+			others := make([dynamic]string, context.temp_allocator)
+			for t in taken {
+				ours := false
+				for n in own {
+					ours ||= request.note != "" && n.class == "AnimFile" && n.note == request.note && strings.equal_fold(n.name, t)
+				}
+				for c in clips[:k] {
+					ours &&= !strings.equal_fold(c.name, t)
+				}
+				if !ours {
+					append(&others, t)
+				}
+			}
+			name, renamed = domain.unique_name(wanted, others[:])
+			for n in own {
+				if strings.equal_fold(n.name, name) {
+					before, entries[k].remade = n.source, true
+				}
+			}
 			append(&taken, name)
 		}
-		stem := free_stem(s, folder, name, &used_files)
+		stem := ""
+		if before != "" {
+			// Its own file takes the new clip, unless something else plays it too.
+			stem = strings.clone(filepath.stem(before))
+			if !strings.equal_fold(before, sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})) || strings.count(text, before) != 1 {
+				stem = ""
+			} else {
+				append(&used_files, stem)
+			}
+		}
+		if stem == "" {
+			stem = free_stem(s, folder, name, &used_files)
+		}
 		dmx_files[k] = join({folder, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
-		entries[k] = {name = name, source = sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})}
-		clips[k] = {name = name, from = info.name, frames = info.frames, fps = info.fps, renamed = renamed, replaced = replacing != .None}
+		entries[k].name, entries[k].note = name, request.note
+		entries[k].source = sbox_path({layout.prefix, folder_name, strings.concatenate({stem, ".dmx"}, context.temp_allocator)})
+		clips[k] = {name = name, from = info.name, frames = info.frames, fps = info.fps, renamed = renamed, replaced = replacing != .None || entries[k].remade}
 		append(&files, Output_File{path = dmx_files[k], kind = .Clip, note = name})
 		if graph_path != "" {
 			anim_files[k] = join({folder, strings.concatenate({stem, ".anim"}, context.temp_allocator)})
@@ -746,7 +799,10 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			crypto.rand_bytes(random[:])
 			anim_ids[k] = vmdl.guid_text(random)
 			append(&files, Output_File{path = anim_files[k], kind = .Anim, note = graph_skeleton})
-			append(&files, Output_File{path = strings.concatenate({anim_files[k], ".meta"}), kind = .Anim, note = anim_ids[k]})
+			// The graph goes by the GUID it has: one that is there stays.
+			if meta := strings.concatenate({anim_files[k], ".meta"}); s.files.kind(meta) == .Missing {
+				append(&files, Output_File{path = meta, kind = .Anim, note = anim_ids[k]})
+			}
 		}
 	}
 
@@ -844,7 +900,20 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		append(&files, Output_File{path = graph_backup, kind = .Backup, note = filepath.base(graph_file)})
 		append(&files, Output_File{path = graph_file, kind = .Graph, note = fmt.aprintf("%d nodes play %s", result.graph_references, entries[0].name)})
 	}
-	append(&files, Output_File{path = path, kind = .Model, note = replacing == .Own ? fmt.aprintf("%s replaced", replaced_name) : fmt.aprintf("%d clips added", len(entries) + len(variants))})
+	remade := 0
+	for e in entries {
+		remade += int(e.remade)
+	}
+	note := fmt.aprintf("%d clips added", len(entries) + len(variants) - remade)
+	switch {
+	case replacing == .Own:
+		note = fmt.aprintf("%s replaced", replaced_name)
+	case remade == len(entries):
+		note = fmt.aprintf("%d clips made again", remade)
+	case remade > 0:
+		note = fmt.aprintf("%s, %d made again", note, remade)
+	}
+	append(&files, Output_File{path = path, kind = .Model, note = note})
 	result.vmdl = path
 	result.files = files[:]
 	result.clips = all_clips[:]
@@ -861,6 +930,8 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 		return result, "out of memory"
 	}
 	defer virtual.arena_destroy(&scratch)
+	opened: Clip_Files
+	defer clip_files_close(&opened)
 	for want, k in request.clips {
 		context.temp_allocator = virtual.arena_allocator(&scratch)
 		defer free_all(context.temp_allocator)
@@ -872,7 +943,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 			}
 			carried = made
 		} else {
-			loaded, clip_error := retarget_load_clip(s, source, indices[k], context.temp_allocator)
+			loaded, clip_error := retarget_load_clip(s, source, indices[k], context.temp_allocator, files = &opened)
 			if clip_error != "" {
 				return result, fmt.aprintf("%s: %s", clips[k].from, clip_error)
 			}
@@ -925,7 +996,7 @@ retarget_append :: proc(s: Services, vmdl_path: string, request: Append_Request,
 				return result, fmt.aprintf("cannot write %s", anim_files[k])
 			}
 			meta := strings.concatenate({anim_files[k], ".meta"}, context.temp_allocator)
-			if !write_bytes(s, meta, transmute([]byte)vmdl.write_resource_meta(anim_ids[k], context.temp_allocator)) {
+			if s.files.kind(meta) == .Missing && !write_bytes(s, meta, transmute([]byte)vmdl.write_resource_meta(anim_ids[k], context.temp_allocator)) {
 				return result, fmt.aprintf("cannot write %s", meta)
 			}
 		}
