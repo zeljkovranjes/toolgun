@@ -64,7 +64,10 @@ build/toolgun project check ./my_cool_game
 - `toolgun character MESH --clips FOLDER --to NEW.vmdl` rigs a mesh, puts your clips on it, adds a ragdoll and checks it all.
 - `toolgun guide creature` prints the order of work for a whole new creature, `guide person` for a person.
 - `toolgun anim check MODEL` finds trembling bones, sliding feet, limbs in each other and loops that do not meet.
+- `toolgun body creature.vmdl` gives any creature a ragdoll, limbs that come off and a list of its limbs for your game.
 - `toolgun check . --only damping` finds ragdoll bodies that stop in the air; `--fix damping` mends them.
+- `toolgun anim film fox.vmdl --to films` films each animation: an mp4 at real time and slowly, a sheet of stills and a GIF under 20 MB.
+- `toolgun anim events fox.vmdl --sound hit=sounds/hit.sound --write` finds footsteps, landings and hits and writes them into the model.
 - `toolgun rig creature.fbx --profile existing --to creature.vmdl` keeps the file's bones and how they are turned, so its clips still play.
 
 </details>

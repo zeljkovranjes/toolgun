@@ -26,6 +26,11 @@ Anim_Session :: struct {
 
 ANIM_CONTRACT_EXTENSION :: ".anim.json"
 
+// Where what the user says of a model is kept: beside it.
+anim_contract_path :: proc(path: string, allocator := context.allocator) -> string {
+	return fmt.aprintf("%s/%s%s", filepath.dir(path), filepath.stem(path), ANIM_CONTRACT_EXTENSION, allocator = allocator)
+}
+
 // Opens a model, its ragdoll for the weights, and the clips in extra files or
 // folders besides its own; images reads its textures as well, to draw it.
 anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path, engine_path: string, allocator := context.allocator, images := false) -> (session: Anim_Session, error: string) {
@@ -54,7 +59,7 @@ anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path
 	}
 	session.contract = contract_path
 	if session.contract == "" {
-		session.contract = fmt.aprintf("%s/%s%s", filepath.dir(path), filepath.stem(path), ANIM_CONTRACT_EXTENSION)
+		session.contract = anim_contract_path(path)
 	}
 	contract: domain.Anim_Contract
 	if data, ok := s.files.read_file(session.contract, context.temp_allocator); ok {
@@ -144,8 +149,10 @@ anim_add_clips :: proc(s: Services, source: ^Retarget_Source, path: string, note
 	return ""
 }
 
-// Loads the clips named (all without names), each worked out on the body.
-anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator := context.allocator) -> (takes: []domain.Anim_Take, notes: []string, error: string) {
+// Loads the clips named (all without names), each worked out on the body. A
+// clip that is added onto others is left out unless additive is set: then it is
+// taken as its file has it.
+anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator := context.allocator, additive := false) -> (takes: []domain.Anim_Take, notes: []string, error: string) {
 	context.allocator = allocator
 	list := make([dynamic]domain.Anim_Take)
 	said := make([dynamic]string)
@@ -163,7 +170,7 @@ anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator
 			continue
 		}
 		from := session.source.clip_sources[i]
-		if from.additive {
+		if from.additive && !additive {
 			append(&said, fmt.aprintf("%s is added onto other clips: not checked by itself", c.name))
 			continue
 		}
@@ -173,6 +180,9 @@ anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator
 			continue
 		}
 		clip.name = c.name
+		if from.fps > 0 {
+			clip.fps = from.fps
+		}
 		if clip.fps <= 0 {
 			clip.fps = 30
 		}
@@ -300,6 +310,26 @@ anim_contract_read :: proc(text: string, allocator := context.allocator) -> (con
 		}
 		contract.clips = rules[:]
 	}
+	if value, has := jsondoc.get(doc, "limbs"); has {
+		said := make([dynamic]domain.Limb_Said)
+		limbs, _ := value.(jsondoc.Object)
+		for m in limbs {
+			about, _ := m.value.(jsondoc.Object)
+			word := domain.Limb_Said{bone = m.key}
+			name, _ := jsondoc.get(about, "name")
+			word.name = strings.trim_space(name.(string) or_else "")
+			if role, given := jsondoc.get(about, "role"); given {
+				word_role, _ := role.(string)
+				kind, known := domain.limb_kind_named(word_role)
+				if !known {
+					return {}, fmt.aprintf("%s: unknown role %s: choose head, arm, leg, wing, antenna, tail or other", m.key, word_role)
+				}
+				word.kind = kind
+			}
+			append(&said, word)
+		}
+		contract.limbs = said[:]
+	}
 	return
 }
 
@@ -378,5 +408,14 @@ anim_contract_text :: proc(session: Anim_Session, takes: []domain.Anim_Take, all
 		jsondoc.set(&clips, take.clip.name, about)
 	}
 	jsondoc.set(&doc, "clips", clips)
+	limbs: jsondoc.Object
+	found, _ := domain.body_limbs(body.skeleton, session.source.meshes, body.profile, session.mapping, body.contract.limbs)
+	for limb in found {
+		about: jsondoc.Object
+		jsondoc.set(&about, "name", limb.name)
+		jsondoc.set(&about, "role", domain.LIMB_KIND_NAMES[limb.kind])
+		jsondoc.set(&limbs, body.skeleton.bones[limb.chain[0]].name, about)
+	}
+	jsondoc.set(&doc, "limbs", limbs)
 	return jsondoc.to_string(doc, allocator)
 }

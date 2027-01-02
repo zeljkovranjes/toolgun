@@ -16,10 +16,12 @@ import "core:sync"
 //   --anim-angle A        front, side or orbit; --anim-yaw DEGREES turns the orbit
 //   --anim-balance on     the balance view
 //   --anim-body on        Body and Limits open
+//   --anim-act A          film or sounds: that panel open
+//   --anim-film-to DIR    films made into it, as if it had been chosen
 //   --anim-done N         not after the whole check, but once N clips are checked
 @(private = "file")
 anim_shot: struct {
-	model, files, clip, at, finding, angle, yaw, balance, body, done: string,
+	model, files, clip, at, finding, angle, yaw, balance, body, done, act, film_to: string,
 	// 0 waiting for the model, 1 for the check, 2 for the clip, 3 done.
 	phase: int,
 }
@@ -44,6 +46,10 @@ anim_check_shot_flag :: proc(flag, value: string) {
 		anim_shot.balance = value
 	case "--anim-body":
 		anim_shot.body = value
+	case "--anim-act":
+		anim_shot.act = value
+	case "--anim-film-to":
+		anim_shot.film_to = value
 	case "--anim-done":
 		anim_shot.done = value
 	}
@@ -67,6 +73,7 @@ anim_check_shot_start :: proc() {
 		s.camera.angle = .Free
 	}
 	s.balance = anim_shot.balance == "on"
+	s.acts.open = anim_shot.act == "film" ? .Film : anim_shot.act == "sounds" ? .Sounds : .None
 	s.closed.body, s.closed.limits = anim_shot.body != "on", anim_shot.body != "on"
 	if anim_shot.model == "" {
 		anim_shot.phase = 3
@@ -129,6 +136,9 @@ anim_check_shot_drive :: proc() {
 		}
 		if at, ok := strconv.parse_f32(anim_shot.at); ok {
 			s.time = clamp(at, 0, anim_length(anim_take_shown()))
+		}
+		if anim_shot.film_to != "" {
+			anim_film_start(anim_shot.film_to)
 		}
 		anim_shot.phase = 3
 	}

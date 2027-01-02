@@ -222,7 +222,18 @@ anim_strip_draw :: proc(box: clay.BoundingBox) {
 	}
 	left := box.x + px(SIDE)
 	whole := f32(take.clip.frames - 1)
+	// Where feet come down; where anything is heard, when that is looked at.
+	heard := s.acts.open == .Sounds
+	if heard {
+		for e in s.shown.anim.events {
+			x := math.round(left + f32(e.frame) / whole * width)
+			fill_rounded({x, box.y + px(STEPS_ROW), px(1.5), px(6)}, e.kind == .Step ? t.text_muted : t.accent, 0)
+		}
+	}
 	for runs in take.stands {
+		if heard {
+			break
+		}
 		for run in runs {
 			if run.first == 0 {
 				// It stood before the clip began.

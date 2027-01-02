@@ -1,5 +1,6 @@
 package usecases
 
+import "core:fmt"
 import "core:math/linalg"
 import "core:slice"
 import "core:strings"
@@ -16,9 +17,12 @@ import "../formats/vmdl"
 // joint.
 GIBS_LIMB_LEVELS :: 3
 
-// How wide a cut may be against the length of the limb it takes off.
+// How wide a cut may be against the length of the limb it takes off, and one
+// that is known to be a limb but has no narrow place.
 @(private = "file")
 LIMB_STUBBY :: 0.6
+@(private = "file")
+LIMB_STUBBIEST :: 1.1
 
 // A body of the ragdoll as the cuts need it, parents first.
 @(private = "file")
@@ -33,6 +37,9 @@ Limb :: struct {
 	deepest: int,
 	// The head hangs from it: a neck.
 	neck:    bool,
+	// The named limb it is on, -1 for none, and which of its bodies it is.
+	named:   int,
+	place:   int,
 }
 
 // Whether the model is one that has limbs to cut.
@@ -81,16 +88,16 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 	total, mine := make([]int, shells), make([]int, shells)
 
 	// The body each bone's skin moves with.
+	parents := domain.limb_parents(skeleton, session.named)
 	body_of := make([]int, len(skeleton.bones))
 	for &b, i in body_of {
 		b = -1
-		for l, k in limbs {
-			if l.bone == i {
-				b = k
+		for at := i; at >= 0 && b < 0; at = parents[at] {
+			for l, k in limbs {
+				if l.bone == at {
+					b = k
+				}
 			}
-		}
-		if parent := skeleton.bones[i].parent; b < 0 && parent >= 0 {
-			b = body_of[parent]
 		}
 	}
 	under :: proc(limbs: []Limb, body, of: int) -> bool {
@@ -103,10 +110,13 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 	}
 
 	for l, k in limbs {
-		if l.parent < 0 || !limb_wanted(l, level) {
+		if l.parent < 0 && l.named < 0 || !limb_wanted(l, level) {
 			continue
 		}
-		name := limb_name(l, skeleton, limbs)
+		// The best of the places that are too wide, used when there is no other.
+		wide: domain.Fracture_Slice
+		wide_bone, put := -1, false
+		name := limb_name(l, skeleton, limbs, session.named)
 		trunk := l.part == .Chest || l.part == .Spine
 		// An animal's upper arm lies in its body: then the leg is cut where it
 		// comes out, one joint on.
@@ -137,7 +147,7 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 				sum += p
 				furthest = max(furthest, linalg.length(p - from))
 			}
-			if held < 12 || furthest <= 0 {
+			if held < (l.named >= 0 ? 4 : 12) || furthest <= 0 {
 				break
 			}
 			if reach < 0.15 * furthest {
@@ -175,11 +185,46 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 			if !ok {
 				cut, ok = domain.fracture_limb_slice(points[:], indices[:], name, from, to, girth)
 			}
+			if !ok && l.named >= 0 && at == k && len(around) == 0 {
+				// It touches nothing with its skin, as a head on a bare neck
+				// does: it comes off whole, before where it begins.
+				dir := linalg.normalize0(l.parent >= 0 ? from - rest[limbs[l.parent].bone] : to - from)
+				near := max(f32)
+				for p, v in points {
+					if strongest[v] >= 0 && under(limbs, body_of[strongest[v]], at) {
+						near = min(near, linalg.dot(p - from, dir))
+					}
+				}
+				if dir != {} {
+					along := linalg.normalize(abs(dir.z) < .9 ? linalg.cross(dir, [3]f32{0, 0, 1}) : linalg.cross(dir, [3]f32{1, 0, 0}))
+					cut, ok = {name = name, at = from + dir * (near - .01 * furthest), normal = dir, along = along, reach = .5 * furthest}, true
+				}
+			}
+			if !ok && l.named >= 0 && !trunk {
+				// Along the limb, or the way it is come to.
+				ways := [2][3]f32{to, from}
+				if l.parent >= 0 {
+					ways[1] += from - rest[limbs[l.parent].bone]
+				}
+				for end in ways {
+					if other, found := domain.fracture_limb_slice(points[:], indices[:], name, from, end, 0, loose = true); found && other.reach.x < LIMB_STUBBIEST * furthest && (wide_bone < 0 || other.reach.x < wide.reach.x) {
+						wide, wide_bone = other, limbs[at].bone
+					}
+				}
+			}
+			if ok && l.part == .Limb && l.named >= 0 && cut.reach.x > LIMB_STUBBY * furthest {
+				// Through the body the limb begins in: on to its next joint.
+				if cut.reach.x < LIMB_STUBBIEST * furthest && (wide_bone < 0 || cut.reach.x < wide.reach.x) {
+					wide, wide_bone = cut, limbs[at].bone
+				}
+				ok = false
+			}
 			if ok {
-				if l.part == .Limb && cut.reach.x > LIMB_STUBBY * furthest {
+				if l.part == .Limb && l.named < 0 && cut.reach.x > LIMB_STUBBY * furthest {
 					// Wider than it is long, it is a side of the body.
 					break
 				}
+				put = true
 				same := false
 				for other in out {
 					same ||= linalg.length(other.at - cut.at) < 0.25 * cut.reach.x
@@ -193,6 +238,11 @@ gibs_limb_slices :: proc(s: Services, session: Gibs_Session, level: int, allocat
 			}
 			at = trunk ? -1 : next
 		}
+		if !put && wide_bone >= 0 {
+			wide.name = strings.clone(name, allocator)
+			wide.bone = vmdl.bone_name(skeleton.bones[wide_bone].name, allocator)
+			append(&out, wide)
+		}
 	}
 	return out[:]
 }
@@ -203,8 +253,9 @@ gibs_skin :: proc(session: Gibs_Session, allocator := context.allocator) -> (ski
 	context.allocator = allocator
 	bones := session.source.skeleton.bones
 	skin.names, skin.parents = make([]string, len(bones)), make([]int, len(bones))
+	parents := domain.limb_parents(session.source.skeleton, session.named, context.temp_allocator)
 	for b, i in bones {
-		skin.names[i], skin.parents[i] = vmdl.bone_name(b.name), b.parent
+		skin.names[i], skin.parents[i] = vmdl.bone_name(b.name), parents[i]
 	}
 	skin.strongest = make([][]i32, len(session.whole))
 	for m, i in session.whole {
@@ -251,6 +302,9 @@ gibs_rest_points :: proc(session: Gibs_Session, allocator := context.temp_alloca
 
 @(private = "file")
 limb_wanted :: proc(l: Limb, level: int) -> bool {
+	if l.named >= 0 && l.place == 0 {
+		return true
+	}
 	#partial switch l.part {
 	case .Pelvis, .Clavicle:
 		return false
@@ -277,9 +331,14 @@ limb_wanted :: proc(l: Limb, level: int) -> bool {
 	return true
 }
 
-// "arm_l" for a limb a person has, else the bone's own name.
+// "arm_l" for a limb a person has, which games take off by that name; else the
+// limb's own, or the bone's. What the user calls it goes before all.
 @(private = "file")
-limb_name :: proc(l: Limb, skeleton: domain.Skeleton, limbs: []Limb) -> string {
+limb_name :: proc(l: Limb, skeleton: domain.Skeleton, limbs: []Limb, named: []domain.Named_Limb) -> string {
+	if l.named >= 0 && (named[l.named].said || l.part == .Limb || l.part == .Tail) {
+		name := named[l.named].name
+		return l.place > 0 ? fmt.tprintf("%s %d", name, l.place + 1) : name
+	}
 	name := ""
 	#partial switch l.part {
 	case .Head:
@@ -323,8 +382,8 @@ limbs_of :: proc(s: Services, session: Gibs_Session) -> []Limb {
 	skeleton := source.skeleton
 	limbs := make([dynamic]Limb)
 
-	mapping, _ := retarget_detect(s, skeleton, retarget_presets(s, context.temp_allocator))
-	fitted, problem := domain.ragdoll_build(skeleton, source.meshes, mapping, domain.ragdoll_reference_default(), {no_hitboxes = true}, session.unit_meters)
+	fitted, problem := domain.ragdoll_build(skeleton, source.meshes, session.mapping, domain.ragdoll_reference_default(), {no_hitboxes = true, limbs = session.named}, session.unit_meters)
+	parents := domain.limb_parents(skeleton, session.named)
 	own := make([dynamic]int)
 	if session.own.joints > 0 {
 		for shape in source.physics.shapes {
@@ -342,12 +401,31 @@ limbs_of :: proc(s: Services, session: Gibs_Session) -> []Limb {
 			append(&limbs, Limb{bone = b.bone, part = b.part, side = b.side, parent = b.parent})
 		}
 	case len(own) > 1:
-		slice.sort(own[:])
+		// Each limb is cut where it begins, whether the ragdoll bends there or
+		// not.
+		for limb in session.named {
+			if !slice.contains(own[:], limb.chain[0]) {
+				append(&own, limb.chain[0])
+			}
+		}
+		depth := make([]int, len(own))
+		for bone, i in own {
+			for at := parents[bone]; at >= 0; at = parents[at] {
+				depth[i] += 1
+			}
+		}
+		// Parents first.
+		for i in 1 ..< len(own) {
+			for k := i; k > 0 && (depth[k] < depth[k - 1] || depth[k] == depth[k - 1] && own[k] < own[k - 1]); k -= 1 {
+				own[k], own[k - 1] = own[k - 1], own[k]
+				depth[k], depth[k - 1] = depth[k - 1], depth[k]
+			}
+		}
 		for bone in own {
 			append(&limbs, Limb{bone = bone, part = .Limb, parent = -1})
 		}
 		for &l in limbs {
-			for at := skeleton.bones[l.bone].parent; at >= 0 && l.parent < 0; at = skeleton.bones[at].parent {
+			for at := parents[l.bone]; at >= 0 && l.parent < 0; at = parents[at] {
 				for other, k in limbs {
 					if other.bone == at {
 						l.parent = k
@@ -363,6 +441,28 @@ limbs_of :: proc(s: Services, session: Gibs_Session) -> []Limb {
 			}
 			append(&limbs, Limb{bone = b.bone, part = part, side = b.side, parent = b.parent})
 		}
+	}
+
+	for &l in limbs {
+		l.named = domain.limb_of_bone(session.named, l.bone)
+		if l.parent >= 0 && l.named >= 0 && limbs[l.parent].named == l.named {
+			l.place = limbs[l.parent].place + 1
+		}
+	}
+	if len(session.named) > 0 && !(problem == "" && fitted.humanoid) {
+		// What is on no limb is the body.
+		for &l in limbs {
+			if l.named >= 0 {
+				l.depth = l.parent >= 0 ? limbs[l.parent].depth + 1 : 1
+			}
+			l.deepest = l.depth
+		}
+		for i := len(limbs) - 1; i >= 0; i -= 1 {
+			if p := limbs[i].parent; p >= 0 && limbs[i].named >= 0 && limbs[p].named == limbs[i].named {
+				limbs[p].deepest = max(limbs[p].deepest, limbs[i].deepest)
+			}
+		}
+		return limbs[:]
 	}
 
 	// The trunk: the body the others hang from, on along the only body that

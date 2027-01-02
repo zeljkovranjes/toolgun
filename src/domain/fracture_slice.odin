@@ -420,13 +420,15 @@ LIMB_AROUND :: 1.4
 frac_slice :: proc(source: ^Frac_Source, solids: ^[dynamic]Frac_Solid, sections: ^[dynamic]Frac_Section, slices: []Fracture_Slice, skin: Fracture_Skin, done: []Fracture_Sliced) {
 	s: Frac_Scratch
 	for cut, index in slices {
-		// The bones of the limb it takes off, parents before children.
+		// The bones of the limb it takes off.
 		limb: []bool
 		if cut.bone != "" {
 			limb = make([]bool, len(skin.names))
 			found := false
-			for name, i in skin.names {
-				limb[i] = name == cut.bone || skin.parents[i] >= 0 && limb[skin.parents[i]]
+			for i in 0 ..< len(skin.names) {
+				for at := i; at >= 0 && !limb[i]; at = skin.parents[at] {
+					limb[i] = skin.names[at] == cut.bone
+				}
 				found ||= limb[i]
 			}
 			if !found {
@@ -694,7 +696,9 @@ fracture_shells :: proc(points: [][3]f32, indices: []u32, allocator := context.a
 // there is the limb's alone. points are inches; from is the joint and to the
 // limb's far end; girth is how far its skin reaches from the line between.
 // ok is false when no section lies around the limb: it is in the body there.
-fracture_limb_slice :: proc(points: [][3]f32, indices: []u32, name: string, from, to: [3]f32, girth: f32) -> (cut: Fracture_Slice, ok: bool) {
+// loose takes the narrowest place there is, for a limb as thick as what it
+// hangs from: a head without a neck.
+fracture_limb_slice :: proc(points: [][3]f32, indices: []u32, name: string, from, to: [3]f32, girth: f32, loose := false) -> (cut: Fracture_Slice, ok: bool) {
 	way := to - from
 	length := f32(hull_length(frac_wide(way)))
 	if length <= 0 {
@@ -716,11 +720,14 @@ fracture_limb_slice :: proc(points: [][3]f32, indices: []u32, name: string, from
 		// One that lies beside the limb, not around it, is more than the limb:
 		// both legs where they meet.
 		aside := f32(hull_length(frac_wide((centre - at) - (centre_there - half))))
-		if radius > LIMB_WIDEST * middle || aside > LIMB_ASIDE * middle {
+		if loose ? ok && radius >= cut.reach.x : radius > LIMB_WIDEST * middle || aside > LIMB_ASIDE * middle {
 			continue
 		}
 		u, _ := frac_basis(frac_wide(normal))
-		return {name = name, at = centre, normal = normal, along = frac_narrow(u), reach = {radius, radius}}, true
+		cut, ok = {name = name, at = centre, normal = normal, along = frac_narrow(u), reach = {radius, radius}}, true
+		if !loose {
+			return
+		}
 	}
 	return
 }

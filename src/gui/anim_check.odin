@@ -45,6 +45,15 @@ Anim_Job :: struct {
 	balance:  Anim_Balance,
 	// Which body it was read for: another one may have more feet or fewer.
 	body_no:  int,
+	// Where the clip played is heard.
+	events:   []domain.Anim_Event,
+	// Films and events written: of which clips (none for all), and how.
+	names:    []string,
+	request:  usecases.Film_Request,
+	films:    []usecases.Film_File,
+	sounds:   usecases.Event_Sounds,
+	heard:    usecases.Events_Write_Result,
+	notes:    []string,
 }
 
 // A clip's findings summed up for the list.
@@ -131,6 +140,7 @@ Anim_Check_State :: struct {
 	pose_time: f32,
 	marked:   Anim_Marked,
 	strip:    Anim_Strip,
+	acts:     Anim_Acts,
 
 	closed:   struct {
 		clips, body, limits: bool,
@@ -170,6 +180,7 @@ anim_check_open_window :: proc() {
 	s.started = true
 	s.clip, s.finding, s.limb = -1, -1, -1
 	s.closed.body, s.closed.limits = true, true
+	anim_acts_start()
 	s.camera = CAMERA_DEFAULT
 	s.camera.angle = .Free
 }
@@ -177,7 +188,7 @@ anim_check_open_window :: proc() {
 anim_check_window_closed :: proc() {
 	s := &app.anim_check
 	mesh_canvas_release(&s.canvas)
-	for job in ([8]^^Job{&s.opening, &s.bodying, &s.checking, &s.clipping, &s.shown, &s.checked, &s.bodied, &s.opened}) {
+	for job in ([12]^^Job{&s.opening, &s.bodying, &s.checking, &s.clipping, &s.shown, &s.checked, &s.bodied, &s.opened, &s.acts.filming, &s.acts.filmed, &s.acts.writing, &s.acts.written}) {
 		job_drop(job)
 	}
 	virtual.arena_destroy(&s.view.arena)
@@ -187,7 +198,7 @@ anim_check_window_closed :: proc() {
 
 anim_check_busy :: proc() -> bool {
 	s := &app.anim_check
-	return jobs_busy(s.opening, s.bodying, s.checking, s.clipping) && !anim_check_shot_enough() || anim_check_shot_pending()
+	return jobs_busy(s.opening, s.bodying, s.checking, s.clipping, s.acts.filming, s.acts.writing) && !anim_check_shot_enough() || anim_check_shot_pending()
 }
 
 // The model shown, once read, with the body the contract gives it.
@@ -282,6 +293,7 @@ anim_check_job_run :: proc(job: ^Job, s: usecases.Services) {
 		}
 		j.take = take
 		j.balance = anim_balance(session.body, take)
+		j.events = domain.anim_events(session.body, take)
 		job.ok = true
 	}
 }
@@ -736,6 +748,7 @@ anim_poll :: proc() {
 			s.pose_of = nil
 		}
 	}
+	anim_acts_poll()
 	if now := sdl.GetTicks(); s.opened != nil && s.opening == nil && now - s.looked > 1500 {
 		s.looked = now
 		s.changed = anim_stamp(s.watched[:]) != s.stamps[0] || anim_stamp({anim_session().contract}) != s.stamps[1]
@@ -769,6 +782,8 @@ anim_take_in :: proc(job: ^Job) {
 		clear(&s.undo)
 		clear(&s.redo)
 		field_set(&s.filter, "")
+		job_drop(&s.acts.filmed)
+		job_drop(&s.acts.written)
 	}
 	anim_contract_load()
 	anim_view_model()

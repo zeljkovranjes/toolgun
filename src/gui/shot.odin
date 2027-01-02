@@ -159,7 +159,7 @@ shot_parse :: proc(args: []string) {
 			ragdoll_shot_flag(args[i], value)
 		case "--sway-model", "--sway-angle", "--sway-yaw", "--sway-set", "--sway-select", "--sway-filter", "--sway-cut", "--sway-shake", "--sway-clip", "--sway-to", "--sway-write":
 			sway_shot_flag(args[i], value)
-		case "--anim-model", "--anim-files", "--anim-clip", "--anim-at", "--anim-angle", "--anim-yaw", "--anim-balance", "--anim-finding", "--anim-body", "--anim-done":
+		case "--anim-model", "--anim-files", "--anim-clip", "--anim-at", "--anim-angle", "--anim-yaw", "--anim-balance", "--anim-finding", "--anim-body", "--anim-act", "--anim-film-to", "--anim-done":
 			anim_check_shot_flag(args[i], value)
 		case "--lod-model", "--lod-level", "--lod-distance", "--lod-hulls", "--lod-angle", "--lod-yaw", "--lod-collision", "--lod-levels", "--lod-to", "--lod-write", "--lod-select-shape":
 			lod_shot_flag(args[i], value)

@@ -103,6 +103,13 @@ model_attachments :: proc(w: ^Writer, attachments: []Attachment) {
 	open_object(w, "")
 	str_member(w, "_class", "AttachmentList")
 	open_array(w, "children")
+	attachment_nodes(w, attachments)
+	close_array(w)
+	close_object(w, true)
+}
+
+@(private)
+attachment_nodes :: proc(w: ^Writer, attachments: []Attachment) {
 	for at in attachments {
 		open_object(w, "")
 		str_member(w, "_class", "Attachment")
@@ -114,6 +121,4 @@ model_attachments :: proc(w: ^Writer, attachments: []Attachment) {
 		boolean(w, "ignore_rotation", false)
 		close_object(w, true)
 	}
-	close_array(w)
-	close_object(w, true)
 }

@@ -164,6 +164,7 @@ anim_side :: proc(docked: bool) {
 			anim_clips_panel(false)
 		}
 		anim_findings_panel()
+		anim_actions()
 		if disclosure("anim-body", "Body", &s.closed.body) {
 			anim_body_panel()
 		}

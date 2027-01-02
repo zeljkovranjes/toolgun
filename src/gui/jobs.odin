@@ -123,6 +123,8 @@ Job_Kind :: enum {
 	Anim_Body,
 	Anim_Check,
 	Anim_Clip,
+	Anim_Film,
+	Anim_Sounds,
 	// LODs and collision: a model read; levels and collision made; written.
 	Lod_Open,
 	Lod_Build,
@@ -603,6 +605,8 @@ job_run :: proc(job: ^Job) {
 		sway_job_run(job, s)
 	case .Anim_Open, .Anim_Body, .Anim_Check, .Anim_Clip:
 		anim_check_job_run(job, s)
+	case .Anim_Film, .Anim_Sounds:
+		anim_act_run(job, s)
 	case .Lod_Open, .Lod_Build, .Lod_Write:
 		lod_job_run(job, s)
 	case .Gibs_Open, .Gibs_Build, .Gibs_Write:

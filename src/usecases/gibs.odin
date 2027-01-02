@@ -39,6 +39,9 @@ Gibs_Session :: struct {
 	fresh:     Gibs_Settings,
 	// A character's joint cuts at each level; the finer ones for a window.
 	limbs:     [GIBS_LIMB_LEVELS][]domain.Fracture_Slice,
+	// Its limbs by name, which its parts are called after.
+	named:     []domain.Named_Limb,
+	mapping:   domain.Bone_Mapping,
 	// Its bounds, inches.
 	lo, hi:    [3]f32,
 }
@@ -85,6 +88,11 @@ gibs_open :: proc(s: Services, path, engine_path: string, images := false, alloc
 		}
 	}
 	if gibs_has_limbs(session) {
+		session.mapping, _ = retarget_detect(s, source.skeleton, retarget_presets(s, context.temp_allocator))
+		limb_error: string
+		if session.named, limb_error = body_limbs_of(s, source, session.mapping); limb_error != "" {
+			session.notes = slice.concatenate([][]string{session.notes, {limb_error}})
+		}
 		// A character comes apart at its joints.
 		for &slices, i in session.limbs {
 			if i == 0 || images {
@@ -755,7 +763,7 @@ gibs_write_files :: proc(s: Services, session: Gibs_Session, settings: Gibs_Sett
 				written.prefab = join({folder, f.name})
 			}
 		}
-		component = gibs_component_path(s, layout)
+		component = project_code_path(s, layout, GIBS_COMPONENT_FILE)
 		if component == "" {
 			append(&notes, "the model is in no s&box project, so the Gibs component is not added to one: export into a project's Assets folder")
 		} else if now, ok := s.files.read_file(component, context.temp_allocator); !ok || string(now) != string(GIBS_COMPONENT) {

@@ -421,6 +421,7 @@ Dialog :: enum {
 	// Animation check: the model whose clips are checked, and more clips for it.
 	Anim_Check_Model,
 	Anim_Check_Clips,
+	Anim_Check_Film,
 	// The Weapon Importer's weapon file and project.
 	Weapon_File,
 	Hold_Project,
@@ -617,7 +618,7 @@ dialog_current :: proc(purpose: Dialog) -> (path: string, in_assets: bool) {
 		path = app.arm.custom[.Custom_Hands]
 	case .Arm_Output:
 		path = app.arm.existing
-	case .Anim_Check_Model, .Anim_Check_Clips:
+	case .Anim_Check_Model, .Anim_Check_Clips, .Anim_Check_Film:
 		path = app.anim_check.path
 	case .Weapon_File:
 		path = app.weapon.path
@@ -921,6 +922,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		anim_check_open_file(path)
 	case .Anim_Check_Clips:
 		anim_check_add_clips(answer.paths)
+	case .Anim_Check_Film:
+		anim_film_start(path)
 	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips, .Weapon_Attachment, .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp, .Weapon_Sound, .Weapon_Effect, .Weapon_Skin_Image, .Weapon_Skin_Folder:
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Hold_Project, .Hold_Animation, .Hold_Model, .Hold_Save:
