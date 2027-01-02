@@ -232,10 +232,10 @@ ragdoll_long_necks_hang :: proc(t: ^testing.T) {
 	}
 }
 
-// However often a model is worked on, its first copy stays, the newest stay, and
-// no more than those.
+// However often a model is worked on, every copy of it stays, also those of a
+// clock that was ahead.
 @(test)
-backups_keep_the_first_and_the_newest :: proc(t: ^testing.T) {
+backups_are_never_taken_away :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
@@ -274,6 +274,10 @@ backups_keep_the_first_and_the_newest :: proc(t: ^testing.T) {
 	// One that only looks like a copy is somebody's own.
 	own := join(root, "Assets", "models", "wader.vmdl.before-the-fight.bak")
 	put_file(t, own, "mine")
+	ahead := [3]string{"29990101-000000", "29990101-000001", "29990101-000002"}
+	for stamp in ahead {
+		put_file(t, join(root, "Assets", "models", strings.concatenate({"wader.vmdl.", stamp, ".bak"})), stamp)
+	}
 	texts := make([dynamic]string)
 	for k in 0 ..< 7 {
 		append(&texts, read_text(model))
@@ -291,9 +295,12 @@ backups_keep_the_first_and_the_newest :: proc(t: ^testing.T) {
 			append(&kept, read_text(file))
 		}
 	}
-	testing.expect_value(t, len(kept), usecases.BACKUPS_LAST + 1)
-	for k in ([?]int{0, 4, 5, 6}) {
-		testing.expectf(t, slice.contains(kept[:], texts[k]), "the copy made before run %d is gone", k + 1)
+	testing.expect_value(t, len(kept), len(texts) + len(ahead))
+	for text, k in texts {
+		testing.expectf(t, slice.contains(kept[:], text), "the copy made before run %d is gone", k + 1)
+	}
+	for stamp in ahead {
+		testing.expectf(t, slice.contains(kept[:], stamp), "the copy of %s is gone", stamp)
 	}
 	testing.expect_value(t, read_text(own), "mine")
 }

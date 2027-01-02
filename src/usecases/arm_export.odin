@@ -808,7 +808,7 @@ arm_commit :: proc(s: Services, outputs: []Arm_Output, model_file: string, exist
 	previous := make([dynamic]Previous, context.temp_allocator)
 	if existing && backup {
 		backup_file = backup_path(s, model_file, backup_stamp())
-		if !backup_copy(s, model_file, backup_file) {
+		if !s.files.copy_file(model_file, backup_file) {
 			return "", fmt.aprintf("cannot write the backup %s", backup_file)
 		}
 	}

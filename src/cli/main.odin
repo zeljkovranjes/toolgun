@@ -278,8 +278,8 @@ The s&box install is the folder given with --engine, else the one chosen before,
 else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
 For Source models, extract models/ and materials/ together and open the .mdl
 beside its .vvd and .dx90.vtx in rig or retarget.
-What changes a file that exists leaves a copy beside it, FILE.DATE-TIME.bak. The first
-copy and the newest three stay, older ones in between go.
+What changes a file that exists leaves a copy beside it, FILE.DATE-TIME.bak. They are
+yours: delete them when you no longer need them.
 
 rig fits bones and a skin to a mesh. Without --to it only reports. CREATURE is auto, quadruped, winged-humanoid,
 bird (includes bats), dragon, spider, insect, snake (includes worms), generic or

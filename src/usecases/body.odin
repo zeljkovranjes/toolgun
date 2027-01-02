@@ -241,7 +241,7 @@ body_make :: proc(services: Services, path: string, request: Body_Request, engin
 	result.notes = kept_notes[:]
 	if !request.dry_run {
 		for b in backups {
-			if !backup_copy(services, b[0], b[1]) {
+			if !services.files.copy_file(b[0], b[1]) {
 				return result, fmt.aprintf("cannot back %s up to %s; the model is unchanged", b[0], b[1])
 			}
 		}

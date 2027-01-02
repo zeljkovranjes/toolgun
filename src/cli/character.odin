@@ -168,9 +168,10 @@ character_command :: proc(s: usecases.Services, args: []string) -> int {
 		begin(says[:], i)
 		kept := character_backups(s, r.to)
 		made := character_step(s, r, step, begun.folder, rigged)
-		// Each step keeps a copy of a model that is new: nobody's work is in it.
+		// Each step keeps a copy of a model that is new: nobody's work is in it,
+		// unless it was made in an earlier run and worked on since.
 		for name in character_backups(s, r.to) {
-			if !slice.contains(kept, name) {
+			if from == 0 && !slice.contains(kept, name) {
 				_ = s.files.remove_all(fmt.tprintf("%s/%s", filepath.dir(r.to), name))
 			}
 		}
