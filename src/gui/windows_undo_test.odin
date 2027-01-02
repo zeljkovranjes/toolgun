@@ -217,6 +217,8 @@ project_check_fixes_what_is_in_sight :: proc(t: ^testing.T) {
 	defer gui_down()
 	folder, unused := check_project()
 	gui_file("shop/Assets/materials/floor.vmat", "\"Layer0\"\n{\n\t\"shader\" \"shaders/complex.shader\"\n}\n")
+	gui_file("shop/Assets/materials/old.vmat", "\"Layer0\"\n{\n\t\"shader\" \"shaders/glass.shader\"\n}\n")
+	unused_copy := gui_file("shop/Assets/materials/other_copy.vmat", gui_read(gui_file("shop/Assets/materials/other.vmat", "\"Layer0\"\n{\n\t\"shader\" \"shaders/blendable.shader\"\n}\n")))
 	ROOMS :: 14
 	WRONG :: `{"GameObjects": [{"__guid": "a", "Components": [{"__type": "Sandbox.ModelRenderer", "MaterialOverride": "Materials/Floor.vmat"}, {"__type": "Sandbox.ModelRenderer", "MaterialOverride": "MATERIALS/floor.vmat"}]}]}`
 	rooms: [ROOMS]string
@@ -268,16 +270,38 @@ project_check_fixes_what_is_in_sight :: proc(t: ^testing.T) {
 	n, _ = changed(rooms[:])
 	testing.expectf(t, n == 3 && gui_read(rooms[6]) != WRONG, "the group's button changed %d files", n - 2)
 
-	// All of them: each file is counted once, and the unused one stays.
+	// All of them: the button's number is that of the files that are others then
+	// or gone, and the unused one stays.
+	files_of :: proc(folder: string) -> (texts: map[string]string) {
+		texts = make(map[string]string)
+		walker := os.walker_create(folder)
+		defer os.walker_destroy(&walker)
+		for info in os.walker_walk(&walker) {
+			path, _ := strings.replace_all(info.fullpath, "\\", "/")
+			if info.type == .Regular && !strings.contains(path, "/.toolgun/") {
+				texts[strings.clone(path)] = gui_read(path)
+			}
+		}
+		return
+	}
 	search("")
+	before := files_of(folder)
 	gui_click(t, .Asset_Check, clay.ID("check-fix-all"))
-	testing.expect_value(t, usecases.asset_fix_files(asset_check_report(), s.confirm[:]).all, ROOMS - 3)
+	counted := usecases.asset_fix_files(asset_check_report(), s.confirm[:])
+	for i in s.confirm {
+		testing.expect(t, asset_check_report().findings[i].kind != .Unused, "an unused file is among them")
+	}
 	agree(t)
+	after := files_of(folder)
+	other := 0
+	for path, text in before {
+		now, there := after[path]
+		other += !there || now != text ? 1 : 0
+	}
+	testing.expect_value(t, counted.changed + counted.away, other)
 	n, _ = changed(rooms[:])
 	testing.expect_value(t, n, ROOMS)
-	testing.expect(t, os.exists(unused), "Fix all put an unused file away")
-	_, there := gui_box(.Asset_Check, clay.ID("check-fix-all"))
-	testing.expect(t, !there, "Fix all is there for unused files alone")
+	testing.expect(t, os.exists(unused) && os.exists(unused_copy), "Fix all put an unused file away")
 	// Ticked, it goes.
 	for f, i in asset_check_report().findings {
 		s.on[i] = f.absolute == unused

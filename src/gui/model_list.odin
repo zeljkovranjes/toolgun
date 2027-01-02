@@ -663,35 +663,99 @@ model_open_waits :: proc(id: Model_List_Id, path, current: string, open: proc(pa
 }
 
 // Whether a window stays open to ask first, as a tool in it holds changes made
-// by hand that are not saved. Closed a second time it goes.
+// by hand that are not saved. Closed a second time it goes, once that could be
+// read.
 window_close_waits :: proc(w: ^Ui) -> bool {
-	if w.closing {
-		return false
+	if w.closing != 0 {
+		return sdl.GetTicks() - w.closing < ANSWER_AFTER_MS
 	}
 	for info, id in MODEL_LISTS {
 		if windows[info.window].window == w.window && model_list_changed(id) {
-			w.closing, w.again = true, true
+			w.closing, w.again = max(sdl.GetTicks(), 1), true
 			return true
 		}
 	}
 	return false
 }
 
+// The tools that hold changes made by hand that are not saved.
+@(private = "file")
+tools_unsaved :: proc() -> bit_set[Window] {
+	out: bit_set[Window]
+	for info, id in MODEL_LISTS {
+		if windows[info.window].window != nil && model_list_changed(id) {
+			out += {info.window}
+		}
+	}
+	return out
+}
+
+// Whether Toolgun goes on to ask first, as quitting closes every window with what
+// is not saved in it. The main window asks, or one of those tools while that is
+// closed. Told to quit a second time it does.
+quit_waits :: proc() -> bool {
+	unsaved := tools_unsaved()
+	if unsaved == {} {
+		return false
+	}
+	if asks, asked := app.quitting.?; asked {
+		return sdl.GetTicks() - windows[asks].closing < ANSWER_AFTER_MS
+	}
+	asks := Window.Main
+	if windows[.Main].window == nil {
+		for kind in unsaved {
+			// A part that is hidden is behind another of its tool.
+			for &w in windows {
+				if window_shown(&w) && w.window == windows[kind].window {
+					asks = w.kind
+				}
+			}
+		}
+	}
+	w := &windows[asks]
+	app.quitting = asks
+	w.closing, w.again = max(sdl.GetTicks(), 1), true
+	if shot.path == "" {
+		_ = sdl.RaiseWindow(w.window)
+	}
+	return true
+}
+
 @(private = "file")
 window_close_ask :: proc() {
-	if !ui.closing {
+	if ui.closing == 0 {
 		return
+	}
+	quitting := app.quitting == ui.kind
+	question := "Close it? What you changed is not saved."
+	if quitting {
+		tools: bit_set[presenters.Tool]
+		for kind in tools_unsaved() {
+			tools += {presenters.TOOL_PARTS[window_part(kind).?].tool}
+		}
+		if tools == {} {
+			// Saved or closed meanwhile.
+			app.quitting, ui.closing = nil, 0
+			return
+		}
+		question = presenters.quit_question(tools)
 	}
 	if clay.UI()({layout = {sizing = {grow(), fit()}, padding = pad(SPACE_2, SPACE_2)}, backgroundColor = ui.theme.surface}) {
 		if banner(.Warning) {
 			glyph(.Warning)
-			banner_body("close-ask", "Close it? What you changed is not saved.")
-			if button("close-ask-close", "Close it", .Primary) {
+			banner_body("close-ask", question)
+			if button("close-ask-close", quitting ? "Quit" : "Close it", .Primary) && answer_counts(ui.closing) {
 				event := sdl.Event{window = {type = .WINDOW_CLOSE_REQUESTED, windowID = sdl.GetWindowID(ui.window)}}
+				if quitting {
+					event = {type = .QUIT}
+				}
 				_ = sdl.PushEvent(&event)
 			}
 			if button("close-ask-stay", "Keep working") || act_cancel() {
-				ui.closing, ui.again = false, true
+				ui.closing, ui.again = 0, true
+				if quitting {
+					app.quitting = nil
+				}
 			}
 		}
 	}

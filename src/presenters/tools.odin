@@ -1,5 +1,6 @@
 package presenters
 
+import "core:fmt"
 import "core:strings"
 
 import "../jsondoc"
@@ -231,6 +232,17 @@ TOOL_PARTS := [Tool_Part]Tool_Part_Info {
 // Whether a tool is offered in lists of tools.
 tool_listed :: proc(tool: Tool) -> bool {
 	return tool != .Motion || MOTIONBRICKS
+}
+
+// "Quit Toolgun? What you changed in Physics and Rigger is not saved."
+quit_question :: proc(tools: bit_set[Tool]) -> string {
+	names := make([dynamic]string, context.temp_allocator)
+	for tool in tools {
+		append(&names, TOOLS[tool].name)
+	}
+	last := pop(&names)
+	rest := strings.join(names[:], ", ", context.temp_allocator)
+	return fmt.tprintf("Quit Toolgun? What you changed in %s%s%s is not saved.", rest, rest != "" ? " and " : "", last)
 }
 
 // What a part of a tool is for, in one plain line.

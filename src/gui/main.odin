@@ -68,6 +68,9 @@ main :: proc() {
 	// Count our own windows, including minimized ones. A window-manager
 	// close is not a process-wide Quit command.
 	_ = sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0")
+	// SIGTERM and SIGINT end it at once. SDL would make the same Quit of them as
+	// the user's, which asks about what is not saved.
+	_ = sdl.SetHint(sdl.HINT_NO_SIGNAL_HANDLERS, "1")
 	// A click that brings a window forward also counts in it: going from a
 	// tool to the project bar takes one. On macOS no program counts it.
 	when ODIN_OS != .Darwin {
@@ -305,7 +308,10 @@ window_close :: proc(kind: Window) {
 window_retire :: proc(w: ^Ui) {
 	kind := w.kind
 	context = w.ctx
-	w.closing = false
+	w.closing = 0
+	if app.quitting == kind {
+		app.quitting = nil
+	}
 	switch kind {
 	case .Main:
 	case .Retarget:
@@ -418,6 +424,9 @@ event_window :: proc(event: ^sdl.Event) -> ^Ui {
 handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	#partial switch event.type {
 	case .QUIT:
+		if quit_waits() {
+			return true
+		}
 		// A download in progress is cancelled and its folder removed first.
 		return toolgun_update_leave(true)
 	case .SYSTEM_THEME_CHANGED:
@@ -474,7 +483,8 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 			if w.kind == .Motion && motion_close_held() {
 				return true
 			}
-			if window_close_waits(w) {
+			// A key that is held down closes no window that asks.
+			if event.key.repeat || window_close_waits(w) {
 				return true
 			}
 			window_close(w.kind)

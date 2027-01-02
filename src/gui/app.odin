@@ -32,6 +32,8 @@ App :: struct {
 	screen:     Screen,
 	// Where the back link of Project and New project goes.
 	back:       Screen,
+	// The window that asks whether to quit, as tools hold what is not saved.
+	quitting:   Maybe(Window),
 	// The install in use: the lookup's first, or the one chosen. Kept in the
 	// window's own memory, as jobs come and go.
 	engine:     Maybe(domain.Engine),

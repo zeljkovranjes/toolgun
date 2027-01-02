@@ -72,8 +72,8 @@ Ui :: struct {
 	// Who pressed something knows what it is, and a tip would only cover what
 	// came of it: none until the pointer went on from there.
 	tip_hushed:       bool,
-	// It was to be closed, and asks about what is not saved.
-	closing:          bool,
+	// When it was to be closed: it asks about what is not saved. 0 when not.
+	closing:          u64,
 	tip_hushed_at:    [2]f32,
 	// A drop-down is open, was in the frame before, and takes this Esc: nothing
 	// under it gets that key.
