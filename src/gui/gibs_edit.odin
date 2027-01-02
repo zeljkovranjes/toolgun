@@ -191,7 +191,7 @@ gibs_edit_keys :: proc() {
 			s.part, s.cut, s.selected = -1, -1, -1
 		}
 		windows[.Gibs].again = true
-	case gibs_result() != nil && key_pressed(sdl.K_S):
+	case gibs_result() != nil && act(.Slice):
 		mode_use(s.mode == .Slice ? .Select : .Slice)
 	}
 }

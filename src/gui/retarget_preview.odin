@@ -778,12 +778,10 @@ timeline :: proc(rig: ^Retarget_Rig) {
 		extras_play_controls(clip)
 		// E opens the clip editor too, unless a field (here or in a column
 		// laid out after this one) is being typed in.
-		if button("retarget-edit-clip", "Edit clip…", enabled = clip != nil) || clip != nil && !ui.text_field && !ui.text_input && key_pressed(sdl.K_E) {
+		if button("retarget-edit-clip", "Edit clip…", enabled = clip != nil) || clip != nil && !ui.text_field && act(.Edit_Clip) {
 			clip_editor_start(rig.clip)
 		}
-		if hovered(clay.ID("retarget-edit-clip")) {
-			tooltip("Trims, cuts and splits it (E)", .Regular)
-		}
+		act_tip(clay.ID("retarget-edit-clip"), .Edit_Clip, "Trims, cuts and splits it")
 	}
 	if edits != nil && len(edits.done) > 0 {
 		muted(presenters.trims_text(edits.done[:]), SIZE_SMALL)

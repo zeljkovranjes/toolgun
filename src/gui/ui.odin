@@ -126,6 +126,8 @@ Ui :: struct {
 	last_order:  [dynamic]u32,
 	// The rows of lists in this frame and the last, which no tooltip covers.
 	rows, last_rows: [dynamic]u32,
+	// The passing lines shown in this frame and the last (line_passes).
+	lines, last_lines: [dynamic]rawptr,
 	// Whether a text field has the focus this frame, and whether SDL's text input
 	// is on.
 	text_field:  bool,
@@ -299,6 +301,8 @@ focus_frame_begin :: proc() {
 	clear(&ui.order)
 	ui.last_rows, ui.rows = ui.rows, ui.last_rows
 	clear(&ui.rows)
+	ui.last_lines, ui.lines = ui.lines, ui.last_lines
+	clear(&ui.lines)
 	step := 0
 	if suggest_takes_tab() {
 		step = 0

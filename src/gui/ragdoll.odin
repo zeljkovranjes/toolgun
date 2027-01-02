@@ -888,6 +888,10 @@ ragdoll_header :: proc() {
 		work_status(problem, .Error)
 	case s.writing != nil:
 		work_status("Saving…")
+	case s.fitted && s.fit_error != "":
+		// Of a file that did not open: the ragdoll shown is another's.
+		work_status(s.fit_error, .Error)
+		line_passes(&s.fit_error)
 	case:
 		work_status(ragdoll_blocked(), s.fit_error != "" ? .Error : .None)
 	}

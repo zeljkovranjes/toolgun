@@ -490,6 +490,9 @@ gibs_main :: proc() {
 				glyph(.Error)
 				banner_body("gibs-open-error", s.open_error)
 			}
+			if s.opened != nil {
+				line_passes(&s.open_error)
+			}
 		}
 		if s.opened == nil && s.opening == nil {
 			if row, shown := model_list_main(.Gibs, s.path, true); !shown {

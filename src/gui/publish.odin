@@ -1050,6 +1050,9 @@ publish_model_section :: proc() {
 	s := &app.publish
 	if s.error != "" {
 		publish_problem(s.error)
+		if s.opened != nil {
+			line_passes(&s.error)
+		}
 	}
 	if check := publish_check(); check != nil {
 		for p in check.problems {

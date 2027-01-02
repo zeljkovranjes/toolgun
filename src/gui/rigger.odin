@@ -1899,6 +1899,9 @@ character_page :: proc() {
 				rigger_read_file(s.path)
 			}
 		}
+		if s.wizard != nil && line_passes(&s.load_error) {
+			s.path = s.kept[0].path
+		}
 	}
 	w := s.wizard
 	if w != nil {

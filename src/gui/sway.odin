@@ -818,6 +818,9 @@ sway_header :: proc() {
 	switch {
 	case s.error != "":
 		work_status(s.error, .Error)
+		if s.opened != nil {
+			line_passes(&s.error)
+		}
 	case s.writing != nil:
 		work_status("Saving…")
 	case sway_blocked() == "" && s.outdated != "":

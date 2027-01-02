@@ -125,7 +125,7 @@ arm_clip_names :: proc(clips: []Arm_Named, model: string, allocator := context.a
 			stem = old
 		}
 		name := stem
-		for n := 2; lower(name) in taken; n += 1 {
+		for n := 2; taken[lower(name)]; n += 1 {
 			name = fmt.tprintf("%s_%d", stem, n)
 		}
 		taken[lower(name)] = true

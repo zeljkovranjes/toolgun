@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:path/filepath"
+import "core:slice"
 
 import sdl "vendor:sdl3"
 
@@ -47,7 +48,8 @@ main_content_width :: proc() -> f32 {
 	return workspace_width() - 2 * SPACE_4
 }
 
-// Whether a tool's list has room in a dock of its own beside the view.
+// Whether a tool's list has room in a dock of its own beside the view: from
+// 1,120 px (240 of list, 560 of view, 320 of settings).
 work_docks :: proc() -> bool {
 	return workspace_width() >= LIST_WIDTH + PANEL_WIDTH + 560
 }
@@ -348,6 +350,22 @@ work_tree_toggle :: proc() {
 
 work_status :: proc(message: string, level: Glyph = .None) {
 	ui.work.message, ui.work.level = message, level
+}
+
+// A line about a file that did not open, over another that is open still: it
+// goes with the next click or key, as what is done then is done to the other.
+// True as it goes. Call it after the line is drawn.
+line_passes :: proc(text: ^string) -> bool {
+	if text^ == "" {
+		return false
+	}
+	append(&ui.lines, raw_data(text^))
+	// The click that made the line does not take it away again.
+	if ui.inert || !(ui.released || len(ui.keys) > 0) || !slice.contains(ui.last_lines[:], rawptr(raw_data(text^))) {
+		return false
+	}
+	text^ = ""
+	return true
 }
 
 work_command :: proc(command: string) {

@@ -31,6 +31,8 @@ Act :: enum {
 	See_Mesh,
 	See_Bones,
 	See_Shapes,
+	Slice,
+	Edit_Clip,
 	Copy_Command,
 	Close,
 }
@@ -71,6 +73,8 @@ ACTS := [Act]Act_Info {
 	.See_Mesh = {"Show or hide the mesh", {0 = {sdl.K_M, {}}}, false},
 	.See_Bones = {"Show or hide the bones", {0 = {sdl.K_B, {}}}, false},
 	.See_Shapes = {"Show or hide the shapes", {0 = {sdl.K_S, {}}}, false},
+	.Slice = {"Cut with a line, or stop it", {0 = {sdl.K_S, {}}}, false},
+	.Edit_Clip = {"Edit the clip", {0 = {sdl.K_E, {}}}, false},
 	.Copy_Command = {"Copy the command that does the same", {0 = {sdl.K_C, CTRL + SHIFT}}, true},
 	.Close = {"Close what is open, or cancel", {0 = {sdl.K_ESCAPE, {}}}, true},
 }

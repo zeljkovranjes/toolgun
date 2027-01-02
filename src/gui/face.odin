@@ -591,6 +591,9 @@ face_main :: proc() {
 					glyph(.Error)
 					banner_body(side == FACE_SOURCE ? "face-source-error" : "face-target-error", s.open_error[side])
 				}
+				if s.opened[side] != nil {
+					line_passes(&s.open_error[side])
+				}
 			}
 		}
 		if face_none() {
