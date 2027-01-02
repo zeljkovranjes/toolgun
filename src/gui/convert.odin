@@ -46,6 +46,8 @@ Converter_State :: struct {
 	clips:      [dynamic]bool,
 	writing:    ^Job,
 	written:    ^Job,
+	// When that showed: a question, where files are in the way.
+	written_at: u64,
 	closed:     struct {
 		clips: bool,
 	},
@@ -196,7 +198,7 @@ converter_poll :: proc() {
 	}
 	if s.writing != nil && job_done(s.writing) {
 		job_drop(&s.written)
-		s.written, s.writing = s.writing, nil
+		s.written, s.writing, s.written_at = s.writing, nil, ui.last_frame
 		if session := converter_session(); s.written.ok && session != nil && s.written.converter.written.meshes > 0 {
 			project_model_wrote(s.written.converter.written.files[0], bones = len(session.source.skeleton.bones) > 0)
 		}
@@ -299,7 +301,8 @@ converter_clip_names :: proc(allocator := context.temp_allocator) -> []string {
 	return names[:]
 }
 
-converter_write_start :: proc(overwrite := false) {
+// replace names the files there that may be written over.
+converter_write_start :: proc(replace: []string = nil) {
 	s := &app.converter
 	if s.writing != nil || converter_blocked() != "" {
 		return
@@ -310,7 +313,7 @@ converter_write_start :: proc(overwrite := false) {
 		clips     = converter_clip_names(job_allocator(job)),
 		no_clips  = len(s.clips) > 0 && converter_clip_count() == 0,
 		animation_only = s.animation_only,
-		overwrite = overwrite,
+		replace   = job_strings(job, replace),
 	}
 	s.writing = job_go_reading(job, s.opened)
 	windows[.Converter].again = true
@@ -529,8 +532,14 @@ converter_result_banner :: proc() {
 	}
 	if result_notice("converter-result", job.ok, text, file, notes, saved = &job.saved) {
 		job_drop(&s.written)
-	} else if !job.ok && strings.has_suffix(job.error, " already exists.") && button("converter-replace", "Replace it") {
-		converter_write_start(overwrite = true)
+	} else if there := job.converter.written.existing; len(there) > 0 && job.converter.request.to == strings.trim_space(field_text(&s.output)) {
+		// Only what was named is replaced: another name is asked about again.
+		if button("converter-replace", len(there) > 1 ? fmt.tprintf("Replace all %d", len(there)) : "Replace it") && answer_counts(s.written_at) {
+			converter_write_start(there)
+		}
+		if hovered(clay.ID("converter-replace")) {
+			tooltip("What is there now is kept beside it as a .bak file.", .Regular)
+		}
 	}
 }
 

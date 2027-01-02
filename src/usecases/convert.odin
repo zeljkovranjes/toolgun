@@ -2,6 +2,7 @@ package usecases
 
 import "core:fmt"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 
@@ -220,7 +221,10 @@ Conversion_Request :: struct {
 	no_clips:  bool,
 	// The skeleton and the clips, without the meshes and what is on them.
 	animation_only: bool,
+	// Files that are there are written over, a copy of each kept: all of them,
+	// or only those named.
 	overwrite: bool,
+	replace:   []string,
 	dry_run:   bool,
 	// Counts the clips done. Stopped, what was done by then is kept where each
 	// clip is a file of its own; else nothing is written.
@@ -232,6 +236,8 @@ Conversion_Written :: struct {
 	// The main file first.
 	files:   []string,
 	written: bool,
+	// Nothing was written because of these, which are there already.
+	existing: []string,
 	bones, meshes, triangles, materials, morphs, clips, frames: int,
 	// What the new file does not have, and what else changed.
 	left:    []string,
@@ -363,15 +369,45 @@ convert_write :: proc(s: Services, session: ^Conversion, request: Conversion_Req
 		return {}, strings.clone("Stopped. Nothing was written.")
 	}
 	files := make([]string, len(outputs))
+	existing, old := make([dynamic]string), make([dynamic]string, context.temp_allocator)
 	for o, i in outputs {
 		files[i] = strings.clone(o.path)
-		if kind := s.files.kind(o.path); kind != .Missing && (!request.overwrite || kind != .File) {
-			return {}, fmt.aprintf("%s already exists.", o.path)
+		kind := s.files.kind(o.path)
+		switch {
+		case kind == .Missing:
+		case kind == .File && (request.overwrite || slice.contains(request.replace, o.path)):
+			append(&old, o.path)
+		case:
+			append(&existing, files[i])
 		}
+	}
+	switch len(existing) {
+	case 0:
+	case 1:
+		return {existing = existing[:]}, fmt.aprintf("%s already exists.", existing[0])
+	case:
+		return {existing = existing[:]}, fmt.aprintf("%s and %d more of the files already exist.", existing[0], len(existing) - 1)
+	}
+	stamp := backup_stamp()
+	copies := make([]string, len(old), context.temp_allocator)
+	for path, i in old {
+		copies[i] = backup_path(s, path, stamp)
+	}
+	switch len(old) {
+	case 0:
+	case 1:
+		append(&notes, fmt.aprintf("The %s that was there is kept as %s.", filepath.base(old[0]), filepath.base(copies[0])))
+	case:
+		append(&notes, fmt.aprintf("The %d files that were there are kept beside the new ones, as NAME.%s.bak.", len(old), stamp))
 	}
 	result.files, result.left, result.notes = files, left[:], notes[:]
 	if request.dry_run {
 		return
+	}
+	for path, i in old {
+		if !s.files.copy_file(path, copies[i]) {
+			return {}, fmt.aprintf("Could not copy %s to %s first. Nothing was written.", path, copies[i])
+		}
 	}
 	for o in outputs {
 		if !s.files.make_directory(filepath.dir(o.path)) || !s.files.write_file(o.path, o.data) {
