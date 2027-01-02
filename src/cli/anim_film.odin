@@ -47,7 +47,7 @@ anim_film_command :: proc(s: usecases.Services, args: []string) -> int {
 		width     = 1280,
 		height    = 720,
 		slow      = 4,
-		gif_bytes = 20_000_000,
+		most      = 20_000_000,
 	}
 	if _, marks := parsed.flags["marks"]; marks {
 		request.say = proc(f: domain.Anim_Finding, fps: f32, allocator: runtime.Allocator) -> string {
@@ -95,7 +95,7 @@ anim_film_command :: proc(s: usecases.Services, args: []string) -> int {
 		if !valid || !(most > 0 && most <= 1000) {
 			return usage_error("--max-mb takes megabytes, up to 1000")
 		}
-		request.gif_bytes = int(most * 1_000_000)
+		request.most = int(most * 1_000_000)
 	}
 	if text, has := parsed.flags["size"]; has {
 		width, _, height := strings.partition(text, "x")
@@ -138,12 +138,9 @@ anim_film_command :: proc(s: usecases.Services, args: []string) -> int {
 	files: jsondoc.Array
 	failed := false
 	for name in wanted {
-		made, said, clip_error := usecases.film_clip(s, film, name)
+		made, said, all := usecases.film_clip(s, film, name)
 		append(&notes, ..said)
-		if clip_error != "" {
-			failed = true
-			append(&notes, clip_error)
-		}
+		failed ||= !all
 		for f in made {
 			if !a.json {
 				fmt.printfln("%-5s %s  %dx%d, %d %s, %.1f MB%s", FILM_OUTPUTS[f.output], f.path, f.width, f.height, f.frames, f.output == .Sheet ? "stills" : "frames", f64(f.bytes) / 1_000_000, f.given != "" ? fmt.tprintf(" (to be small: %s)", f.given) : "")

@@ -814,9 +814,10 @@ High. --materials points the project's .vmat files at the tiered shader.
 anim film makes pictures of a model's clips (all, or those --clips names) without
 an editor, a window or a graphics card: CLIPS are files or folders with more of
 them. Each clip gets an mp4 (from the front and the side at real time, a loop three
-times, then --slow times slower), a sheet of stills with the time on each, and a GIF
-of at most --max-mb megabytes: to be that small it gives up colours, then frames,
-then size, and says so. The planks lie still, so a foot that slides is seen to. The
+times, then --slow times slower), a sheet of stills with the time on each, and a GIF.
+Neither mp4 nor GIF is over --max-mb megabytes: to be that small an mp4 gives up
+quality, then size, a GIF colours, then frames, then size, and it says so. When
+nothing fits it says that and exits 1. The planks lie still, so a foot that slides is seen to. The
 camera goes along with a clip that travels and shows how far it went. --marks draws
 what anim check finds: a ring at the bone and the finding, while it lasts. The mp4
 needs ffmpeg: toolgun mocap ffmpeg brings it, or put your own on the PATH.

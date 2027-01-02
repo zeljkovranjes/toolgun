@@ -38,8 +38,8 @@ Film_Request :: struct {
 	height:    int,
 	// How many times slower the second part of an mp4 plays; 1 for none.
 	slow:      f32,
-	// The most bytes a GIF may have.
-	gif_bytes: int,
+	// The most bytes an mp4 or a GIF may have.
+	most:      int,
 	// Says what the check finds in words: it is then drawn on the frames it
 	// lasts. nil draws none of it.
 	say:       proc(f: domain.Anim_Finding, fps: f32, allocator: runtime.Allocator) -> string,
@@ -53,7 +53,7 @@ Film_File :: struct {
 	frames:  int,
 	seconds: f32,
 	bytes:   int,
-	// What a GIF gave up to be small enough; "" for nothing.
+	// What it gave up to be small enough; "" for nothing.
 	given:   string,
 }
 
@@ -78,9 +78,9 @@ Film :: struct {
 	// The picture made last, and a panel of it before it is made smaller.
 	picture:      model.Image,
 	panel:        raster.Target,
-	// The video encoder; "" for none.
+	// The video encoder, "" for none, and what it makes an mp4 with.
 	ffmpeg:       string,
-	codec:        []string,
+	codec:        Film_Codec,
 	// File names taken, so that two clips never share one.
 	taken:        [dynamic]string,
 }
@@ -212,58 +212,48 @@ film_close :: proc(film: ^Film) {
 	film_resize(film, 0, 0, 0)
 }
 
-// Films one clip, by its name, and returns what was written. What it takes to
+// Films one clip, by its name, and returns what was written and what there is
+// to say; ok is false when a film asked for is not among it. What it takes to
 // do so is freed again.
-film_clip :: proc(s: Services, film: ^Film, name: string, allocator := context.allocator) -> (files: []Film_File, notes: []string, error: string) {
+film_clip :: proc(s: Services, film: ^Film, name: string, allocator := context.allocator) -> (files: []Film_File, notes: []string, ok: bool) {
 	arena: virtual.Arena
-	if virtual.arena_init_growing(&arena) != nil {
-		return nil, nil, "out of memory"
-	}
+	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
 	scratch := virtual.arena_allocator(&arena)
 	takes, _, take_error := anim_takes(s, film.session^, {name}, scratch, additive = true)
-	if take_error != "" {
-		return nil, nil, strings.clone(take_error, allocator)
-	}
 	list := make([dynamic]Film_File, allocator)
 	said := make([dynamic]string, allocator)
-	if len(takes) == 0 {
-		return nil, nil, fmt.aprintf("%s cannot be read", name, allocator = allocator)
+	if take_error != "" || len(takes) == 0 {
+		append(&said, take_error != "" ? strings.clone(take_error, allocator) : fmt.aprintf("%s cannot be read", name, allocator = allocator))
+		return nil, said[:], false
+	}
+	ok = true
+	// One that fails is no reason to go without the others.
+	add :: proc(list: ^[dynamic]Film_File, said: ^[dynamic]string, file: Film_File, error: string) -> bool {
+		if error != "" {
+			append(said, error)
+			return false
+		}
+		append(list, file)
+		return true
 	}
 	shot := shot_of(film, takes[0], scratch)
 	stem := film_name(film, name, allocator)
 	r := film.request
 	if .Mp4 in r.outputs && film.ffmpeg != "" {
 		if shot.seconds > 0 {
-			// An encoder that fails is no reason to go without the pictures.
-			file: Film_File
-			file, error = film_mp4(s, film, &shot, stem, allocator)
-			if error == "" {
-				append(&list, file)
-			}
+			ok &= add(&list, &said, film_mp4(s, film, &shot, stem, allocator))
 		} else {
 			append(&said, fmt.aprintf("%s is one frame: it has a sheet only", name, allocator = allocator))
 		}
 	}
 	if .Sheet in r.outputs {
-		file, sheet_error := film_sheet(s, film, &shot, stem, allocator)
-		if sheet_error != "" {
-			return list[:], said[:], sheet_error
-		}
-		append(&list, file)
+		ok &= add(&list, &said, film_sheet(s, film, &shot, stem, allocator))
 	}
 	if .Gif in r.outputs && shot.seconds > 0 {
-		file, note, gif_error := film_gif(s, film, &shot, stem, allocator)
-		if gif_error != "" {
-			return list[:], said[:], gif_error
-		}
-		if note != "" {
-			append(&said, note)
-		} else {
-			append(&list, file)
-		}
+		ok &= add(&list, &said, film_gif(s, film, &shot, stem, allocator))
 	}
-	return list[:], said[:], error
+	return list[:], said[:], ok
 }
 
 // MODEL-CLIP as a file may be named, and not as one before it is.
@@ -621,18 +611,22 @@ film_ffmpeg :: proc(s: Services) -> string {
 	return ""
 }
 
+// An encoder and the option and value of its good quality.
+@(private)
+Film_Codec :: struct {
+	name, quality, value: string,
+}
+
 // H.264 where this ffmpeg has it: some systems' has not.
 @(private = "file")
-film_codec :: proc(s: Services, ffmpeg: string) -> []string {
+film_codec :: proc(s: Services, ffmpeg: string) -> Film_Codec {
 	has := false
 	_, _ = s.processes.run({ffmpeg, "-hide_banner", "-encoders"}, "", {data = &has, procedure = proc(data: rawptr, line: string) {
 		if strings.contains(line, " libx264 ") {
 			(^bool)(data)^ = true
 		}
 	}}, nil)
-	@(static) h264 := [?]string{"-c:v", "libx264", "-crf", "18", "-preset", "medium"}
-	@(static) mpeg4 := [?]string{"-c:v", "mpeg4", "-q:v", "3"}
-	return has ? h264[:] : mpeg4[:]
+	return has ? {"libx264", "-crf", "18"} : {"mpeg4", "-q:v", "3"}
 }
 
 @(private = "file")
@@ -650,7 +644,7 @@ film_mp4 :: proc(s: Services, film: ^Film, shot: ^Shot, stem: string, allocator 
 	command := make([dynamic]string, context.temp_allocator)
 	append(&command, film.ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgba")
 	append(&command, "-video_size", fmt.tprintf("%dx%d", r.width, r.height), "-framerate", fmt.tprintf("%g", rate), "-i", "pipe:0")
-	append(&command, ..film.codec)
+	append(&command, "-c:v", film.codec.name, film.codec.quality, film.codec.value)
 	append(&command, "-pix_fmt", "yuv420p", "-movflags", "+faststart", file.path)
 	feed, start_error := s.processes.feed(command[:])
 	if start_error != "" {
@@ -690,7 +684,75 @@ film_mp4 :: proc(s: Services, film: ^Film, shot: ^Shot, stem: string, allocator 
 	file.seconds = f32(file.frames) / rate
 	entry, _ := s.files.stat(file.path, context.temp_allocator)
 	file.bytes = int(entry.size)
+	if file.bytes > r.most {
+		error = film_mp4_smaller(s, film, &file, rate, stem, allocator)
+	}
 	return
+}
+
+// The least bits a pixel of a frame is given before the picture is made
+// smaller instead.
+@(private = "file")
+FEWEST_BITS :: f32(.02)
+
+// Makes an mp4 again at the rate that fits, from itself: nothing is drawn
+// twice. Two passes put the bits where the picture moves.
+@(private = "file")
+film_mp4_smaller :: proc(s: Services, film: ^Film, file: ^Film_File, rate: f32, stem: string, allocator := context.allocator) -> (error: string) {
+	r := film.request
+	good := fmt.tprintf("%s.large.mp4", stem)
+	passes := fmt.tprintf("%s.pass", stem)
+	if !s.files.rename(file.path, good) {
+		return fmt.aprintf("cannot write %s", good, allocator = allocator)
+	}
+	defer {
+		s.files.remove_all(good)
+		s.files.remove_all(fmt.tprintf("%s-0.log", passes))
+		s.files.remove_all(fmt.tprintf("%s-0.log.mbtree", passes))
+	}
+	// Room for the file's own tables: some bytes a frame.
+	bits := (f32(r.most) * .97 - 24 * f32(file.frames)) * 8 / file.seconds
+	sizes := [?]f32{1, .75, .5, .35, .25}
+	for size, i in sizes {
+		width, height := int(f32(r.width) * size) / 2 * 2, int(f32(r.height) * size) / 2 * 2
+		if bits < 1000 || i < len(sizes) - 1 && bits < FEWEST_BITS * f32(width * height) * rate {
+			continue
+		}
+		for pass in 1 ..= 2 {
+			command := make([dynamic]string, context.temp_allocator)
+			append(&command, film.ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", good)
+			append(&command, "-vf", fmt.tprintf("scale=%d:%d", width, height), "-c:v", film.codec.name, "-b:v", fmt.tprintf("%d", int(bits)))
+			append(&command, "-pass", fmt.tprint(pass), "-passlogfile", passes, "-pix_fmt", "yuv420p")
+			if pass == 1 {
+				append(&command, "-f", "null", "-")
+			} else {
+				append(&command, "-movflags", "+faststart", file.path)
+			}
+			said := strings.builder_make(context.temp_allocator)
+			code, start_error := s.processes.run(command[:], "", {data = &said, procedure = proc(data: rawptr, line: string) {
+				b := (^strings.Builder)(data)
+				strings.write_string(b, line)
+				strings.write_byte(b, ' ')
+			}}, nil)
+			if code != 0 || start_error != "" {
+				s.files.remove_all(file.path)
+				return fmt.aprintf("ffmpeg could not write %s: %s%s", file.path, start_error, strings.to_string(said), allocator = allocator)
+			}
+		}
+		entry, _ := s.files.stat(file.path, context.temp_allocator)
+		if int(entry.size) > r.most {
+			continue
+		}
+		was := f32(file.bytes) * 8 / file.seconds
+		file.given = fmt.aprintf("%.2f Mbit/s, not %.2f", f32(entry.size) * 8 / file.seconds / 1_000_000, was / 1_000_000, allocator = allocator)
+		if size != 1 {
+			file.given = fmt.aprintf("%s; %dx%d, not %dx%d", file.given, width, height, r.width, r.height, allocator = allocator)
+		}
+		file.width, file.height, file.bytes = width, height, int(entry.size)
+		return ""
+	}
+	s.files.remove_all(file.path)
+	return fmt.aprintf("%s: no mp4 is small enough, even at a quarter of the size: give it more with --max-mb", filepath.base(file.path), allocator = allocator)
 }
 
 // ---- the sheet ----------------------------------------------------------------
@@ -771,12 +833,11 @@ GIF_WAYS := [?]Gif_Way {
 	{63, 10, .2},
 }
 
-// Plays the clip once at real time, over and over. note says so when it cannot
-// be made small enough.
+// Plays the clip once at real time, over and over.
 @(private = "file")
-film_gif :: proc(s: Services, film: ^Film, shot: ^Shot, stem: string, allocator := context.allocator) -> (file: Film_File, note, error: string) {
+film_gif :: proc(s: Services, film: ^Film, shot: ^Shot, stem: string, allocator := context.allocator) -> (file: Film_File, error: string) {
 	heap := runtime.heap_allocator()
-	limit := film.request.gif_bytes
+	limit := film.request.most
 	// Pictures from all over the clip, for the palettes.
 	samples: [12]model.Image
 	defer {
@@ -840,7 +901,7 @@ film_gif :: proc(s: Services, film: ^Film, shot: ^Shot, stem: string, allocator 
 		}
 		file = {.Gif, fmt.aprintf("%s.gif", stem, allocator = allocator), width, height, count, shot.seconds, len(gif.bytes), ""}
 		if !s.files.write_file(file.path, gif.bytes[:]) {
-			return {}, "", fmt.aprintf("cannot write %s", file.path, allocator = allocator)
+			return {}, fmt.aprintf("cannot write %s", file.path, allocator = allocator)
 		}
 		best := GIF_WAYS[0]
 		given := make([dynamic]string, context.temp_allocator)
@@ -856,6 +917,5 @@ film_gif :: proc(s: Services, film: ^Film, shot: ^Shot, stem: string, allocator 
 		file.given = strings.join(given[:], "; ", allocator)
 		return
 	}
-	note = fmt.aprintf("%s: no GIF is small enough, even at a fifth of the size: give it more with --max-mb, or a smaller --size", shot.take.clip.name, allocator = allocator)
-	return
+	return {}, fmt.aprintf("%s: no GIF is small enough, even at a fifth of the size: give it more with --max-mb", shot.take.clip.name, allocator = allocator)
 }
