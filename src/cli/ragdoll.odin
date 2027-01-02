@@ -61,7 +61,7 @@ ragdoll_command :: proc(s: usecases.Services, args: []string) -> int {
 			append(&changes, change)
 		}
 	}
-	parsed, error, ok := parse_arguments(rest[:], {"to", "mode", "reference", "density", "mass", "percentile", "surface", "lists", "engine"}, 1, {"capsules", "no-hitboxes", "keep-hitboxes", "compare", "no-backup", "dry-run", "json", "timing"})
+	parsed, error, ok := parse_arguments(rest[:], {"to", "mode", "reference", "density", "mass", "percentile", "surface", "lists", "engine"}, 1, {"capsules", "no-hitboxes", "keep-hitboxes", "compare", "no-backup", "dry-run", "json", "timing"}, others = {"edit", "hitbox", "add-hitbox", "remove-hitbox"})
 	if !ok {
 		return usage_error(error)
 	}

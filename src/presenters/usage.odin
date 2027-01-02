@@ -1,5 +1,6 @@
 package presenters
 
+import "core:slice"
 import "core:strings"
 
 // One command's part of the text `toolgun help` prints. That text is the only
@@ -59,6 +60,19 @@ usage_known :: proc(text, command: string) -> bool {
 		}
 	}
 	return false
+}
+
+// The commands, or the words that may follow one.
+usage_words :: proc(text, command: string, allocator := context.temp_allocator) -> []string {
+	entries, _ := usage_split(text)
+	words := make([dynamic]string, allocator)
+	for e in entries {
+		word := command == "" ? e.command : e.command == command ? e.sub : ""
+		if word != "" && !slice.contains(words[:], word) {
+			append(&words, word)
+		}
+	}
+	return words[:]
 }
 
 @(private = "file")

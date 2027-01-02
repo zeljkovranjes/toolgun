@@ -14,7 +14,7 @@ import "../usecases"
 
 // toolgun collide check MODEL.vmdl|FOLDER|PROJECT [--within CM] [--json]
 // [--engine DIR]: how far collision is off what is drawn; 1 when a model is
-// over the limit.
+// over the limit, 3 when it could not look.
 collide_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	parsed, error, ok := parse_arguments(args, {"within", "engine"}, 1, {"json"})
 	if !ok {
@@ -30,7 +30,7 @@ collide_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	domain.rig_cpu_count = os.get_processor_core_count()
 	report, check_error := usecases.collide_check(s, parsed.positional[0], within, engine_for(s, parsed))
 	if check_error != "" {
-		return failure(check_error)
+		return could_not_run(check_error)
 	}
 	if _, as_json := parsed.flags["json"]; as_json {
 		fmt.println(presenters.collide_json(report))
@@ -50,11 +50,12 @@ collide_check_command :: proc(s: usecases.Services, args: []string) -> int {
 }
 
 // toolgun collide fit MODEL [--to NEW.vmdl] [--within CM] [--max-hulls N]
-// [--keep WORD,...] [--surface NAME] [--no-backup] [--dry-run] [--json]
-// [--engine DIR]: hulls that follow the mesh in place of a model's collision.
+// [--keep WORD,...] [--force] [--surface NAME] [--no-backup] [--dry-run]
+// [--json] [--engine DIR]: hulls that follow the mesh in place of a model's
+// collision, unless that is within the limit already.
 // It is the LOD tool's collision, without levels.
 collide_fit_command :: proc(s: usecases.Services, args: []string) -> int {
-	parsed, error, ok := parse_arguments(args, {"to", "within", "max-hulls", "keep", "surface", "engine"}, 1, {"no-backup", "dry-run", "json"})
+	parsed, error, ok := parse_arguments(args, {"to", "within", "max-hulls", "keep", "surface", "engine"}, 1, {"force", "no-backup", "dry-run", "json"})
 	if !ok {
 		return usage_error(error)
 	}
@@ -80,6 +81,9 @@ collide_fit_command :: proc(s: usecases.Services, args: []string) -> int {
 	if options.collision.surface != "" && !slice.contains(domain.COLLISION_SURFACES[:], options.collision.surface) {
 		return usage_error(fmt.tprintf("unknown surface '%s': choose %s", options.collision.surface, strings.join(domain.COLLISION_SURFACES[:], ", ", context.temp_allocator)))
 	}
+	if missing := needs_to(s, parsed); missing != "" {
+		return failure(missing)
+	}
 	request: usecases.Lod_Write_Request
 	request.to = parsed.flags["to"]
 	_, request.dry_run = parsed.flags["dry-run"]
@@ -101,6 +105,12 @@ collide_fit_command :: proc(s: usecases.Services, args: []string) -> int {
 	}
 	if problem := usecases.lod_keep_problem(session, options.keep); problem != "" {
 		return failure(problem)
+	}
+	if _, force := parsed.flags["force"]; !force {
+		if now, over, known := usecases.lod_collision_now(session, options.within); known && !over {
+			fmt.println(as_json ? presenters.collide_fits_json(session, now) : presenters.collide_fits_text(session, now))
+			return EXIT_OK
+		}
 	}
 	result := usecases.lod_build(session, options)
 	written, write_error := usecases.lod_write(s, session, result, request, engine_path)

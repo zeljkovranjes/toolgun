@@ -82,7 +82,7 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 	engine := engine_for(s, parsed)
 	session, open_error := usecases.anim_duo_open(s, models, clips, {.A = parsed.flags["contract-a"], .B = parsed.flags["contract-b"]}, offset, said[:], engine)
 	if open_error != "" {
-		return failure(open_error)
+		return could_not_run(open_error)
 	}
 	pair := session.pair
 	mended: domain.Pair_Mended
@@ -104,7 +104,7 @@ anim_duo_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 			files, said_there, write_error := usecases.anim_write_clips(s, session.sides[side], {mended.clips[side]}, path, MENDED, overwrite, engine)
 			if write_error != "" {
-				return failure(write_error)
+				return could_not_run(write_error)
 			}
 			append(&written, ..files)
 			append(&notes, ..said_there)

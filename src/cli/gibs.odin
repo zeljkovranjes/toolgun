@@ -29,6 +29,9 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(parsed.positional) == 0 {
 		return usage_error("gibs needs a MODEL: a .vmdl, .fbx, .glb, .gltf, .obj or .dmx")
 	}
+	if problem := needs_to(s, parsed); problem != "" {
+		return failure(problem)
+	}
 	request: usecases.Gibs_Request
 	request.to = parsed.flags["to"]
 	_, request.dry_run = parsed.flags["dry-run"]
@@ -51,7 +54,7 @@ gibs_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 		}
 		if preset == nil {
-			return usage_error(fmt.tprintf("unknown preset '%s': choose %s", text, strings.join(list[:], ", ", context.temp_allocator)))
+			return usage_error(unknown_word("preset", text, list[:], every = true))
 		}
 	}
 	// A flag that reads wrong is told before the model is opened.

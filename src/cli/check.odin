@@ -11,10 +11,6 @@ import "../jsondoc"
 import "../presenters"
 import "../usecases"
 
-// The project could not be read at all (asset check's own exit code, apart
-// from finding problems).
-EXIT_CHECK_FAILED :: 3
-
 // toolgun check MODEL.vmdl --contract FILE.json [--engine DIR] [--json] [--all] [--fail-on LEVEL]
 // toolgun check [PATH] [--only KINDS] [--compile] [--compile-all]
 // [--fix KINDS|all] [--dry-run] [--yes] [--undo] [--quarantine-shared] [--json] [--all]
@@ -64,12 +60,13 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 			kind, known := ac.kind_from_name(w)
 			if !known {
 				names := make([dynamic]string, context.temp_allocator)
+				append(&names, "all")
 				for info, k in ac.KINDS {
 					if k < .Contract_Parameter {
 						append(&names, info.name)
 					}
 				}
-				return {}, false, fmt.tprintf("--%s: unknown kind '%s': choose all or %s", flag, w, strings.join(names[:], ", ", context.temp_allocator))
+				return {}, false, fmt.tprintf("--%s: %s", flag, unknown_word("kind", w, names[:], every = true))
 			}
 			set += {kind}
 		}
@@ -134,7 +131,7 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 		} else {
 			fmt.eprintfln("toolgun: %s", check_error)
 		}
-		return EXIT_CHECK_FAILED
+		return EXIT_NOT_RUN
 	}
 
 	if text, has := parsed.flags["fix"]; has {
@@ -184,7 +181,7 @@ check_command :: proc(s: usecases.Services, args: []string) -> int {
 		defer usecases.asset_check_free(&after)
 		if after_error != "" {
 			fmt.eprintfln("toolgun: %s", after_error)
-			return EXIT_CHECK_FAILED
+			return EXIT_NOT_RUN
 		}
 		print_report(&after, as_json, every)
 		return exit_for(after.findings, fail_on, never)

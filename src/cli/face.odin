@@ -24,7 +24,7 @@ face_command :: proc(s: usecases.Services, args: []string) -> int {
 	case "transfer":
 		return face_transfer_command(s, args[1:])
 	}
-	return usage_error(fmt.tprintf("unknown face command '%s'", args[0]))
+	return unknown_command(args[0])
 }
 
 face_shapes_command :: proc(s: usecases.Services, args: []string) -> int {

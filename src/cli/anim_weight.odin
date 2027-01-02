@@ -56,26 +56,26 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 	files := parsed.positional[:]
 	session, open_error := usecases.anim_open(s, files[0], files[1:], parsed.flags["contract"], engine)
 	if open_error != "" {
-		return failure(open_error)
+		return could_not_run(open_error)
 	}
 	loads := make([dynamic]domain.Anim_Load)
 	for text in parsed.repeated["load"] {
 		load, load_error := usecases.anim_load(session, text)
 		if load_error != "" {
-			return failure(load_error)
+			return could_not_run(load_error)
 		}
 		append(&loads, load)
 	}
 	takes, notes, take_error := usecases.anim_takes(s, session, only)
 	if take_error != "" {
-		return failure(take_error)
+		return could_not_run(take_error)
 	}
 	if len(takes) == 0 {
-		return failure(fmt.tprintf("%s has no clips to weigh", filepath.base(files[0])))
+		return could_not_run(fmt.tprintf("%s has no clips to weigh", filepath.base(files[0])))
 	}
 	body := session.body
 	if has_picture && !s.files.make_directory(picture) {
-		return failure(fmt.tprintf("cannot make the folder %s", picture))
+		return could_not_run(fmt.tprintf("cannot make the folder %s", picture))
 	}
 
 	list: jsondoc.Array
@@ -102,7 +102,7 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 				image := presenters.anim_weight_picture(body, take, report, result.changed ? &result.before : nil, context.temp_allocator)
 				name := fmt.aprintf("%s/%s_weight.png", picture, usecases.convert_file_name(take.clip.name))
 				if !s.files.write_file(name, texture.encode_png(image, allocator = context.temp_allocator, rgb = true)) {
-					return failure(fmt.tprintf("cannot write %s", name))
+					return could_not_run(fmt.tprintf("cannot write %s", name))
 				}
 				append(&pictures, name)
 			}
@@ -158,7 +158,7 @@ anim_weight_command :: proc(s: usecases.Services, args: []string) -> int {
 		write_error: string
 		written, said, write_error = usecases.anim_write_clips(s, session, made[:], to, usecases.ANIM_BALANCED, overwrite, engine)
 		if write_error != "" {
-			return failure(write_error)
+			return could_not_run(write_error)
 		}
 	}
 	// Out of balance is a warning at most.

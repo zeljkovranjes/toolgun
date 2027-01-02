@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -36,6 +37,11 @@ REACH_VALUES := [?]string {
 
 @(private = "file")
 REACH_SWITCHES := [?]string{"reach", "no-floor-contact"}
+
+@(private)
+reach_flags :: proc(allocator := context.temp_allocator) -> []string {
+	return slice.concatenate([][]string{REACH_VALUES[:], REACH_SWITCHES[:]}, allocator)
+}
 
 // The reach flags taken out of args (they go to apply_reach_flags), and the rest.
 take_reach_flags :: proc(args: []string) -> (rest: []string, reach: map[string]string) {

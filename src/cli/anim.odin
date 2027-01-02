@@ -25,7 +25,7 @@ anim_command :: proc(s: usecases.Services, args: []string) -> int {
 	case "weight":
 		return anim_weight_command(s, args[1:])
 	}
-	return usage_error(fmt.tprintf("unknown anim command '%s'", args[0]))
+	return unknown_command(args[0])
 }
 
 // toolgun anim check MODEL [CLIPS...] [--clips A,B] [--contract FILE]
@@ -59,18 +59,18 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	contract := strings.clone(parsed.flags["contract"])
 	session, open_error := usecases.anim_open(s, files[0], files[1:], contract, strings.clone(engine_for(s, parsed)))
 	if open_error != "" {
-		return failure(open_error)
+		return could_not_run(open_error)
 	}
 	takes, notes, take_error := usecases.anim_takes(s, session, only)
 	if take_error != "" {
-		return failure(take_error)
+		return could_not_run(take_error)
 	}
 	if len(takes) == 0 {
-		return failure(fmt.tprintf("%s has no clips to check", filepath.base(files[0])))
+		return could_not_run(fmt.tprintf("%s has no clips to check", filepath.base(files[0])))
 	}
 	if save {
 		if !s.files.write_file(session.contract, transmute([]byte)usecases.anim_contract_text(session, takes)) {
-			return failure(fmt.tprintf("cannot write %s", session.contract))
+			return could_not_run(fmt.tprintf("cannot write %s", session.contract))
 		}
 	}
 	found := usecases.anim_check_all(session, takes)

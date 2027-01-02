@@ -5,15 +5,19 @@ package main
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 
 import "../adapters"
+import "../domain"
 import "../presenters"
 import "../usecases"
 
 EXIT_OK :: 0
 EXIT_FAILURE :: 1
 EXIT_USAGE :: 2
+// A check that could not look: 1 is that it found something.
+EXIT_NOT_RUN :: 3
 
 USAGE :: `toolgun, a toolkit for s&box developers
 
@@ -199,7 +203,7 @@ Usage:
                           [--timing] [--engine DIR]
   toolgun collide check MODEL.vmdl|FOLDER|PROJECT [--within CM] [--json] [--engine DIR]
   toolgun collide fit MODEL [--to NEW.vmdl] [--within CM] [--max-hulls N] [--keep WORD,...]
-                          [--surface NAME] [--no-backup] [--dry-run] [--json] [--engine DIR]
+                          [--force] [--surface NAME] [--no-backup] [--dry-run] [--json] [--engine DIR]
   toolgun motionbricks clip FILE --to NEW.clip.json [--clip NAME] [--overwrite] [--engine DIR] (disabled)
   toolgun convert FILE --to NEW.fbx|.glb|.gltf|.bvh [--model MODEL.pmx] [--clips NAME,...]
                           [--animation-only] [--overwrite] [--dry-run] [--json]
@@ -275,7 +279,7 @@ else FACEPUNCH_ENGINE, Steam's, a running one, or one found by a search.
 For Source models, extract models/ and materials/ together and open the .mdl
 beside its .vvd and .dx90.vtx in rig or retarget.
 
-rig fits bones and a skin to a mesh. CREATURE is auto, quadruped, winged-humanoid,
+rig fits bones and a skin to a mesh. Without --to it only reports. CREATURE is auto, quadruped, winged-humanoid,
 bird (includes bats), dragon, spider, insect, snake (includes worms), generic or
 existing. Creature detection starts from mesh geometry without using the old
 skeleton. Existing instead edits the source hierarchy and joint locations, and
@@ -284,7 +288,8 @@ weights.
 A humanoid is stood up and turned to the front. If that goes wrong, --up keep
 leaves it as other programs show it, with +Y up, and --up AXIS stands it on
 another of those axes. --facing says which axis it then faces (+z leaves it).
---z-up writes FBX and OBJ with Z up. Use --add-bone head=horn then --point
+--z-up writes FBX and OBJ with Z up. A size no body has (over 4 m, under 10 cm) in a
+file that does not state its units is taken as another unit, which a note says. Use --add-bone head=horn then --point
 horn=X,Y,Z in centimetres after orientation. Templates save the editable tree
 relative to mesh bounds for reuse on similar bodies.
 
@@ -488,10 +493,13 @@ the library's JSON requests (inspectSource, inspectTarget, convert); mano retarg
 a MANO hand pose onto a rig's hand.
 
 character makes a mesh into a character that plays your clips: it rigs the mesh,
-copies a face from HEAD, captures the videos, puts every clip on the character with
-loops and footsteps, adds the ragdoll and sway, and checks each clip at the end
-(exit 1 when one has a fault). It is rig, face transfer, mocap, retarget convert,
-ragdoll, sway and anim check in a row: do a step again by hand when one goes wrong.
+copies a face from HEAD, adds the ragdoll, captures the videos, puts every clip on the
+character with loops and footsteps, adds sway, and checks each clip at the end
+(exit 1 when one has a fault, 3 when it could not finish). It is rig, face transfer,
+ragdoll, mocap, retarget convert, sway and anim check in a row. Without --profile a
+person is rigged as human-male and anything else as auto. All that can be looked at is
+looked at before the first step. When a step fails, what is done stays: mend what it
+names and run the same command again, and it goes on from that step.
 --dry-run prints the steps and what the licence of each model it uses allows.
 
 guide prints the order of work for a whole new creature or person, and what each
@@ -503,7 +511,7 @@ floor, limbs in each other or in the body (between frames too), loops that do no
 meet, and clips that begin or end in no other clip's pose. CLIPS are files or
 folders with more clips for the same skeleton. Limits follow the model's own size.
 A small fault is a warning, a clear one fails: exit 1 (--fail-on warning: both,
-never: neither).
+never: neither). Exit 3 is a model or clip that could not be read.
 --save-contract writes NAME.anim.json beside the model with the feet, hands and
 clips as found. Correct it there: "feet" and "hands" (bones), "weight_kg",
 "inside" (pairs of parts that may touch), "limits" (shake_mm, jolt_mm, slide_mm,
@@ -525,7 +533,8 @@ says so for the whole clip (b:hand-left=trunk for B's hand on A), which two bodi
 different sizes need. --fix brings hands back onto the other's surface and parts the
 bodies, smoothly, with the feet where they stand, into NAME_mended files beside the
 models (--to-a, --to-b; a model's own .vmdl adds the clip there, backed up first).
-What cannot be mended is named and left, and the exit is 1.
+What cannot be mended is named and left, and the exit is 1; it is 3 when it could
+not look or write.
 
 ragdoll fits physics bodies, joints and hitboxes to a rigged model (a VMDL, FBX,
 glTF/GLB or DMX) so it can ragdoll and take damage. Each body is a capsule (a box
@@ -565,11 +574,14 @@ front-left leg, leg-2-right, left claw, wing-right, antenna-left, tail. Hips and
 shoulders get cones, knees and other middle joints bend one way from straight, tails
 hang loose, and how far is measured from the rest pose and the model's own clips.
 --mass is the whole body's, else its size gives it. NAME.limbs.json beside the model
-tells a game each limb's name, role, side, bones, length, mass, gib part and bodies;
-ToolgunLimbs.cs, added to the project, reads it. --limbs-only writes only that list.
+tells a game each limb's name, role, side, bones, length, mass, gib part and bodies
+(its name is in lower case, as s&box asks for it); ToolgunLimbs.cs, added to the
+project, reads it. Cuts drawn or changed in Gibs stay: only a limb without one gets a
+new one. --limbs-only writes only that list.
 To correct a limb, write "limbs": {"BONE": {"name": "left claw", "role": "arm"}} into
 NAME.anim.json beside the model (roles: head, arm, leg, wing, antenna, tail, other) and
-run it again. The model is backed up once, and nothing is written when a step fails.
+run it again. The model and its cuts are backed up once, and nothing is written when a
+step fails.
 With --to, or for a mesh file, a new model is made and the original stays as it is.
 
 walk makes a walk for any model with legs: two, four, six, eight, an odd number, or
@@ -644,14 +656,16 @@ can get to, not inside the mesh or closed off by it), how much of the surface li
 farther than the limit outside every shape, and where the worst place is. The worst
 come first. --within sets the limit in centimetres; without it each model gets its
 own by its size (2 for an ordinary prop). It exits with 1 when a model is over the
-limit: a shape reaches farther, or over 1% of the surface is bare. Ragdolls are
-listed, not measured. collide fit makes convex hulls that stay within the limit: the
+limit: a shape reaches farther, or over 1% of the surface is bare; with 3 when it could
+not look. Ragdolls are listed, not measured. collide fit makes convex hulls that stay within the limit: the
 mesh is taken apart into its loose parts, hollow parts are cut until none is, and
 hulls are joined again where that takes in no open air. Each has at most 18 corners,
 as s&box moves the corners of hulls with many, and thin things get some thickness.
 --max-hulls (128) caps them; with too few the limit cannot be held, which is said.
 New hulls take the surface, tags and bone of the shapes they replace; those with a
-word of --keep in their name stay as they are. The model is backed up first; one with
+word of --keep in their name stay as they are, and so does the whole of a prefab one of
+them is in. Collision that is within the limit already is left alone, unless --force
+makes it anew. The model is backed up first; one with
 a ragdoll, joints or a skin is left alone. The same fit is lod --collision follow,
 with --within, --hulls and --keep.
 
@@ -883,7 +897,8 @@ touches the ground can only push, and off the ground the body falls at 9.81 m/s2
 its spin. It warns where more than a quarter of the weight is not carried (balance_weights
 in NAME.anim.json) or a fall is more than 3 m/s2 off (fall_mps2). A clip that never touches
 the ground is left out, and so is one whose ignore has both balance and fall. All it finds
-are warnings: it exits 1 for them only with --fail-on warning. --fix moves the trunk as little
+are warnings: it exits 1 for them only with --fail-on warning, and 3 when it could not
+look or write. --fix moves the trunk as little
 as it can until the weight is carried, over the whole clip at once: feet and hands on the
 ground stay, and a loop stays one. It writes new clips and changes none: to
 NAME_balanced beside the model, or --to a new .fbx, .glb, .gltf, .bvh or .dmx (one for each
@@ -973,7 +988,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		asked = args[1:]
 		if !presenters.usage_known(USAGE, args[1]) {
-			return usage_error(fmt.tprintf("unknown command '%s'", args[1]))
+			return usage_error(unknown_word("command", args[1], presenters.usage_words(USAGE, "")))
 		}
 		fmt.print(presenters.usage_of(USAGE, args[1], len(args) > 2 ? args[2] : ""))
 		return EXIT_OK
@@ -1031,7 +1046,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		case "stock":
 			return retarget_stock_command(s, args[2:])
 		}
-		return usage_error(fmt.tprintf("unknown retarget command '%s'", args[1]))
+		return unknown_command(args[1])
 	case "rig":
 		return rig_command(s, args[1:])
 	case "arm":
@@ -1070,7 +1085,7 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		case "fit":
 			return collide_fit_command(s, args[2:])
 		}
-		return usage_error(fmt.tprintf("unknown collide command '%s'", args[1]))
+		return unknown_command(args[1])
 	case "motionbricks":
 		return presenters.MOTIONBRICKS ? motionbricks_command(s, args[1:]) : usage_error(presenters.MOTIONBRICKS_DISABLED)
 	case "convert":
@@ -1109,9 +1124,9 @@ run :: proc(s: usecases.Services, args: []string) -> int {
 		case "move":
 			return project_move_command(s, args[2:])
 		}
-		return usage_error(fmt.tprintf("unknown project command '%s'", args[1]))
+		return unknown_command(args[1])
 	}
-	return usage_error(fmt.tprintf("unknown command '%s'", args[0]))
+	return usage_error(unknown_word("command", args[0], presenters.usage_words(USAGE, "")))
 }
 
 // The command line being run, for usage_error to say how its command is used.
@@ -1150,6 +1165,36 @@ failure :: proc(message: string) -> int {
 	return EXIT_FAILURE
 }
 
+// failure for the commands whose exit 1 is what they found.
+could_not_run :: proc(message: string) -> int {
+	fmt.eprintfln("toolgun: %s", message)
+	return EXIT_NOT_RUN
+}
+
+// What is said of a word that is none of a list, with the one it is nearest to;
+// every lists them all after it.
+unknown_word :: proc(what, word: string, among: []string, every := false) -> string {
+	near := domain.nearest_word(word, among)
+	hint := near == "" ? "" : fmt.tprintf(" Did you mean %s?", near)
+	list := every ? fmt.tprintf(" Choose from %s.", strings.join(among, ", ", context.temp_allocator)) : ""
+	return fmt.tprintf("unknown %s '%s'%s%s%s", what, word, hint != "" || every ? "." : "", hint, list)
+}
+
+// A word after a command that is none of its own.
+unknown_command :: proc(word: string) -> int {
+	return usage_error(unknown_word(fmt.tprintf("%s command", asked[0]), word, presenters.usage_words(USAGE, asked[0])))
+}
+
+// A mesh file is made into a new model, never written into; "" when the model
+// named can be.
+needs_to :: proc(s: usecases.Services, parsed: Arguments) -> string {
+	model := parsed.positional[0]
+	if parsed.flags["to"] != "" || strings.equal_fold(filepath.ext(model), ".vmdl") || s.files.kind(model) != .File {
+		return ""
+	}
+	return fmt.tprintf("%s is no s&box model: add --to NEW.vmdl for the model to make of it", filepath.base(model))
+}
+
 // A command's arguments: positionals in order and --name flags.
 Arguments :: struct {
 	positional: [dynamic]string,
@@ -1159,8 +1204,8 @@ Arguments :: struct {
 
 // Splits arguments, accepting the flags in allowed and at most max_positional
 // positionals. Flags take a value, as --name value or --name=value; switches
-// take none.
-parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, switches: []string = nil, repeatable: []string = nil) -> (parsed: Arguments, error: string, ok: bool) {
+// take none. others are flags the command has taken out of args itself.
+parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, switches: []string = nil, repeatable: []string = nil, others: []string = nil) -> (parsed: Arguments, error: string, ok: bool) {
 	parsed.positional.allocator = context.temp_allocator
 	parsed.flags.allocator = context.temp_allocator
 	parsed.repeated.allocator = context.temp_allocator
@@ -1184,7 +1229,13 @@ parse_arguments :: proc(args: []string, allowed: []string, max_positional: int, 
 		}
 		is_allowed ||= multiple
 		if !is_switch && !is_allowed {
-			return parsed, fmt.tprintf("unknown option --%s", name), false
+			known := make([dynamic]string, context.temp_allocator)
+			for list in ([4][]string{allowed, switches, repeatable, others}) {
+				for flag in list {
+					append(&known, fmt.tprintf("--%s", flag))
+				}
+			}
+			return parsed, unknown_word("option", fmt.tprintf("--%s", name), known[:]), false
 		}
 		if is_switch && separator != "" {
 			return parsed, fmt.tprintf("--%s takes no value", name), false

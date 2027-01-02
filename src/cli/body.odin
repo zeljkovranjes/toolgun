@@ -21,6 +21,11 @@ body_command :: proc(s: usecases.Services, args: []string) -> int {
 	if len(parsed.positional) == 0 {
 		return usage_error("body needs a MODEL: a .vmdl, .fbx, .glb, .gltf or .dmx")
 	}
+	if _, listing := parsed.flags["limbs-only"]; !listing {
+		if problem := needs_to(s, parsed); problem != "" {
+			return failure(problem)
+		}
+	}
 	request: usecases.Body_Request
 	request.to = parsed.flags["to"]
 	_, request.limbs_only = parsed.flags["limbs-only"]
