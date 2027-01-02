@@ -29,6 +29,10 @@ BAR_REACH :: 10
 scrolling: [dynamic]u32
 
 scroll_bars_begin :: proc() {
+	if scrolling == nil {
+		// For every window: the one that draws first can be closed before others.
+		scrolling.allocator = windows[.Main].ctx.allocator
+	}
 	clear(&scrolling)
 	clay.scrolling = &scrolling
 }
