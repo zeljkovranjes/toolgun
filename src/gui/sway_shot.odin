@@ -84,7 +84,7 @@ sway_shot_start :: proc() {
 }
 
 sway_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Sway && sway_shot.phase < 2
+	return shot.path != "" && shot.asked == .Sway && sway_shot.phase < 2
 }
 
 // Moves the shot on once the model is read.

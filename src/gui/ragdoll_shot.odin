@@ -98,7 +98,7 @@ ragdoll_shot_start :: proc() {
 }
 
 ragdoll_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Ragdoll && ragdoll_shot.phase < 2
+	return shot.path != "" && shot.asked == .Ragdoll && ragdoll_shot.phase < 2
 }
 
 // Moves the shot on once the model is read.

@@ -632,7 +632,7 @@ converter_shot_start :: proc() {
 
 @(private = "file")
 converter_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Converter && converter_shot.phase < 2
+	return shot.path != "" && shot.asked == .Converter && converter_shot.phase < 2
 }
 
 @(private = "file")

@@ -31,6 +31,9 @@ Shot :: struct {
 	// retargeter's source and target files, and a VMDL to add clips to, opened
 	// at start, and the side the preview and mapping show (the last opened by default).
 	window: Window,
+	// The window --window named: what is set up for its picture is not done for
+	// another part of its tool that the input switches to.
+	asked:  Window,
 	source: string,
 	target: string,
 	output: string,
@@ -103,6 +106,7 @@ shot_parse :: proc(args: []string) {
 			if link, known := presenters.tool_window_link(value); known && presenters.tool_listed(link.tool) {
 				shot.window = TOOL_WINDOW[link.part.? or_else presenters.tool_first_part(link.tool)]
 			}
+			shot.asked = shot.window
 		case "--source":
 			shot.source = value
 		case "--target":

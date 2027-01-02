@@ -264,8 +264,9 @@ tool_parts_switch :: proc() {
 		// The keys go on in the choice, where they were.
 		windows[TOOL_WINDOW[parts[at]]].focus = clay.ID("tool-part", u32(at)).id
 	}
+	// Not for the one shown: the pointer rests on it after a click.
 	for part, i in parts {
-		if hovered(clay.ID("tool-part", u32(i))) {
+		if i != at && hovered(clay.ID("tool-part", u32(i))) {
 			tooltip(presenters.TOOL_PARTS[part].summary, .Regular)
 		}
 	}

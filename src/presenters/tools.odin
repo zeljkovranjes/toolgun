@@ -101,7 +101,7 @@ TOOLS := [Tool]Tool_Info {
 	},
 	.Weapon = {
 		name = "Weapon",
-		summary = "Turns a weapon model (FBX, GLB or glTF) into an s&box weapon: model, action graph, first-person viewmodel and prefabs held by the Citizen or the Human.",
+		summary = "Turns a weapon model (FBX, GLB or glTF) into an s&box weapon with its viewmodel, action graph and prefabs.",
 		key = "weapon_importer",
 		category = .Import,
 	},
@@ -206,7 +206,7 @@ TOOL_PARTS := [Tool_Part]Tool_Part_Info {
 	.Lod = {tool = .Lod, key = "lod", window = "lod"},
 	.Gibs = {tool = .Gibs, key = "gibs", window = "gibs"},
 	.Asset_Check = {.Project_Check, "asset_check", "check", "Assets", "Asset check", "Finds missing, broken, stale, oversized, duplicate and unused assets in a project, and fixes them with an undo."},
-	.Shader_Quality = {.Project_Check, "shader_quality", "shader", "Shader quality", "Shader quality", "Finds what makes a shader expensive and gives it quality tiers that follow the video settings, measured in s&box."},
+	.Shader_Quality = {.Project_Check, "shader_quality", "shader", "Shaders", "Shader quality", "Finds what makes a shader expensive and gives it quality tiers that follow the video settings, measured in s&box."},
 	.Publish = {tool = .Publish, key = "publish", window = "publish"},
 	.Motion = {tool = .Motion, key = "motionbricks", window = "motion"},
 }
