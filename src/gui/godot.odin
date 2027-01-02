@@ -42,7 +42,7 @@ godot_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Godot, "toolgun · Godot importer", size, {720, 480}) {
+	if !window_open(.Godot, "toolgun · Import", size, {720, 480}) {
 		return
 	}
 	if windows[.Godot].focus == 0 {
@@ -92,8 +92,6 @@ godot_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 		return
 	}
 	#partial switch purpose {
-	case .Godot_File, .Godot_Folder:
-		godot_open_source(paths[0])
 	case .Godot_Output:
 		field_set(&s.output, paths[0])
 	}

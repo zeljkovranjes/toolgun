@@ -175,9 +175,11 @@ workbar :: proc(path: string = "") -> bool {
 		if work_tab("Rigger", false) {
 			tool_open(.Rigger)
 		}
-		if work_tab("Assets", app.screen == .Tools) {
+		if work_tab("Tools", app.screen == .Tools) {
 			show_main(.Tools)
 		}
+	} else {
+		tool_parts_switch()
 	}
 	crumb := path
 	if crumb == "" && ui.kind == .Main && app.screen != .Home && app.screen != .Tools {

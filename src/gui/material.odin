@@ -86,7 +86,7 @@ material_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Material, "toolgun · Material converter", size, {720, 480}) {
+	if !window_open(.Material, "toolgun · Convert", size, {720, 480}) {
 		return
 	}
 	if windows[.Material].focus == 0 {

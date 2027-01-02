@@ -99,7 +99,7 @@ material_shot_start :: proc() {
 }
 
 material_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Material && material_shot.phase < 2
+	return shot.path != "" && shot.asked == .Material && material_shot.phase < 2
 }
 
 // Moves the shot on once the sources are read.

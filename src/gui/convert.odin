@@ -70,7 +70,7 @@ converter_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Converter, "toolgun · File converter", size, {640, 440}) {
+	if !window_open(.Converter, "toolgun · Convert", size, {640, 440}) {
 		return
 	}
 	if windows[.Converter].focus == 0 {
@@ -632,7 +632,7 @@ converter_shot_start :: proc() {
 
 @(private = "file")
 converter_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Converter && converter_shot.phase < 2
+	return shot.path != "" && shot.asked == .Converter && converter_shot.phase < 2
 }
 
 @(private = "file")

@@ -139,7 +139,7 @@ ragdoll_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Ragdoll, "toolgun · Ragdoll and hitboxes", size, {720, 480}) {
+	if !window_open(.Ragdoll, "toolgun · Physics", size, {720, 480}) {
 		return
 	}
 	if windows[.Ragdoll].focus == 0 {

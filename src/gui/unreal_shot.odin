@@ -75,7 +75,7 @@ unreal_shot_start :: proc() {
 }
 
 unreal_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Unreal && unreal_shot.phase < 2
+	return shot.path != "" && shot.asked == .Unreal && unreal_shot.phase < 2
 }
 
 // Moves the shot on once the source is open: the choice made, then every
