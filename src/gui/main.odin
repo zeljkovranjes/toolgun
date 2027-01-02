@@ -306,6 +306,7 @@ window_close :: proc(kind: Window) {
 window_retire :: proc(w: ^Ui) {
 	kind := w.kind
 	context = w.ctx
+	w.closing = false
 	switch kind {
 	case .Main:
 	case .Retarget:
@@ -443,6 +444,9 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		if w.kind == .Motion && motion_close_held() {
 			return true
 		}
+		if w.kind != .Main && window_close_waits(w) {
+			return true
+		}
 		if w.kind != .Main || !toolgun_update_leave(false) {
 			window_close(w.kind)
 		}
@@ -470,6 +474,9 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 	case .KEY_DOWN:
 		if w.kind != .Main && event.key.key == sdl.K_W && mods_match(event.key.mod, CTRL) {
 			if w.kind == .Motion && motion_close_held() {
+				return true
+			}
+			if window_close_waits(w) {
 				return true
 			}
 			window_close(w.kind)
