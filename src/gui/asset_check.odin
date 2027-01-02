@@ -369,7 +369,8 @@ asset_check_in_sight :: proc() -> []int {
 }
 
 // What the blue button fixes: the ticked ones in sight, or without a tick all in
-// sight but the unused files. Those are put away only when asked for.
+// sight but files nothing uses, unused copies too. Those are put away only when
+// asked for.
 asset_check_fixable :: proc() -> (findings: []int, ticked: bool) {
 	s := &app.asset_check
 	all := asset_check_in_sight()
@@ -384,7 +385,7 @@ asset_check_fixable :: proc() -> (findings: []int, ticked: bool) {
 	}
 	report := asset_check_report()
 	for i in all {
-		if report.findings[i].kind != .Unused {
+		if fix := report.findings[i].fix; fix.kind != .Quarantine || len(fix.edits) > 0 {
 			append(&out, i)
 		}
 	}
