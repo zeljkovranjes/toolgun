@@ -488,6 +488,11 @@ hold_ask_add :: proc(s: Services, project, object: string, allocator := context.
 	return hold_ask_write(s, hold_folder(project, context.temp_allocator), object, " add", allocator)
 }
 
+// Asks the editor to put what it shows for a character into the movie.
+hold_ask_apply :: proc(s: Services, folder: string, allocator := context.allocator) -> (request: string, ok: bool) {
+	return hold_ask_write(s, filepath.dir(folder), filepath.base(folder), " apply", allocator)
+}
+
 @(private = "file")
 hold_ask_write :: proc(s: Services, folder, what, kind: string, allocator := context.allocator) -> (request: string, ok: bool) {
 	path := join({folder, "ask.txt"}, context.temp_allocator)
@@ -611,6 +616,17 @@ hold_model_roots :: proc(s: Services, folder, engine: string) -> []string {
 	return roots[:]
 }
 
+// s&box's own people come without a picture that is read here.
+@(private = "file")
+hold_skin_color :: proc(source: ^Retarget_Source) {
+	if len(source.textures) > 0 {
+		return
+	}
+	for &m in source.materials {
+		m.base_color = body_color(m.name) or_else m.base_color
+	}
+}
+
 // The meshes of the character and what it wears, those that can be read here.
 hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, progress: ^Progress = nil, allocator := context.allocator) -> []Retarget_Source {
 	roots := hold_model_roots(s, session.folder, engine)
@@ -622,6 +638,7 @@ hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, pr
 		if filepath.is_abs(name) {
 			// The animation's own file; one without a mesh has a stand-in.
 			if source, error := retarget_open(s, name, allocator, engine); error == "" {
+				hold_skin_color(&source)
 				append(&out, source)
 			}
 			continue
@@ -631,11 +648,7 @@ hold_models_read :: proc(s: Services, session: ^Hold_Session, engine: string, pr
 				if i == 0 && session.groups != 0 {
 					hold_body_shown(s, path, session.groups, &source, allocator)
 				}
-				if len(source.textures) == 0 {
-					for &m in source.materials {
-						m.base_color = body_color(m.name) or_else m.base_color
-					}
-				}
+				hold_skin_color(&source)
 				append(&out, source)
 			}
 			continue

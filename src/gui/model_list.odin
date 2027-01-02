@@ -550,6 +550,7 @@ model_thumb :: proc(row: domain.Project_Model_Row) {
 }
 
 // Takes the pictures that are ready and asks for those the rows in view miss.
+// After the rows: what they are called by lasts no longer than the frame.
 model_thumbs_poll :: proc() {
 	s := &model_thumbs[ui.kind]
 	if job := s.making; job != nil {
@@ -1084,7 +1085,7 @@ model_can_open :: proc(row: domain.Project_Model_Row) -> bool {
 model_list_draw :: proc(id: Model_List_Id, current: string, boxed := false) -> (picked: ^domain.Project_Model_Row) {
 	info, l := &MODEL_LISTS[id], &model_lists[id]
 	t := ui.theme
-	model_thumbs_poll()
+	defer model_thumbs_poll()
 	model_list_refresh(id)
 	rows, known := model_index_rows()
 	slot := u32(id)

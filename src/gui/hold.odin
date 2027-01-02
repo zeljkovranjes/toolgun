@@ -114,6 +114,8 @@ Hold_State :: struct {
 	// The item the hands were just kept for, and until when that is said.
 	kept:      int,
 	kept_till: u64,
+	// What is shown was put into the movie.
+	applied:   bool,
 	// The item that is worked on, and the one a file is being chosen for.
 	which:     int,
 	picking:   int,
@@ -492,6 +494,7 @@ hold_open :: proc(folder: string) {
 @(private = "file")
 hold_forget_steps :: proc() {
 	s := &app.hold
+	s.applied = false
 	hold_steps_clear(&s.undo)
 	hold_steps_clear(&s.redo)
 }
@@ -691,6 +694,8 @@ hold_changed :: proc(apart := false) {
 		hold_steps_clear(&s.redo)
 	}
 	s.changed, s.kept_till = apart ? 0 : now, 0
+	// What was saved or put into the movie is not this any more.
+	s.applied, s.saved = false, false
 	hold_put_text(&s.note, "")
 	if error := usecases.hold_document_save(app.services, session); error != "" {
 		hold_put_text(&s.error, error)
@@ -979,6 +984,9 @@ hold_poll :: proc() {
 		if folder != "" {
 			hold_ask(folder)
 		}
+	case .Applied:
+		s.applied = s.answer == ""
+		hold_put_text(&s.error, s.answer)
 	case .None, .Answered, .Added:
 	}
 	// What Movie Maker did meanwhile: another character, another motion,

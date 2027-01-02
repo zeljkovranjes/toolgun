@@ -128,23 +128,19 @@ hold_foot :: proc() {
 	if from_file && chosen && hold_result() != nil && level != .Error && field_text(&s.save) == "" {
 		work_status("Choose where it is saved.")
 	}
-	foot_state(busy = s.opening != nil || s.starting != nil || s.fitting != nil || s.preparing != nil || s.adding != nil || s.saving != nil || s.asked != "")
+	from_movie := chosen && !from_file && hold_result() != nil && !s.applied
+	foot_state(busy = s.applying || s.opening != nil || s.starting != nil || s.fitting != nil || s.preparing != nil || s.adding != nil || s.saving != nil || s.asked != "")
 	if marks > 0 && link("hold-next-mark", marks == 1 ? "Show it" : "Show the next one", size = SIZE_SMALL) {
 		hold_next_mark()
 	}
 	switch {
-	case from_file && !chosen:
-		if main_button("hold-choose", "From a file…", s.adding == nil) {
-			s.picking = 0
-			dialog_open_file(.Hold_Model)
-		}
-		act_tip(clay.ID("hold-choose"), .Open_Other, "Any model. You can also drop its file on the window")
-	case from_file && s.picks:
-		if main_button("hold-choose", "From a file…", s.adding == nil) {
-			dialog_open_file(.Hold_Model)
+	case from_movie:
+		// An older button in Movie Maker does not know it.
+		if main_button("hold-apply", "Apply to the movie", enabled = s.button == .Installed && s.live.pending && !s.applying) {
+			hold_put_text(&s.error, movie_apply(&s.link, s.folder) ? "" : "Cannot write into the project folder.")
 		}
 	case from_file:
-		if main_button("hold-save", "Save animation", enabled = hold_result() != nil && s.saving == nil && field_text(&s.save) != "") {
+		if main_button("hold-save", "Save animation", enabled = chosen && !s.picks && hold_result() != nil && s.saving == nil && field_text(&s.save) != "") {
 			hold_save()
 		}
 	}
@@ -360,7 +356,10 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 		return "Finding the hand places…", .None, 0
 	}
 	if session.item_path == "" {
-		return "", .Info, 0
+		return usecases.hold_from_file(session) ? "Choose what they hold." : "", .Info, 0
+	}
+	if s.applying {
+		return "Putting it into the movie…", .None, 0
 	}
 	if result == nil {
 		return "Working…", .None, 0
@@ -371,6 +370,8 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 		}
 	}
 	switch {
+	case s.applied:
+		return "It is in the movie. Save the movie in s&box.", .Success, marks
 	case sdl.GetTicks() < s.kept_till:
 		return fmt.tprintf("Kept for %s.", hold_item_name(s.kept)), .Success, marks
 	case marks == 1:
@@ -379,10 +380,31 @@ hold_step_text :: proc() -> (text: string, level: Glyph, marks: int) {
 		return fmt.tprintf("%d places are worth a look, marked yellow.", marks), .Warning, marks
 	case hold_chosen().item != nil && hold_chosen().item.what == .None && len(s.undo) < 2:
 		return "Choose what they do with it.", .Info, 0
+	case hold_too_short():
+		return "This animation is too short to do that in. Choose a longer one, or save it as it is.", .Info, 0
 	case usecases.hold_from_file(session):
 		return "Drag a hand or the item to change it, then save.", .Info, 0
 	}
-	return "Looks good? Press Apply in Movie Maker.", .Info, 0
+	return s.button != .Installed ? "Looks good? Press Apply in Movie Maker." : s.live.pending ? "Looks good? Then apply it." : "Waiting for s&box to show it.", .Info, 0
+}
+
+// Whether what they do with it found no room in the animation.
+@(private = "file")
+hold_too_short :: proc() -> bool {
+	c := hold_chosen()
+	if c.item == nil {
+		return false
+	}
+	#partial switch c.item.what {
+	case .None, .Carry, .Carry_Both:
+		return false
+	}
+	for b in hold_blocks() {
+		if b.kind == .Use {
+			return false
+		}
+	}
+	return hold_seconds() < 2
 }
 
 // Goes to the next place worth a look, from the last to the first again.
@@ -443,7 +465,10 @@ hold_character_panel :: proc() {
 			hold_start(job.hold.path, job.hold.clips[picked])
 		}
 	}
-	if s.root != "" {
+	// Every clip of a file that was looked at would be a row once more.
+	session := hold_session()
+	alone := session != nil && usecases.hold_from_file(session) && len(s.live.characters) == 0
+	if s.root != "" && !alone {
 		hold_characters_panel()
 	}
 }
@@ -459,10 +484,17 @@ HOLD_OWN := [?][2]string {
 @(private = "file")
 hold_picks_panel :: proc() {
 	s := &app.hold
-	model_thumbs_poll()
+	defer model_thumbs_poll()
 	if row() {
 		section_label("What do they hold?")
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+		if button("hold-choose", "From a file…", enabled = s.adding == nil) || s.adding == nil && act(.Open_Other) {
+			if hold_session().item_path == "" {
+				s.picking = 0
+			}
+			dialog_open_file(.Hold_Model)
+		}
+		act_tip(clay.ID("hold-choose"), .Open_Other, "Any model. You can also drop its file on the window")
 		if hold_session().item_path != "" && close_button("hold-picks-close") {
 			s.picks = false
 		}
