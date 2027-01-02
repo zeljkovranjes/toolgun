@@ -16,6 +16,8 @@ Glyph :: enum uintptr {
 	Info,
 	// A bare tick in the colour given, for a ticked box.
 	Check,
+	// Two strokes crossed, for what is closed or taken away.
+	Cross,
 	// A downward caret in the colour given, for a list that drops down.
 	Chevron,
 	// Dots around a ring, the brightest going round: something is under way.
@@ -354,6 +356,10 @@ draw_glyph :: proc(box: clay.BoundingBox, glyph: Glyph, color: clay.Color) {
 	case .Check:
 		line({c.x - r * 0.6, c.y}, {c.x - r * 0.15, c.y + r * 0.45}, stroke, fill)
 		line({c.x - r * 0.15, c.y + r * 0.45}, {c.x + r * 0.65, c.y - r * 0.45}, stroke, fill)
+	case .Cross:
+		r *= 0.7
+		line({c.x - r, c.y - r}, {c.x + r, c.y + r}, stroke, fill)
+		line({c.x - r, c.y + r}, {c.x + r, c.y - r}, stroke, fill)
 	case .Chevron:
 		w := max(1, math.round(r * 0.22))
 		line({c.x - r * 0.7, c.y - r * 0.3}, {c.x, c.y + r * 0.4}, w, fill)

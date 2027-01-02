@@ -453,7 +453,7 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 		w.pointer = {event.motion.x * w.density, event.motion.y * w.density}
 	case .MOUSE_BUTTON_DOWN:
 		if event.button.button == 1 {
-			w.down, w.pressed, w.double = true, true, event.button.clicks >= 2
+			w.down, w.pressed, w.double, w.keyed = true, true, event.button.clicks >= 2, false
 		} else if event.button.button == 3 {
 			w.right_down = true
 		}
@@ -472,6 +472,10 @@ handle_event :: proc(event: ^sdl.Event) -> (keep_running: bool) {
 			}
 			window_close(w.kind)
 			return true
+		}
+		switch event.key.key {
+		case sdl.K_TAB, sdl.K_UP, sdl.K_DOWN, sdl.K_LEFT, sdl.K_RIGHT, sdl.K_HOME, sdl.K_END:
+			w.keyed = true
 		}
 		append(&w.keys, Key{key = event.key.key, mod = event.key.mod})
 	case .TEXT_INPUT:
@@ -569,6 +573,8 @@ window_frame :: proc(w: ^Ui) {
 	workspace_frame(delta)
 	commands := clay.EndLayout(delta)
 	focus_frame_end()
+	pointer_shape_show()
+	seek_frame_end()
 	if !w.down {
 		w.scrubbing = 0
 	}

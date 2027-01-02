@@ -5,7 +5,6 @@ import "core:path/filepath"
 
 import sdl "vendor:sdl3"
 
-import "../presenters"
 import clay "../vendor/clay"
 
 // The interrupted state of a tool stays in its own SDL window. Tabs raise it
@@ -21,28 +20,43 @@ Workspace :: struct {
 	dock_width: f32,
 	dock_dragging: bool,
 	dock_origin: f32,
+	// The settings that scroll, for what is looked for in them.
+	side: clay.ElementId,
+	// foot_state has shown the message.
+	said: bool,
+	view_open, reset_view: bool,
 }
 
+// The room a page or a tool has: the main window's own list is beside it.
 workspace_width :: proc() -> f32 {
-	return ui.width / ui.scale - RAIL_WIDTH
+	return ui.width / ui.scale - (ui.kind == .Main ? SIDEBAR_WIDTH : 0)
 }
 
 main_content_width :: proc() -> f32 {
-	width := workspace_width()
-	return width - 2 * SPACE_4 - (width >= 840 && !ui.hide_tree ? SIDEBAR_WIDTH : 0)
+	return workspace_width() - 2 * SPACE_4
+}
+
+// Whether a tool's list has room in a dock of its own beside the view.
+work_docks :: proc() -> bool {
+	return workspace_width() >= LIST_WIDTH + PANEL_WIDTH + 400
 }
 
 // The viewport gets all spare space. Keep the chosen width even if the
 // window temporarily becomes too narrow to honour it.
 work_dock_width :: proc() -> f32 {
 	preferred := ui.work.dock_width
-	return clamp(preferred == 0 ? f32(390) : preferred, 320, clamp(workspace_width() - 324, 320, 640))
+	return clamp(preferred == 0 ? f32(PANEL_WIDTH) : preferred, PANEL_MIN, clamp(workspace_width() - 324, PANEL_MIN, 640))
 }
 
+// The edge of the settings: drag it, or double-click for the usual width.
+@(private = "file")
 work_dock_splitter :: proc() {
 	w := &ui.work
 	id := clay.ID("work-dock-split")
 	over := hovered(id)
+	if over || w.dock_dragging {
+		pointer_shape(.EW_RESIZE)
+	}
 	if over && ui.pressed {
 		w.dock_dragging = !ui.double
 		w.dock_origin = work_dock_width() + ui.pointer.x / ui.scale
@@ -53,15 +67,157 @@ work_dock_splitter :: proc() {
 	}
 	if w.dock_dragging {
 		if ui.down && !ui.inert {
-			w.dock_width = clamp(w.dock_origin - ui.pointer.x / ui.scale, 320, 640)
+			w.dock_width = clamp(w.dock_origin - ui.pointer.x / ui.scale, PANEL_MIN, 640)
 		} else {
 			w.dock_dragging = false
 		}
 	}
 	if clay.UI(id)({
 		layout = {sizing = {fixed(4), grow()}},
-		backgroundColor = over || w.dock_dragging ? ui.theme.accent : ui.theme.window_border,
+		backgroundColor = over || w.dock_dragging ? ui.theme.accent : ui.theme.background,
 	}) {}
+}
+
+// A tool's list, on the left. A list in it that scrolls by itself takes
+// scroll = false.
+list_panel :: proc(scroll := true) -> clay.ElementDeclaration {
+	d := clay.ElementDeclaration {
+		layout = {sizing = {fixed(LIST_WIDTH), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		backgroundColor = ui.theme.surface,
+	}
+	if scroll {
+		d.clip = {vertical = true, childOffset = clay.GetScrollOffset()}
+	}
+	return d
+}
+
+// A tool's settings, on the right: what scrolls is in side_scroll, and under
+// it side_foot holds what the tool is for, always in sight.
+@(deferred_none = clay._CloseElement)
+side_panel :: proc(id: string) -> bool {
+	work_dock_splitter()
+	clay._OpenElementWithId(clay.ID(id))
+	clay.ConfigureOpenElement({
+		layout = {sizing = {fixed(work_dock_width()), grow()}, layoutDirection = .TopToBottom},
+		backgroundColor = ui.theme.surface,
+	})
+	return true
+}
+
+@(deferred_none = clay._CloseElement)
+side_scroll :: proc(id: string) -> bool {
+	eid := clay.ID(id)
+	ui.work.side = eid
+	clay._OpenElementWithId(eid)
+	clay.ConfigureOpenElement({
+		layout = {sizing = {grow(), grow()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+	})
+	return true
+}
+
+@(deferred_none = clay._CloseElement)
+side_foot :: proc() -> bool {
+	clay._OpenElementWithId(clay.ID("side-foot"))
+	clay.ConfigureOpenElement({
+		layout = {sizing = {grow(), fit()}, padding = pad(SPACE_3, SPACE_3), childGap = pxu(SPACE_2), layoutDirection = .TopToBottom},
+		border = {color = ui.theme.border, width = {top = 1}},
+	})
+	return true
+}
+
+// What a tool says of its work (work_status): why its button is off, what runs
+// or what went wrong, in one place over the button.
+foot_state :: proc(busy := false) {
+	w := &ui.work
+	w.said = true
+	if w.message == "" {
+		return
+	}
+	if row(SPACE_2) {
+		switch {
+		case w.level != .None:
+			glyph(w.level, SIZE_SMALL)
+		case busy:
+			glyph(.Spinner, SIZE_SMALL)
+		}
+		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {
+			label(w.message, w.level == .None ? ui.theme.text_muted : ui.theme.text, SIZE_SMALL)
+		}
+	}
+}
+
+// The strip over a view, or under it.
+view_strip :: proc(bottom := false) -> clay.ElementDeclaration {
+	return {
+		layout = {sizing = {grow(), clay.SizingFit({min = px(STRIP_HEIGHT)})}, padding = pad(SPACE_2, SPACE_1), childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
+		backgroundColor = ui.theme.surface,
+	}
+}
+
+// What a view shows, in a menu at the end of its strip: the tool's own layers,
+// then what every view has. if view_menu() { the tool's layers }.
+@(deferred_out = view_menu_end)
+view_menu :: proc() -> (open: bool) {
+	w := &ui.work
+	if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
+	id, panel := clay.ID("view-menu"), clay.ID("view-menu-panel")
+	if w.view_open && (key_pressed(sdl.K_ESCAPE) || ui.pressed && !hovered(panel) && !hovered(id)) {
+		w.view_open = false
+	}
+	if dropdown_button(id, "View") {
+		w.view_open = !w.view_open
+	}
+	if !w.view_open {
+		return false
+	}
+	clay._OpenElementWithId(panel)
+	clay.ConfigureOpenElement(menu_panel(id, right = true))
+	return true
+}
+
+@(private = "file")
+view_menu_end :: proc(open: bool) {
+	if !open {
+		return
+	}
+	w := &ui.work
+	if check("view-wireframe", "Wireframe", &ui.wireframe) {
+		ui.again = true
+	}
+	if ui.kind == .Rigger || ui.kind == .Retarget && !app.retarget.duo.on {
+		_ = check("view-graphite", "Plain shading", &ui.graphite, hint = "One grey material in place of the model's own")
+	}
+	if button("view-reset", "Reset view") {
+		w.reset_view, w.view_open = true, false
+		ui.again = true
+	}
+	if hovered(clay.ID("view-reset")) {
+		tooltip("Home", .Regular)
+	}
+	clay._CloseElement()
+}
+
+// Whether the view is asked to go back to how it opened.
+view_reset_asked :: proc() -> bool {
+	asked := ui.work.reset_view || !ui.text_field && ui.work.editing == 0 && key_pressed(sdl.K_HOME, CTRL)
+	ui.work.reset_view = false
+	return asked
+}
+
+// A menu under what opens it, over everything else.
+menu_panel :: proc(opener: clay.ElementId, right := false) -> clay.ElementDeclaration {
+	t := ui.theme
+	return {
+		layout = {sizing = {fit(), fit()}, padding = pad(SPACE_2, SPACE_2), childGap = pxu(SPACE_1), layoutDirection = .TopToBottom},
+		floating = {
+			attachTo = .ElementWithId, parentId = opener.id, zIndex = 30, offset = {0, px(2)},
+			attachment = right ? {element = .RightTop, parent = .RightBottom} : {element = .LeftTop, parent = .LeftBottom},
+		},
+		backgroundColor = t.raised,
+		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
+		border = {color = t.border_strong, width = clay.BorderOutside(1)},
+	}
 }
 
 work_tree_toggle :: proc() {
@@ -94,37 +250,37 @@ workspace_frame :: proc(delta: f32) {
 		}
 	}
 	work_status("")
-	w.command = ""
-	tree, viewport := w.tree, w.viewport
+	w.command, w.said = "", false
+	tree := w.tree
 	modal := ui.kind == .Main && (app.setup.open || app.update.open) ||
 	         ui.kind == .Retarget && (clip_editor_shown() || smartport_shown() || mocap_panel.open || actionmesh_panel.open) ||
 	         ui.kind == .Arm && (arm_mapping_shown() || arm_preview_shown())
+	if !modal {
+		finder_keys()
+	}
 	if clay.UI(clay.ID("workstation"))({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
 		if ui.kind == .Main {
-			ui.inert = modal || app.self_update.open
-			project_bar()
+			ui.inert = modal || app.self_update.open || finder_shown()
+			project_moving()
 		}
-		if clay.UI()({layout = {sizing = {grow(), grow()}}}) {
-			ui.inert = modal
-			mode_rail()
-			w.tree = false
-			w.viewport = ui.kind == .Anim_Check || ui.kind == .Face || ui.kind == .Lod || ui.kind == .Gibs || ui.kind == .Ragdoll || ui.kind == .Sway || ui.kind == .Weapon || ui.kind == .Hold || ui.kind == .Send || ui.kind == .Arm && arm_preview_shown()
-			if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
-				window_content()
-			}
+		w.tree = false
+		ui.inert = finder_shown()
+		if clay.UI()({layout = {sizing = {grow(), grow()}, layoutDirection = .TopToBottom}}) {
+			window_content()
 		}
-		if ui.window != nil {
+		if ui.window != nil && w.message != "" && !w.said {
 			ui.inert = modal
 			work_footer()
 		}
 		ui.inert = false
+		finder_popup()
 	}
-	ui.again ||= tree != w.tree || viewport != w.viewport
+	ui.again ||= tree != w.tree
 	if w.editing != ui.focus {
 		w.editing = 0
 	}
 	// Commands and status can be strings in the current frame's scratch arena.
-	w.command, w.message, w.detail = "", "", ""
+	w.message, w.detail = "", ""
 }
 
 show_main :: proc(screen: Screen) {
@@ -136,115 +292,69 @@ show_main :: proc(screen: Screen) {
 	windows[.Main].again = true
 }
 
-@(private = "file")
-work_tab :: proc(name: string, current: bool) -> bool {
-	id := clay.ID(name, 0x746162)
-	focused := focusable(id)
-	t := ui.theme
-	v := control_motion(id, hovered(id), current)
-	if clay.UI(id)({
-		layout = {sizing = {fit(), grow()}, padding = pad(SPACE_3, 0), childAlignment = {y = .Center}},
-		backgroundColor = ux_blend(ux_blend(t.field, t.header, v.x), t.background, v.y),
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-		border = action_focus(focused),
-	}) {
-		label(name, current || hovered(id) ? t.text : t.text_muted, SIZE_BODY, current ? .Semibold : .Regular, .None)
-	}
-	if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-		focus_on(id)
-		return true
-	}
-	return false
-}
-
-@(deferred_none = clay._CloseElement)
-workbar :: proc(path: string = "") -> bool {
-	t := ui.theme
+// The bar at the top of a window: which tool it is and the way to another,
+// its parts, then what the tool opens (work_file) and, on the right, the
+// project. if workbar() { Open…, work_file, what else the tool can do }.
+@(deferred_none = workbar_end)
+workbar :: proc() -> bool {
 	clay._OpenElement()
 	clay.ConfigureOpenElement({
-		layout = {sizing = {grow(), fixed(WORKBAR_HEIGHT)}, padding = {0, pxu(SPACE_2), 0, 0}, childAlignment = {y = .Center}, childGap = pxu(SPACE_1)},
-		backgroundColor = t.surface,
+		layout = {sizing = {grow(), fixed(WORKBAR_HEIGHT)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}, childGap = pxu(SPACE_2)},
+		backgroundColor = ui.theme.background,
 	})
-	if ui.kind == .Main {
-		if work_tab("toolgun", app.screen != .Tools) {
-			show_main(.Home)
-		}
-		if work_tab("Retargeter", false) {
-			tool_open(.Retargeter)
-		}
-		if work_tab("Rigger", false) {
-			tool_open(.Rigger)
-		}
-		if work_tab("Tools", app.screen == .Tools) {
-			show_main(.Tools)
-		}
-	} else {
+	if ui.kind != .Main {
+		finder_button()
 		tool_parts_switch()
-	}
-	crumb := path
-	if crumb == "" && ui.kind == .Main && app.screen != .Home && app.screen != .Tools {
-		crumb = screen_name(app.screen)
-	}
-	eid := clay.ID("workspace-path")
-	if clay.UI(eid)({layout = {sizing = {grow(), grow()}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}}, clip = {horizontal = true}}) {
-		if crumb != "" {
-			width := element_width(eid) - 2 * px(SPACE_2)
-			if width > 0 {
-				label(elide(crumb, .Regular, pxu(SIZE_SMALL), width, from_start = true), t.text_muted, SIZE_SMALL, wrap = .None)
-			}
-			if hovered(eid) {
-				tooltip(crumb)
-			}
-		}
 	}
 	return true
 }
 
 @(private = "file")
-work_footer :: proc() {
+workbar_end :: proc() {
+	project_chip()
+	clay._CloseElement()
+}
+
+// What a tool has open, by its name; all of its path once the pointer rests on
+// it. Takes the room there is, so what follows is on the right.
+work_file :: proc(path: string, otherwise := "") {
 	t := ui.theme
+	eid := clay.ID("work-file")
+	if clay.UI(eid)({layout = {sizing = {grow(), grow()}, childAlignment = {y = .Center}}, clip = {horizontal = true}}) {
+		name := path != "" ? filepath.base(path) : otherwise
+		if room := element_width(eid); name != "" && room > 0 {
+			label(elide_middle(name, .Regular, pxu(SIZE_BODY), room), path != "" ? t.text : t.text_muted, wrap = .None)
+		}
+		if path != "" && hovered(eid) {
+			tooltip(path)
+		}
+	}
+}
+
+// What the main window does, or a tool without a foot says.
+@(private = "file")
+work_footer :: proc() {
 	w := &ui.work
 	if clay.UI(clay.ID("work-status"))({
 		layout = {sizing = {grow(), fixed(STATUS_HEIGHT)}, childAlignment = {y = .Center}, padding = pad(SPACE_3, 0), childGap = pxu(SPACE_2)},
+		backgroundColor = ui.theme.background,
 	}) {
-		if w.message != "" && w.level != .None {
+		if w.level != .None {
 			glyph(w.level, SIZE_SMALL)
-		} else if ui.busy {
-			if clay.UI()({layout = {sizing = {fixed(6), fixed(6)}}, backgroundColor = t.accent, cornerRadius = clay.CornerRadiusAll(px(3))}) {}
 		}
-		message := w.message
-		if message == "" && ui.dragging {
-			message = "Drop to open"
-		}
-		if message == "" && ui.kind == .Main {
-			if app.project.opening != nil {
-				message = fmt_tprint("Opening ", filepath.base(app.project.path), "…")
-			} else if app.setup.running != nil || app.update.running != nil {
-				message = "Updating s&box…"
-			} else if app.install.lookup != nil && !job_done(app.install.lookup) {
-				message = "Looking for s&box…"
-			} else if app.screen == .Home {
-				message = "Ctrl+O  Open project     Ctrl+N  New project"
-			}
-		}
-		status_text("work-operation", message, .Regular)
-		if w.detail != "" {
-			label(elide(w.detail, .Mono, pxu(SIZE_SMALL), ui.width * 0.30), t.text_muted, SIZE_SMALL, .Mono, .None)
-		}
-		if w.viewport && w.fps > 0 && show_stats && (ui.down || ui.again) {
-			label(fmt.tprintf("%d fps", w.fps), t.text_muted, SIZE_SMALL, .Mono, .None)
-		}
-		if engine, ok := app.engine.?; ok && ui.kind != .Main {
-			label(fmt_tprint("s&box ", presenters.version_text(engine)), t.text_muted, SIZE_SMALL, .Mono, .None)
-		}
-		if w.command != "" {
-			if link("work-copy", "Copy command", size = SIZE_SMALL, plain = true) {
-				copy_text(w.command)
-			}
-			if hovered(clay.ID("work-copy")) {
-				tooltip(w.command)
-			}
-		}
+		status_text("work-operation", w.message, .Regular)
+	}
+}
+
+// What the main window does by itself, for its foot.
+work_main_status :: proc() {
+	switch {
+	case app.project.opening != nil:
+		work_status(fmt_tprint("Opening ", filepath.base(app.project.path), "…"))
+	case app.setup.running != nil || app.update.running != nil:
+		work_status("Updating s&box…")
+	case app.install.lookup != nil && !job_done(app.install.lookup):
+		work_status("Looking for s&box…")
 	}
 }
 

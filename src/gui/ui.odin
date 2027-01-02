@@ -44,6 +44,18 @@ Ui :: struct {
 	motion, last_motion: map[u32]Control_Motion,
 	work:             Workspace,
 	hide_tree:        bool,
+	// Whether the last input was a key that moves the focus, which then shows.
+	keyed:            bool,
+	// The pointer's shape this frame asks for, and the one it has.
+	shape, shape_shown: sdl.SystemCursor,
+	// When the tooltip that is asked for was first asked for, and whether
+	// this frame asked for one.
+	tip_since:        u64,
+	tip_asked:        bool,
+	// What Esc closes: the innermost X of this frame and of the last.
+	closes, closes_last: u32,
+	// A setting picked in the search, until it is in sight.
+	seek:             Seek,
 	wireframe:        bool,
 	graphite:         bool,
 	scrubbing:        u32,
@@ -189,6 +201,12 @@ hovered :: proc(id: clay.ElementId) -> bool {
 // Moves the focus for Tab and Shift+Tab, through last frame's order.
 @(private)
 focus_frame_begin :: proc() {
+	ui.shape = .DEFAULT
+	if !ui.tip_asked {
+		ui.tip_since = 0
+	}
+	ui.tip_asked = false
+	ui.closes_last, ui.closes = ui.closes, 0
 	ui.last_motion, ui.motion = ui.motion, ui.last_motion
 	clear(&ui.motion)
 	ui.last_order, ui.order = ui.order, ui.last_order

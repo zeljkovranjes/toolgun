@@ -203,7 +203,6 @@ tool_is_open :: proc(tool: presenters.Tool) -> bool {
 	return tool_part_open(tool) != nil
 }
 
-@(private = "file")
 window_part :: proc(kind: Window) -> Maybe(presenters.Tool_Part) {
 	for k, part in TOOL_WINDOW {
 		if k == kind {

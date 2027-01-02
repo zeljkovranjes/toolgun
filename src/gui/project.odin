@@ -26,9 +26,11 @@ Project_State :: struct {
 	opened:  int,
 	// Of the last one counted: its folder, .sbproj and title.
 	directory, file, title: string,
-	// The list of the bar at the top, and whether the project comes from it.
+	// The list of the chip in each bar, the window it is open in, and whether
+	// the project comes from it.
 	switching: Choice_Menu,
-	switch_open, switched: bool,
+	chip_open, switched: bool,
+	chip_in: Window,
 	// The editor going from the last project to this one, and why it did not.
 	moving:  ^Job,
 	unmoved: string,
@@ -181,108 +183,8 @@ project_close :: proc() {
 	ui.again = true
 }
 
-PROJECT_BAR_HEIGHT :: 30
-
-// The bar over everything in the main window while a project is open: its
-// name, which leads to its page, and the way to another one.
-project_bar :: proc() {
-	s := &app.project
-	t := ui.theme
-	if s.path == "" {
-		return
-	}
-	name := s.shown != nil && s.shown.ok ? project_title(s.shown.project) : filepath.stem(s.path)
-	menu := min(f32(240), ui.width / ui.scale * 0.4)
-	failed := s.shown != nil && (!s.shown.ok || s.shown.project.error != "")
-	note, action := "", ""
-	held := s.moving != nil && sync.atomic_load(&s.moving.switching.held)
-	switch {
-	case held:
-		note, action = "Movie Maker has a change that is not applied.", "Close anyway"
-	case s.moving != nil && sync.atomic_load(&s.moving.switching.started):
-		note = "Starting s&box…"
-	case s.moving != nil && job_slow(s.moving, 500):
-		note, action = fmt_tprint("Closing ", s.moving.title, " in s&box…"), "Leave it open"
-		if s.moving.folder == project_directory() {
-			note, action = fmt_tprint("Opening ", s.moving.title, " again once s&box has closed…"), "Do not open"
-		}
-	case s.moving == nil:
-		note = s.unmoved
-	}
-	room := max(ui.width / ui.scale - menu - 150, 0)
-	if clay.UI(clay.ID("project-bar"))({
-		layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT)}, padding = {pxu(SPACE_3), pxu(SPACE_2), 0, 0}, childGap = pxu(SPACE_2), childAlignment = {y = .Center}},
-		backgroundColor = t.accent,
-	}) {
-		id := clay.ID("project-bar-name")
-		focused := focusable(id)
-		if clicked(id) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE)) {
-			focus_on(id)
-			go(.Project)
-		}
-		if clay.UI(id)({
-			layout = {sizing = {grow(), fixed(PROJECT_BAR_HEIGHT - 6)}, padding = pad(SPACE_1, 0), childGap = pxu(SPACE_1), childAlignment = {y = .Center}},
-			backgroundColor = hovered(id) ? t.accent_hover : t.accent,
-			cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-			border = action_focus(focused),
-			clip = {horizontal = true},
-		}) {
-			label(failed ? "Could not open:" : "Current project:", t.on_accent, SIZE_BODY, wrap = .None)
-			label(elide(name, .Semibold, pxu(SIZE_BODY), px(note != "" ? room * 0.4 : room)), t.on_accent, SIZE_BODY, .Semibold, .None)
-			if hovered(id) {
-				tooltip(s.path)
-			}
-		}
-		if note != "" {
-			note_id := clay.ID("project-bar-note")
-			if clay.UI(note_id)({}) {
-				label(elide(note, .Regular, pxu(SIZE_SMALL), px(max(room * 0.6 - (action != "" ? 110 : 0), 60))), t.on_accent, SIZE_SMALL, wrap = .None)
-				if hovered(note_id) {
-					tooltip(note, .Regular)
-				}
-			}
-			if action != "" && button("project-bar-stay", action) {
-				if held {
-					sync.atomic_store(&s.moving.switching.anyway, true)
-				} else {
-					job_drop(&s.moving)
-				}
-			}
-		}
-		project_switcher(menu)
-	}
-}
-
-// The recent projects, one from a file and none at all.
-@(private = "file")
-project_switcher :: proc(width: f32) {
-	s := &app.project
-	names := make([dynamic]string, context.temp_allocator)
-	folders := make([dynamic]string, context.temp_allocator)
-	paths := make([dynamic]string, context.temp_allocator)
-	if recent := app.projects.recent; recent != nil {
-		for r in recent.rows {
-			if r.path != s.path && r.error == "" {
-				append(&names, project_title(r))
-				append(&folders, filepath.base(filepath.dir(r.path)))
-				append(&paths, r.path)
-			}
-		}
-	}
-	append(&names, "Open another project…", "Close this project")
-	picked := -1
-	if !choice_menu(&s.switching, "project-switch", &s.switch_open, names[:], &picked, width, folders[:], "Switch project") {
-		return
-	}
-	switch picked {
-	case len(paths):
-		dialog_open_file(.Open_Project)
-	case len(paths) + 1:
-		project_close()
-	case:
-		s.switched = true
-		project_load(paths[picked])
-	}
+project_folder_name :: proc(path: string) -> string {
+	return filepath.base(filepath.dir(path))
 }
 
 // The .sbproj open in Toolgun; "" when none is.

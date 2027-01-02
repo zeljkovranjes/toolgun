@@ -1497,53 +1497,6 @@ radio :: proc(on: bool) {
 	}
 }
 
-// Buttons for one choice among a few; reports a change. Each is never narrower
-// than its label in the selected weight, so a row short of room cannot clip
-// one and choosing one does not shift the rest.
-segmented :: proc(id: string, choices: []string, selected: ^int, enabled := true) -> (changed: bool) {
-	t := ui.theme
-	if clay.UI()({
-		layout = {sizing = {fit(), fixed(CONTROL_HEIGHT)}, padding = {2, 2, 2, 2}, childGap = 2},
-		backgroundColor = t.background,
-		cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-	}) {
-		for choice, i in choices {
-			eid := clay.ID(id, u32(i))
-			focused := enabled && focusable(eid)
-			if enabled && (clicked(eid) || focused && (key_pressed(sdl.K_RETURN) || key_pressed(sdl.K_SPACE))) && selected^ != i {
-				focus_on(eid)
-				selected^ = i
-				changed = true
-			}
-			on := selected^ == i
-			if clay.UI(eid)({
-				layout = {sizing = {clay.SizingFit({min = segment_width(choice)}), grow()}, padding = pad(SPACE_2, 0), childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = action_fill(eid, on, {}, enabled),
-				cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-				border = action_focus(focused),
-			}) {
-				label(choice, !enabled ? t.disabled : (on ? t.on_accent : t.text_muted), SIZE_SMALL, on ? .Semibold : .Regular, .None)
-			}
-		}
-	}
-	return
-}
-
-// One choice's width in a segmented control.
-@(private = "file")
-segment_width :: proc(choice: string) -> f32 {
-	return math.ceil(text_width(choice, .Semibold, pxu(SIZE_SMALL))) + 2 * px(SPACE_2)
-}
-
-// The width a segmented control takes.
-segmented_width :: proc(choices: []string) -> f32 {
-	width := f32(4 + 2 * max(len(choices) - 1, 0))
-	for choice in choices {
-		width += segment_width(choice)
-	}
-	return width
-}
-
 @(private = "file")
 COPY_FOLDER_PROBLEM :: "To copy this target, browse to a folder inside your s&box project's Assets."
 
