@@ -52,9 +52,18 @@ anim_hold :: proc(skeleton: Skeleton, local, world: []Transform, goals: []Anim_G
 			bend := joints[1] - joints[0]
 			joints[1], joints[2] = two_bone_soft(joints[0], goal.at, bend + goal.pole * (.02 * total), lengths[0], lengths[1], 0)
 		} else {
-			// A straight row of joints has no side to fold to.
+			// A straight row of joints has no side to fold to. One that is bent
+			// is left as it is: its end may be at the goal already.
+			line := linalg.normalize0(joints[count - 1] - joints[0])
+			bend: f32
 			for i in 1 ..< count - 1 {
-				joints[i] += goal.pole * (.002 * total)
+				off := joints[i] - joints[0]
+				bend = max(bend, linalg.length(off - line * linalg.dot(off, line)))
+			}
+			if bend < .01 * total {
+				for i in 1 ..< count - 1 {
+					joints[i] += goal.pole * (.002 * total)
+				}
 			}
 			fabrik(joints[:count], lengths[:count - 1], goal.at, 64, 1e-5 * total)
 		}

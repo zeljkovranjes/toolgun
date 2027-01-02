@@ -70,6 +70,7 @@ build/toolgun collide fit ./my_cool_game/Assets/models/chair.vmdl
 
 `project check` exits with code 1 if it finds a project error. Run `toolgun --help` for all commands, or `toolgun COMMAND --help` for one.
 
+- `toolgun walk creature.vmdl --speed 1.5 --as both` adds a walk to any model with legs, as an animation and as a component that steps on real ground.
 - `toolgun gibs crate.vmdl --pieces-only` writes only the broken pieces and their materials.
 - `toolgun character MESH --clips FOLDER --to NEW.vmdl` rigs a mesh, puts your clips on it, adds a ragdoll and checks it all.
 - `toolgun guide creature` prints the order of work for a whole new creature, `guide person` for a person.

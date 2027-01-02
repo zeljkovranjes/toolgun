@@ -67,6 +67,9 @@ Anim_Foot :: struct {
 	chain: []int,
 	// The bone held: the heel's where the limb ends in a toe, else its last.
 	bone:  int,
+	// The foot itself where it is a bone apart from the leg (anim_join.odin);
+	// -1 where it is not.
+	loose: int,
 	// The skin it stands on, in Anim_Body.outline.
 	soles: []int,
 	// How high the bone is over the ground when it stands, which is all there
@@ -191,6 +194,7 @@ anim_body :: proc(skeleton, standing: Skeleton, meshes: []Mesh, profile: Body_Pr
 			body.ground = min(body.ground, linalg.dot(t.translation, up))
 		}
 	}
+	anim_loose_feet(&body, rest)
 	body.feet = anim_limb_ends(body, rest, .Leg)
 	body.hands = anim_limb_ends(body, rest, .Arm)
 	for foot in body.feet {
@@ -328,11 +332,15 @@ anim_limb_ends :: proc(body: Anim_Body, rest: []Transform, role: Limb_Role) -> [
 			slot  = limb.slot,
 			chain = bones[:last + 1],
 			bone  = bones[last],
+			loose = -1,
+		}
+		if at := limb.contact_bone; role == .Leg && at >= 0 && !slice.contains(bones, at) {
+			end.loose = at
 		}
 		soles := make([dynamic]int)
 		low := max(f32)
 		for p, k in body.outline {
-			if anim_below(body.skeleton, p.bone, end.bone) {
+			if anim_below(body.skeleton, p.bone, end.bone) || (end.loose >= 0 && anim_below(body.skeleton, p.bone, end.loose)) {
 				low = min(low, linalg.dot(p.rest, up))
 				append(&soles, k)
 			}
@@ -528,6 +536,17 @@ anim_find_stands :: proc(body: Anim_Body, take: ^Anim_Take) {
 	options := DEFAULT_FOOT_CONTACTS
 	options.uneven = take.rule.uneven
 	options.uneven_held = .2
+	// Times and speeds are a person's. Steps take as long as the root of the
+	// size says: what is a gap for one is a whole step of something small, and
+	// a giant's foot goes through the air as slowly for its size as a person's
+	// drags.
+	slow := math.sqrt(body.size * body.meters / 9.81) / .3
+	// Three frames are always filled: that is what one kicked frame takes out
+	// of a stand, and it is no footfall.
+	options.fill_gap *= clamp(slow, min(3 / (take.clip.fps * options.fill_gap), 1), 1)
+	options.toe_speed_scale /= max(slow, 1)
+	options.heel_speed /= max(slow, 1)
+	options.treadmill /= max(slow, 1)
 	found := detect_foot_contacts(body.skeleton, take.clip, body.profile, options, body.standing, context.temp_allocator)
 	for foot, i in body.feet {
 		for leg in found.legs {

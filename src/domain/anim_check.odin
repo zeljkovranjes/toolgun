@@ -440,10 +440,12 @@ anim_check_feet :: proc(body: Anim_Body, take: Anim_Take, limits: Anim_Limits, f
 					}
 				}
 			}
+			// A foot that is a bone apart from its leg turns by itself.
+			stands := foot.loose >= 0 ? foot.loose : foot.bone
 			turned, least, most: f32
 			twist_at := first
 			for f in first ..< last {
-				turned += anim_turn_about(take.world[(f + 1) * n + foot.bone].rotation * conj(take.world[f * n + foot.bone].rotation), up)
+				turned += anim_turn_about(take.world[(f + 1) * n + stands].rotation * conj(take.world[f * n + stands].rotation), up)
 				least, most = min(least, turned), max(most, turned)
 				if turned == least || turned == most {
 					twist_at = f + 1
