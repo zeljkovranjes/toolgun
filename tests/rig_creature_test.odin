@@ -65,9 +65,9 @@ creature_with_six_legs_faces_its_head :: proc(t: ^testing.T) {
 		{{19, 40, -48}, {6, 41, 6}}, {{-19, 40, -48}, {6, 41, 6}},
 	}
 	insect := [][2][3]f32{
-		{{0, 26, 10}, {11, 10, 22}}, {{0, 24, 42}, {9, 8, 12}}, {{0, 30, -50}, {24, 20, 42}},
-		{{44, 9, 30}, {38, 9, 2.5}}, {{-44, 9, 30}, {38, 9, 2.5}}, {{44, 9, 10}, {38, 9, 2.5}}, {{-44, 9, 10}, {38, 9, 2.5}},
-		{{44, 9, -12}, {38, 9, 2.5}}, {{-44, 9, -12}, {38, 9, 2.5}},
+		{{0, 26, 10}, {11, 10, 22}}, {{0, 24, 42}, {9, 8, 12}}, {{0, 34, -66}, {38, 27, 52}},
+		{{44, 9, 12}, {38, 9, 2.5}}, {{-44, 9, 12}, {38, 9, 2.5}}, {{44, 9, -6}, {38, 9, 2.5}}, {{-44, 9, -6}, {38, 9, 2.5}},
+		{{44, 9, -24}, {38, 9, 2.5}}, {{-44, 9, -24}, {38, 9, 2.5}},
 	}
 	for shape, which in ([2][][2][3]f32{grazer, insect}) {
 		for back in ([2]bool{false, true}) {
@@ -95,6 +95,23 @@ creature_with_six_legs_faces_its_head :: proc(t: ^testing.T) {
 			testing.expectf(t, low.y > 90 && high.y > low.y + 10 && head.y > high.y + 10 && head.y > 138 && head.z > 78 && head.z < 118, "neck %v %v, head %v", low, high, head)
 		}
 	}
+}
+
+// A tall bird with its weight in a tail of feathers: which end is its head is not
+// plain from its shape, so it faces as its file has it.
+@(test)
+creature_faces_as_its_file_says_when_in_doubt :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	c := character_of({
+		{{0, 120, 0}, {28, 30, 42}}, {{0, 165, 48}, {8, 42, 9}}, {{0, 208, 60}, {10, 10, 16}}, {{0, 204, 92}, {3, 4, 28}},
+		{{0, 128, -72}, {26, 6, 48}}, {{32, 122, -6}, {5, 16, 26}}, {{-32, 122, -6}, {5, 16, 26}},
+		{{14, 48, 2}, {5, 50, 5}}, {{-14, 48, 2}, {5, 50, 5}}, {{14, 3, 10}, {7, 4, 18}}, {{-14, 3, 10}, {7, 4, 18}},
+	})
+	domain.rig_creature_orient(c, .Bird, .Auto)
+	testing.expectf(t, c.meshes[0].vertices[13*16*3].z > 0, "its beak is at %v", c.meshes[0].vertices[13*16*3])
 }
 
 @(test)
