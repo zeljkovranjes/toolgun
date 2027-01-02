@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
-import "../domain"
 import "../jsondoc"
 import "../presenters"
 import "../usecases"
@@ -45,43 +44,33 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	case:
 		return usage_error(fmt.tprintf("--fail-on takes fault, warning or never, not '%s'", fail_on))
 	}
-	_, as_json := parsed.flags["json"]
 	_, save := parsed.flags["save-contract"]
 	_, prove := parsed.flags["prove"]
-	only: []string
-	if names, has := parsed.flags["clips"]; has {
-		only = strings.split(strings.clone(names), ",")
-	}
-	files := make([]string, len(parsed.positional))
-	for p, i in parsed.positional {
-		files[i] = strings.clone(p)
-	}
-	contract := strings.clone(parsed.flags["contract"])
-	session, open_error := usecases.anim_open(s, files[0], files[1:], contract, strings.clone(engine_for(s, parsed)))
+	a := anim_arguments(s, parsed)
+	session, open_error := usecases.anim_open(s, a.files[0], a.files[1:], parsed.flags["contract"], a.engine, new_contract = save)
 	if open_error != "" {
 		return failure(open_error)
 	}
-	takes, notes, take_error := usecases.anim_takes(s, session, only)
-	if take_error != "" {
-		return failure(take_error)
+	reader: usecases.Anim_Reader
+	if problem := anim_read_start(s, &reader, session, a); problem != "" {
+		return failure(problem)
 	}
-	if len(takes) == 0 {
-		return failure(fmt.tprintf("%s has no clips to check", filepath.base(files[0])))
+	defer usecases.anim_reader_end(&reader)
+	checked, proofs := usecases.anim_check_clips(&reader, prove)
+	if len(checked) == 0 {
+		return anim_none_read(a, session, reader, "check")
 	}
 	if save {
-		if !s.files.write_file(session.contract, transmute([]byte)usecases.anim_contract_text(session, takes)) {
-			return failure(fmt.tprintf("cannot write %s", session.contract))
+		if save_error := usecases.anim_contract_save(s, session, checked, a.engine); save_error != "" {
+			return failure(save_error)
 		}
 	}
-	found := usecases.anim_check_all(session, takes)
-	proofs: []domain.Anim_Proof
-	if prove {
-		proofs = domain.anim_prove(session.body, takes)
-	}
 	faults, warnings, blind := 0, 0, 0
-	for f in found {
-		faults += int(f.severity == .Fault)
-		warnings += int(f.severity == .Warning)
+	for c in checked {
+		for f in c.found {
+			faults += int(f.severity == .Fault)
+			warnings += int(f.severity == .Warning)
+		}
 	}
 	for p in proofs {
 		blind += int(p.tried && !p.found)
@@ -89,23 +78,24 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 	failed := fail_on != "never" && faults > 0 || fail_on == "warning" && warnings > 0
 	code := failed || blind > 0 ? EXIT_FAILURE : EXIT_OK
 
-	if as_json {
+	if a.json {
 		doc: jsondoc.Object
-		jsondoc.set(&doc, "model", files[0])
+		jsondoc.set(&doc, "model", a.files[0])
 		jsondoc.set(&doc, "contract", session.contract)
 		list: jsondoc.Array
 		clips: jsondoc.Array
-		for take in takes {
+		for c in checked {
 			about: jsondoc.Object
-			jsondoc.set(&about, "name", take.clip.name)
-			jsondoc.set(&about, "frames", jsondoc.Number(fmt.tprint(take.clip.frames)))
-			jsondoc.set(&about, "fps", jsondoc.Number(fmt.tprint(take.clip.fps)))
-			jsondoc.set(&about, "loops", take.loops)
+			jsondoc.set(&about, "name", c.name)
+			if c.file != "" {
+				jsondoc.set(&about, "file", c.file)
+			}
+			jsondoc.set(&about, "frames", jsondoc.Number(fmt.tprint(c.frames)))
+			jsondoc.set(&about, "fps", jsondoc.Number(fmt.tprint(c.fps)))
+			jsondoc.set(&about, "loops", c.loops)
 			append(&clips, about)
-			for f in found {
-				if f.clip == take.clip.name {
-					append(&list, presenters.anim_finding_json(f, take.clip.fps))
-				}
+			for f in c.found {
+				append(&list, presenters.anim_finding_json(f, c.fps))
 			}
 		}
 		jsondoc.set(&doc, "clips", clips)
@@ -124,37 +114,114 @@ anim_check_command :: proc(s: usecases.Services, args: []string) -> int {
 			}
 			jsondoc.set(&doc, "proof", tried)
 		}
+		jsondoc.set(&doc, "notes", anim_notes_json({session.notes, reader.notes[:], nil}))
 		fmt.println(jsondoc.to_string(doc))
-		return code
+		return anim_read_all(a, session, reader, code)
 	}
 
 	body := session.body
-	fmt.printfln("%s: %d feet, %d hands, %.1f kg, %.2f m tall%s", filepath.base(files[0]), len(body.feet), len(body.hands), body.kilos, body.profile.height * body.meters, session.found ? fmt.tprintf(", with %s", filepath.base(session.contract)) : "")
-	for take in takes {
+	fmt.printfln("%s: %d feet, %d hands, %.1f kg, %.2f m tall%s", filepath.base(a.files[0]), len(body.feet), len(body.hands), body.kilos, body.profile.height * body.meters, session.found ? fmt.tprintf(", with %s", filepath.base(session.contract)) : "")
+	for c in checked {
 		count := 0
-		for f in found {
-			count += int(f.clip == take.clip.name && f.severity == .Fault)
+		for f in c.found {
+			count += int(f.severity == .Fault)
 		}
-		fmt.printfln("%s %s (%.2f s%s)", count > 0 ? "FAIL" : "ok  ", take.clip.name, f32(take.clip.frames - 1) / take.clip.fps, take.loops ? ", loops" : "")
-		for f in found {
-			if f.clip == take.clip.name {
-				word := f.severity == .Fault ? "" : f.severity == .Warning ? "warning: " : "note: "
-				fmt.printfln("       %s%s", word, presenters.anim_finding_text(f, take.clip.fps))
-			}
+		fmt.printfln("%s %s (%.2f s%s)%s", count > 0 ? "FAIL" : "ok  ", c.name, f32(c.frames - 1) / c.fps, c.loops ? ", loops" : "", c.file != "" ? fmt.tprintf(" of %s", c.file) : "")
+		for f in c.found {
+			word := f.severity == .Fault ? "" : f.severity == .Warning ? "warning: " : "note: "
+			fmt.printfln("       %s%s", word, presenters.anim_finding_text(f, c.fps))
 		}
 	}
 	for p in proofs {
 		fmt.printfln("%s a made fault (%s)%s%s", !p.tried ? "--  " : p.found ? "ok  " : "FAIL", presenters.ANIM_KIND_NAMES[p.kind], p.tried ? fmt.tprintf(" in %s is ", p.clip) : ": no clip to make it in", !p.tried ? "" : p.found ? "found" : "NOT found")
 	}
-	for n in session.notes {
-		fmt.printfln("note: %s", n)
-	}
-	for n in notes {
-		fmt.printfln("note: %s", n)
-	}
+	anim_notes_print({session.notes, reader.notes[:], nil})
 	if save {
 		fmt.printfln("saved %s: correct it and check again", session.contract)
 	}
-	fmt.printfln("%d clips, %d faults, %d warnings", len(takes), faults, warnings)
-	return code
+	fmt.printfln("%d clips, %d faults, %d warnings", len(checked), faults, warnings)
+	return anim_read_all(a, session, reader, code)
+}
+
+// A model, the files with more clips, and the clips asked for: what the anim
+// commands read alike.
+Anim_Arguments :: struct {
+	files:  []string,
+	only:   []string,
+	engine: string,
+	json:   bool,
+}
+
+anim_arguments :: proc(s: usecases.Services, parsed: Arguments) -> (a: Anim_Arguments) {
+	_, a.json = parsed.flags["json"]
+	if names, has := parsed.flags["clips"]; has {
+		a.only = anim_clip_names(names)
+	}
+	a.files = make([]string, len(parsed.positional))
+	for p, i in parsed.positional {
+		a.files[i] = strings.clone(p)
+	}
+	a.engine = strings.clone(engine_for(s, parsed))
+	return
+}
+
+// The clips of "Walk, Run".
+anim_clip_names :: proc(text: string) -> []string {
+	names := strings.split(strings.clone(text), ",")
+	for &name in names {
+		name = strings.trim_space(name)
+	}
+	return names
+}
+
+// Starts reading the clips that are meant; making is what is put behind the
+// names of those the command makes.
+anim_read_start :: proc(s: usecases.Services, reader: ^usecases.Anim_Reader, session: usecases.Anim_Session, a: Anim_Arguments, making := "", additive := false) -> (problem: string) {
+	clips: []int
+	clips, problem = usecases.anim_chosen(session, a.only, making)
+	if problem == "" {
+		usecases.anim_reader_start(reader, s, session, clips, additive)
+	}
+	return
+}
+
+// When there was no clip to look at: why, as far as that is known.
+anim_none_read :: proc(a: Anim_Arguments, session: usecases.Anim_Session, reader: usecases.Anim_Reader, what: string) -> int {
+	for list in ([2][]string{session.notes, reader.notes[:]}) {
+		for n in list {
+			fmt.eprintfln("note: %s", n)
+		}
+	}
+	return failure(fmt.tprintf("%s has no clips to %s%s", filepath.base(len(a.files) == 2 ? a.files[1] : a.files[0]), what, len(reader.unread) > 0 ? " that can be read" : ""))
+}
+
+// The exit code of a command that has said what it found: a clip that was asked
+// for and could not be read is no pass.
+anim_read_all :: proc(a: Anim_Arguments, session: usecases.Anim_Session, reader: usecases.Anim_Reader, code: int) -> int {
+	if len(a.only) == 0 || len(reader.unread) == 0 {
+		return code
+	}
+	names := make([]string, len(reader.unread), context.temp_allocator)
+	for index, i in reader.unread {
+		names[i] = session.source.clips[index].name
+	}
+	return failure(fmt.tprintf("%s could not be read", strings.join(names, ", ", context.temp_allocator)))
+}
+
+anim_notes_json :: proc(lists: [3][]string) -> jsondoc.Array {
+	all: jsondoc.Array
+	for list in lists {
+		for n in list {
+			append(&all, n)
+		}
+	}
+	return all
+}
+
+anim_notes_print :: proc(lists: [3][]string) {
+	for list in lists {
+		for n in list {
+			fmt.printfln("note: %s", n)
+		}
+	}
 }

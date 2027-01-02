@@ -10,28 +10,6 @@ import "../jsondoc"
 import "../presenters"
 import "../usecases"
 
-// A model, the files with more clips, and the clips asked for: what the anim
-// commands read alike.
-Anim_Arguments :: struct {
-	files:  []string,
-	only:   []string,
-	engine: string,
-	json:   bool,
-}
-
-anim_arguments :: proc(s: usecases.Services, parsed: Arguments) -> (a: Anim_Arguments) {
-	_, a.json = parsed.flags["json"]
-	if names, has := parsed.flags["clips"]; has {
-		a.only = strings.split(strings.clone(names), ",")
-	}
-	a.files = make([]string, len(parsed.positional))
-	for p, i in parsed.positional {
-		a.files[i] = strings.clone(p)
-	}
-	a.engine = strings.clone(engine_for(s, parsed))
-	return
-}
-
 // toolgun anim events MODEL [CLIPS...] [--clips A,B] [--sound KIND=PATH,...]
 // [--write] [--json] [--engine DIR]: prints where a model's clips strike, and
 // writes it into the model when asked.
@@ -46,7 +24,7 @@ anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
 	sounds: usecases.Event_Sounds
 	if list, has := parsed.flags["sound"]; has {
 		for item in strings.split(strings.clone(list), ",") {
-			word, _, path := strings.partition(item, "=")
+			word, _, path := strings.partition(strings.trim_space(item), "=")
 			known := false
 			for name, kind in presenters.ANIM_EVENT_NAMES {
 				if name == word {
@@ -65,12 +43,15 @@ anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
 	if open_error != "" {
 		return failure(open_error)
 	}
-	heard, notes, find_error := usecases.anim_events_find(s, session, a.only)
-	if find_error != "" {
-		return failure(find_error)
+	reader: usecases.Anim_Reader
+	if problem := anim_read_start(s, &reader, session, a, additive = true); problem != "" {
+		return failure(problem)
 	}
+	defer usecases.anim_reader_end(&reader)
+	heard := usecases.anim_events_hear(&reader)
+	notes := reader.notes[:]
 	if len(heard) == 0 {
-		return failure(fmt.tprintf("%s has no clips to listen to", filepath.base(a.files[0])))
+		return anim_none_read(a, session, reader, "listen to")
 	}
 	written: usecases.Events_Write_Result
 	if write {
@@ -121,7 +102,7 @@ anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
 		}
 		jsondoc.set(&doc, "notes", anim_notes_json({session.notes, notes, written.notes}))
 		fmt.println(jsondoc.to_string(doc))
-		return EXIT_OK
+		return anim_read_all(a, session, reader, EXIT_OK)
 	}
 
 	for h in heard {
@@ -141,23 +122,5 @@ anim_events_command :: proc(s: usecases.Services, args: []string) -> int {
 		fmt.printfln("wrote %d events into %s%s", written.events, written.path, len(written.added) > 0 ? fmt.tprintf(", with the attachments %s", strings.join(written.added, ", ", context.temp_allocator)) : "")
 		fmt.printfln("backup: %s", written.backup)
 	}
-	return EXIT_OK
-}
-
-anim_notes_json :: proc(lists: [3][]string) -> jsondoc.Array {
-	all: jsondoc.Array
-	for list in lists {
-		for n in list {
-			append(&all, n)
-		}
-	}
-	return all
-}
-
-anim_notes_print :: proc(lists: [3][]string) {
-	for list in lists {
-		for n in list {
-			fmt.printfln("note: %s", n)
-		}
-	}
+	return anim_read_all(a, session, reader, EXIT_OK)
 }

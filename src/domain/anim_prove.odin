@@ -15,35 +15,31 @@ Anim_Proof :: struct {
 	found: bool,
 }
 
-anim_prove :: proc(body: Anim_Body, takes: []Anim_Take, allocator := context.allocator) -> []Anim_Proof {
-	proofs := make([dynamic]Anim_Proof, allocator)
-	for kind in ([?]Anim_Kind{.Shake, .Jolt, .Slide, .Float, .Floor, .Through, .Seam}) {
-		proof := Anim_Proof{kind = kind}
-		// The first clip the fault can be made in; one that has it already
-		// proves nothing.
-		for take in takes {
-			if take.clip.frames < 12 {
-				continue
-			}
-			before := anim_check(body, take, context.temp_allocator)
-			if anim_has(before, kind) {
-				continue
-			}
-			spoiled, ok := anim_spoil(body, take, kind)
-			if !ok {
-				continue
-			}
-			proof.tried, proof.clip = true, take.clip.name
-			again := anim_take(body, spoiled, take.loops, context.temp_allocator)
-			again.loops = take.loops
-			proof.found = anim_has(anim_check(body, again, context.temp_allocator), kind)
-			if proof.found {
-				break
-			}
-		}
-		append(&proofs, proof)
+// The faults that are made, none of them tried yet.
+anim_proofs :: proc(allocator := context.allocator) -> []Anim_Proof {
+	return slice.clone([]Anim_Proof{{kind = .Shake}, {kind = .Jolt}, {kind = .Slide}, {kind = .Float}, {kind = .Floor}, {kind = .Through}, {kind = .Seam}}, allocator)
+}
+
+// Makes in a take every fault that was not found in one before it. found is
+// what the check says of the take as it is: a fault it has already proves
+// nothing.
+anim_prove :: proc(body: Anim_Body, take: Anim_Take, found: []Anim_Finding, proofs: []Anim_Proof) {
+	if take.clip.frames < 12 {
+		return
 	}
-	return proofs[:]
+	for &proof in proofs {
+		if proof.found || anim_has(found, proof.kind) {
+			continue
+		}
+		spoiled, ok := anim_spoil(body, take, proof.kind)
+		if !ok {
+			continue
+		}
+		proof.tried, proof.clip = true, take.clip.name
+		again := anim_take(body, spoiled, take.loops, context.temp_allocator)
+		again.loops = take.loops
+		proof.found = anim_has(anim_check(body, again, context.temp_allocator), proof.kind)
+	}
 }
 
 @(private = "file")

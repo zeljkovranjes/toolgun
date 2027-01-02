@@ -32,16 +32,30 @@ Events_Write_Result :: struct {
 	notes:  []string,
 }
 
-// Finds the events of the clips named (all without names), additive ones too:
-// what they are added onto does not change when they strike.
+// Finds the events of the clips named (all without names).
 anim_events_find :: proc(s: Services, session: Anim_Session, only: []string, allocator := context.allocator) -> (heard: []Heard_Clip, notes: []string, error: string) {
-	takes: []domain.Anim_Take
-	takes, notes, error = anim_takes(s, session, only, allocator, additive = true)
-	heard = make([]Heard_Clip, len(takes), allocator)
-	for take, i in takes {
-		heard[i] = {take.clip.name, take.clip.frames, take.clip.fps, domain.anim_events(session.body, take, allocator)}
+	every := session
+	every.more = false
+	clips: []int
+	if clips, error = anim_chosen(every, only, allocator = allocator); error != "" {
+		return
 	}
-	return
+	reader: Anim_Reader
+	anim_reader_start(&reader, s, session, clips, additive = true, allocator = allocator)
+	defer anim_reader_end(&reader)
+	heard = anim_events_hear(&reader, allocator)
+	return heard, reader.notes[:], ""
+}
+
+// The events of a reader's clips. It reads additive ones too: what they are
+// added onto does not change when they strike.
+anim_events_hear :: proc(r: ^Anim_Reader, allocator := context.allocator) -> []Heard_Clip {
+	heard := make([dynamic]Heard_Clip, allocator)
+	for take in anim_next(r) {
+		context.temp_allocator = r.room
+		append(&heard, Heard_Clip{take.clip.name, take.clip.frames, take.clip.fps, domain.anim_events(r.session.body, take, allocator)})
+	}
+	return heard[:]
 }
 
 // Writes the events into the model's own VMDL, backed up first: a footstep for
@@ -72,6 +86,11 @@ anim_events_write :: proc(s: Services, session: Anim_Session, heard: []Heard_Cli
 	}
 
 	notes := make([dynamic]string)
+	for sound in sounds {
+		if sound != "" && resolve(s, source.roots, sound) == "" && resolve(s, source.roots, strings.concatenate({sound, "_c"}, context.temp_allocator)) == "" {
+			append(&notes, fmt.aprintf("%s is not in the project: nothing is heard until it is there", sound))
+		}
+	}
 	added := make([dynamic]vmdl.Attachment)
 	clips := make([dynamic]vmdl.Clip_Events)
 	biped := session.body.profile.kind == .Humanoid || len(session.body.feet) == 2
