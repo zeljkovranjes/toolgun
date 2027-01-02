@@ -7,6 +7,7 @@ import "core:unicode/utf8"
 
 import fs "vendor:fontstash"
 import sdl "vendor:sdl3"
+import stbtt "vendor:stb/truetype"
 
 import clay "../vendor/clay"
 
@@ -31,6 +32,9 @@ Glyphs :: struct {
 	height:     int,
 	rgba:       []u8,
 	generation: int,
+	// How many of CJK_FONTS were looked for, and those that were there.
+	cjk_tried:  int,
+	cjk:        [dynamic]int,
 }
 
 glyphs: Glyphs
@@ -45,18 +49,42 @@ text_init :: proc() {
 	for data, font in FONT_DATA {
 		glyphs.ids[font] = fs.AddFontMem(&glyphs.fonts, names[font], data, false)
 	}
-	// Japanese and Chinese names (MMD bones) from the system's CJK font,
-	// when it has one: too big to compile in.
-	for path in CJK_FONTS {
-		data, err := os.read_entire_file(path, context.allocator)
-		if err != nil {
+}
+
+// Japanese, Chinese and Korean names (MMD bones) from the system's own fonts:
+// too big to compile in, and read only when the first such name is shown. One
+// font may lack another's letters, so the next is read when one is missing.
+@(private = "file")
+cjk_ready :: proc(text: string) {
+	if glyphs.cjk_tried == len(CJK_FONTS) {
+		return
+	}
+	paths := CJK_FONTS
+	for i := 0; i < len(text); {
+		// From U+3000 to U+DFFF and from U+F000 on, by the first byte.
+		if b := text[i]; b < 0xe3 || b == 0xee || b >= 0xf0 {
+			i += 1
 			continue
 		}
-		cjk := fs.AddFontMem(&glyphs.fonts, "CJK", data, true)
-		for id in glyphs.ids {
-			fs.AddFallbackFont(&glyphs.fonts, id, cjk)
+		letter, size := utf8.decode_rune_in_string(text[i:])
+		i += size
+		has := false
+		for id in glyphs.cjk {
+			has ||= stbtt.FindGlyphIndex(&glyphs.fonts.fonts[id].info, letter) != 0
 		}
-		break
+		for !has && glyphs.cjk_tried < len(paths) {
+			data, err := os.read_entire_file(paths[glyphs.cjk_tried], context.allocator)
+			glyphs.cjk_tried += 1
+			if err != nil {
+				continue
+			}
+			cjk := fs.AddFontMem(&glyphs.fonts, "CJK", data, true)
+			append(&glyphs.cjk, cjk)
+			for id in glyphs.ids {
+				fs.AddFallbackFont(&glyphs.fonts, id, cjk)
+			}
+			has = stbtt.FindGlyphIndex(&glyphs.fonts.fonts[cjk].info, letter) != 0
+		}
 	}
 }
 
@@ -65,12 +93,19 @@ CJK_FONTS :: [?]string {
 	"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
 	"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 	"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
 	"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+	"/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
 	"C:/Windows/Fonts/YuGothR.ttc",
 	"C:/Windows/Fonts/meiryo.ttc",
 	"C:/Windows/Fonts/msgothic.ttc",
+	"C:/Windows/Fonts/msyh.ttc",
+	"C:/Windows/Fonts/malgun.ttf",
 	"/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
 	"/System/Library/Fonts/Hiragino Sans GB.ttc",
+	"/System/Library/Fonts/AppleSDGothicNeo.ttc",
+	"/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
 	"/Library/Fonts/Arial Unicode.ttf",
 }
 
@@ -96,6 +131,7 @@ set_font :: proc(font: u16, size: u16) {
 // The width of a run of text in device pixels.
 text_width :: proc(text: string, font: Font, size: u16) -> f32 {
 	context.allocator = windows[.Main].ctx.allocator
+	cjk_ready(text)
 	set_font(u16(font), size)
 	return fs.TextBounds(&glyphs.fonts, text)
 }
@@ -184,6 +220,7 @@ break_long_words :: proc(text: string, font: Font, size: u16, width: f32) -> str
 measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementConfig, user_data: rawptr) -> clay.Dimensions {
 	context = windows[.Main].ctx
 	s := string(text.chars[:text.length])
+	cjk_ready(s)
 	set_font(config.fontId, config.fontSize)
 	return {fs.TextBounds(&glyphs.fonts, s), f32(config.lineHeight)}
 }
