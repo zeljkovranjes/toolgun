@@ -44,7 +44,7 @@ unreal_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Unreal, "toolgun · Unreal importer", size, {720, 480}) {
+	if !window_open(.Unreal, "toolgun · Import", size, {720, 480}) {
 		return
 	}
 	if windows[.Unreal].focus == 0 {
@@ -114,8 +114,6 @@ unreal_dialog_answer :: proc(purpose: Dialog, paths: []string) {
 		return
 	}
 	#partial switch purpose {
-	case .Unreal_File, .Unreal_Folder:
-		unreal_open_source(paths[0])
 	case .Unreal_Output:
 		field_set(&s.output, paths[0])
 	case .Unreal_Mappings:

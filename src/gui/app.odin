@@ -44,6 +44,7 @@ App :: struct {
 	retarget:   Retarget_State,
 	rigger:     Rigger_State,
 	arm:        Arm_State,
+	anim_check: Anim_Check_State,
 	weapon:     Weapon_State,
 	hold:       Hold_State,
 	send:       Send_State,
@@ -136,7 +137,7 @@ app_busy :: proc() -> bool {
 		windows[shot.window].busy ||= model_thumbs_busy(shot.window)
 	}
 	for &w in windows {
-		if w.busy && (w.kind == .Main || w.window != nil) {
+		if w.busy && (w.kind == .Main || window_shown(&w)) {
 			return true
 		}
 	}
@@ -416,6 +417,8 @@ Dialog :: enum {
 	Arm_Output,
 	Arm_Project,
 	Arm_Weapon,
+	// Animation check: the model whose clips are checked.
+	Anim_Check_Model,
 	// The Weapon Importer's weapon file and project.
 	Weapon_File,
 	Hold_Project,
@@ -612,6 +615,8 @@ dialog_current :: proc(purpose: Dialog) -> (path: string, in_assets: bool) {
 		path = app.arm.custom[.Custom_Hands]
 	case .Arm_Output:
 		path = app.arm.existing
+	case .Anim_Check_Model:
+		path = app.anim_check.path
 	case .Weapon_File:
 		path = app.weapon.path
 	case .Ragdoll_Model:
@@ -704,10 +709,9 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 	@(static) weapon_file := [2]sdl.DialogFileFilter{{name = "Weapon (FBX, GLB or glTF)", pattern = "fbx;glb;gltf"}, {name = "All files", pattern = "*"}}
 	@(static) rigged := [2]sdl.DialogFileFilter{{name = "Rigged models (VMDL, FBX, glTF, GLB, DMX)", pattern = "vmdl;fbx;gltf;glb;vrm;dmx"}, {name = "All files", pattern = "*"}}
 	@(static) materials := [2]sdl.DialogFileFilter{{name = "Models, materials and textures (glTF, GLB, FBX, OBJ, Unity .mat, Unreal JSON, images)", pattern = "gltf;glb;fbx;obj;mtl;mat;json;png;jpg;jpeg;tga;psd;tif;tiff;dds;bmp;webp"}, {name = "All files", pattern = "*"}}
-	@(static) unity := [2]sdl.DialogFileFilter{{name = "Unity package (.unitypackage, split parts .001)", pattern = "unitypackage;001"}, {name = "All files", pattern = "*"}}
-	@(static) unreal := [2]sdl.DialogFileFilter{{name = "Unreal project or cooked game (.uproject, .pak, .utoc)", pattern = "uproject;pak;utoc"}, {name = "All files", pattern = "*"}}
+	// One for all three: the engine is found by what is picked.
+	@(static) import_sources := [2]sdl.DialogFileFilter{{name = "Unity package, Unreal or Godot project or game (.unitypackage, .001, .uproject, .pak, .utoc, project.godot, .pck, executable)", pattern = "unitypackage;001;uproject;pak;utoc;godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
 	@(static) usmap := [2]sdl.DialogFileFilter{{name = "Unreal mappings (.usmap)", pattern = "usmap"}, {name = "All files", pattern = "*"}}
-	@(static) godot := [2]sdl.DialogFileFilter{{name = "Godot project or exported game (project.godot, .pck, executable)", pattern = "godot;pck;exe;x86_64;arm64"}, {name = "All files", pattern = "*"}}
 	@(static) shaders := [2]sdl.DialogFileFilter{{name = "Slang, VFX and Shader Graph", pattern = "shader;slang;slangh;hlsl;fxc;shdrgrph;shdrfunc"}, {name = "All files", pattern = "*"}}
 	@(static) weapon_part := [1]sdl.DialogFileFilter{{name = "Model (FBX, GLB, glTF or VMDL)", pattern = "fbx;glb;gltf;vmdl"}}
 	@(static) sound := [1]sdl.DialogFileFilter{{name = "Sound (WAV, MP3, OGG or FLAC)", pattern = "wav;mp3;ogg;flac"}}
@@ -729,7 +733,7 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = weapon_file[:]
 	case .Weapon_Attachment, .Weapon_Attach_Lens:
 		filters = weapon_part[:]
-	case .Ragdoll_Model, .Sway_Model:
+	case .Ragdoll_Model, .Sway_Model, .Anim_Check_Model:
 		filters = rigged[:]
 	case .Hold_Animation:
 		filters = animation[:]
@@ -752,14 +756,10 @@ dialog_open_file :: proc(purpose: Dialog, many := false) {
 		filters = any_model[:]
 	case .Material_Sources:
 		filters = materials[:]
-	case .Unity_Package:
-		filters = unity[:]
-	case .Unreal_File:
-		filters = unreal[:]
+	case .Unity_Package, .Unreal_File, .Godot_File:
+		filters = import_sources[:]
 	case .Unreal_Mappings:
 		filters = usmap[:]
-	case .Godot_File:
-		filters = godot[:]
 	case .Shader_File:
 		filters = shaders[:]
 	case .Face_Source, .Face_Target:
@@ -911,6 +911,8 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		actionmesh_dialog_answer(answer.purpose, path)
 	case .Arm_Sources, .Arm_Target_Model, .Arm_Target_Hands, .Arm_Output, .Arm_Project, .Arm_Weapon:
 		arm_dialog_answer(answer.purpose, answer.paths)
+	case .Anim_Check_Model:
+		anim_check_open_file(path)
 	case .Weapon_File, .Weapon_Project, .Weapon_Picture, .Weapon_Clips, .Weapon_Attachment, .Weapon_Attach_Sound, .Weapon_Attach_Lens, .Weapon_Attach_Image, .Weapon_Attach_Ramp, .Weapon_Sound, .Weapon_Effect, .Weapon_Skin_Image, .Weapon_Skin_Folder:
 		weapon_dialog_answer(answer.purpose, answer.paths)
 	case .Hold_Project, .Hold_Animation, .Hold_Model, .Hold_Save:
@@ -937,11 +939,14 @@ dialog_deliver :: proc(w: ^Ui, answer: ^Dialog_Request) {
 		motion_prop_use(path)
 	case .Material_Sources, .Material_Folder, .Material_Output:
 		material_dialog_answer(answer.purpose, answer.paths)
-	case .Unity_Package, .Unity_Folder, .Unity_Output:
+	case .Unity_Package, .Unity_Folder, .Unreal_File, .Unreal_Folder, .Godot_File, .Godot_Folder:
+		// As if it was dropped: the part for its engine opens it.
+		tool_drops_give(w, answer.paths[:1])
+	case .Unity_Output:
 		unity_dialog_answer(answer.purpose, answer.paths)
-	case .Unreal_File, .Unreal_Folder, .Unreal_Output, .Unreal_Mappings, .Unreal_Engine:
+	case .Unreal_Output, .Unreal_Mappings, .Unreal_Engine:
 		unreal_dialog_answer(answer.purpose, answer.paths)
-	case .Godot_File, .Godot_Folder, .Godot_Output:
+	case .Godot_Output:
 		godot_dialog_answer(answer.purpose, answer.paths)
 	case .Asset_Check_Project, .Asset_Check_Model, .Asset_Check_Contract:
 		asset_check_dialog_answer(answer.purpose, path)
@@ -980,6 +985,9 @@ gui_settings_load :: proc() {
 	}
 	value, _, _ := jsondoc.parse(string(data), ui.ctx.allocator)
 	app.gui, _ = value.(jsondoc.Object)
+	if presenters.tools_carry_over(&app.gui, ui.ctx.allocator) {
+		gui_settings_save()
+	}
 }
 
 gui_setting :: proc(key: string) -> string {

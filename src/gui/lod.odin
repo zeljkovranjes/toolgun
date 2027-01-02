@@ -982,7 +982,7 @@ lod_collision_panel :: proc() {
 		case session != nil && session.bodies.shapes > 0:
 			muted(fmt.tprintf("The model keeps its own collision (%s).", presenters.plural(session.bodies.shapes, "shape", "shapes")), SIZE_SMALL)
 		case session != nil && session.skinned:
-			muted("For skinned meshes, use Ragdoll and hitboxes.", SIZE_SMALL)
+			muted("For skinned meshes, use Physics.", SIZE_SMALL)
 		case:
 			muted("No collision is made.", SIZE_SMALL)
 		}

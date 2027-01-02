@@ -69,7 +69,7 @@ godot_shot_start :: proc() {
 }
 
 godot_shot_pending :: proc() -> bool {
-	return shot.path != "" && shot.window == .Godot && godot_shot.phase < 2
+	return shot.path != "" && shot.asked == .Godot && godot_shot.phase < 2
 }
 
 // Moves the shot on once the source is open: the choice made, then every

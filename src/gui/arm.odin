@@ -119,7 +119,7 @@ arm_open_window :: proc() {
 	if shot.sized {
 		size = {shot.width, shot.height}
 	}
-	if !window_open(.Arm, "toolgun · Arm Retargeter", size, {720, 480}) {
+	if !window_open(.Arm, "toolgun · Retargeter", size, {720, 480}) {
 		return
 	}
 	if windows[.Arm].focus == 0 {
