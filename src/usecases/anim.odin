@@ -27,10 +27,10 @@ Anim_Session :: struct {
 ANIM_CONTRACT_EXTENSION :: ".anim.json"
 
 // Opens a model, its ragdoll for the weights, and the clips in extra files or
-// folders besides its own.
-anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path, engine_path: string, allocator := context.allocator) -> (session: Anim_Session, error: string) {
+// folders besides its own; images reads its textures as well, to draw it.
+anim_open :: proc(s: Services, path: string, clip_files: []string, contract_path, engine_path: string, allocator := context.allocator, images := false) -> (session: Anim_Session, error: string) {
 	context.allocator = allocator
-	opened, open_error := ragdoll_open(s, path, engine_path)
+	opened, open_error := ragdoll_open(s, path, engine_path, images = images)
 	if open_error != "" {
 		return {}, open_error
 	}
@@ -132,8 +132,10 @@ anim_add_clips :: proc(s: Services, source: ^Retarget_Source, path: string, note
 	return ""
 }
 
-// Loads the clips named (all without names), each worked out on the body.
-anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator := context.allocator) -> (takes: []domain.Anim_Take, notes: []string, error: string) {
+// Loads the clips named (all without names), each worked out on the body. A
+// clip that is added onto others is left out unless additive is set: then it is
+// taken as its file has it.
+anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator := context.allocator, additive := false) -> (takes: []domain.Anim_Take, notes: []string, error: string) {
 	context.allocator = allocator
 	list := make([dynamic]domain.Anim_Take)
 	said := make([dynamic]string)
@@ -151,7 +153,7 @@ anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator
 			continue
 		}
 		from := session.source.clip_sources[i]
-		if from.additive {
+		if from.additive && !additive {
 			append(&said, fmt.aprintf("%s is added onto other clips: not checked by itself", c.name))
 			continue
 		}
@@ -161,6 +163,9 @@ anim_takes :: proc(s: Services, session: Anim_Session, only: []string, allocator
 			continue
 		}
 		clip.name = c.name
+		if from.fps > 0 {
+			clip.fps = from.fps
+		}
 		if clip.fps <= 0 {
 			clip.fps = 30
 		}

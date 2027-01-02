@@ -70,7 +70,7 @@ clip_events :: proc(m: ^Clip_Markup, clip: domain.Clip, options: domain.Foot_Con
 // The model's attachment for a biped's left (side 0) or right foot, as the
 // Citizen names them (foot_L, foot_R); "" for none: the event sounds at the
 // model's origin.
-@(private = "file")
+@(private)
 foot_attachment :: proc(attachments: []string, side: int, biped: bool) -> string {
 	if !biped {
 		return ""
