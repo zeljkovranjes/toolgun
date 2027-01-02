@@ -108,6 +108,6 @@ rig_attach_parts :: proc(c: ^Rig_Character, base: ^Rig_Generated, fixes: []Rig_A
 	}
 	out.report.issues = make([dynamic]Rig_Validation_Issue, 0, len(base.report.issues) + 1)
 	append(&out.report.issues, ..base.report.issues[:])
-	add_issue(&out.report, "manual-attachments", "Manual attachments applied after rig checks. Bend the affected bones in Test before exporting.", false)
+	add_issue(&out.report, "manual-attachments", "Parts were attached by hand after the check. Bend their bones and look before you save.", false)
 	return out, ""
 }

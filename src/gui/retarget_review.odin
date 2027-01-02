@@ -12,28 +12,26 @@ import "../usecases"
 import clay "../vendor/clay"
 
 // The inspector keeps disclosure state independent of either file's lifetime.
-// Each flag is true for a closed group: Options opens on Passes and Baseline
-// (step 1) alone.
+// Each flag is true for a closed group: Fit opens on what is done and the pose
+// alone.
 @(private)
 review: struct {
-	pose, presets, roles, trunk, limbs, pipeline, reach, variants: bool,
-	steps: [7]bool,
+	pose, presets, roles, trunk, limbs, pipeline, variants: bool,
+	pose_options, reach, feet, patch: bool,
 	body, tree: bool,
 } = {
-	// Each tab opens with its main section alone unfolded: the body roles
-	// (Map), the trunk (Body), the passes and the baseline (Options) and the
-	// output (Export).
 	presets  = true,
 	limbs    = true,
-	reach    = true,
 	variants = true,
-	steps    = {2 ..= 6 = true},
+	reach    = true,
+	feet     = true,
+	patch    = true,
 }
 
 side_switch :: proc(id: string) {
 	s := &app.retarget
 	side := int(s.side)
-	if segmented(id, {"Source", "Target"}, &side) {
+	if segmented(id, PREVIEW_SIDES[:], &side) {
 		s.side = Retarget_Side(side)
 		s.selected_role, s.picker_role, s.preset_menu = -1, -1, false
 	}
@@ -67,13 +65,13 @@ mapping_tab :: proc() {
 		}
 		return
 	}
-	if i := retarget_tree_selected(); i >= 0 && disclosure("retarget-bone-pose", "Local transform", &review.pose) {
+	if i := retarget_tree_selected(); i >= 0 && disclosure("retarget-bone-pose", "Where the bone is (cm)", &review.pose) {
 		bone := source.skeleton.bones[i]
 		path_line("retarget-bone-name", bone.name, t.text)
 		if row() {
 			option_label("Parent", true)
 			if bone.parent < 0 {
-				muted("Root", SIZE_SMALL)
+				muted("None, it is the first", SIZE_SMALL)
 			} else {
 				name := source.skeleton.bones[bone.parent].name
 				label(elide(name, .Regular, pxu(SIZE_SMALL), px(144)), t.text, SIZE_SMALL, wrap = .None)
@@ -101,11 +99,12 @@ mapping_tab :: proc() {
 				}
 			}
 		}
-		pose_row("Bind", bone.rest.translation)
-		pose_row("Position", pose.translation)
+		cm := source.skeleton.unit_meters * 100
+		pose_row("At rest", bone.rest.translation * cm)
+		pose_row("Now", pose.translation * cm)
 		pose_row("Scale", pose.scale)
 	}
-	if disclosure("retarget-presets-group", "Mapping preset", &review.presets) {
+	if disclosure("retarget-presets-group", "Kind of skeleton", &review.presets) {
 		mapping_presets(rig, source)
 	} else {
 		s.preset_menu = false
@@ -117,13 +116,13 @@ mapping_tab :: proc() {
 		}
 	}
 	core, total, fingers, fingers_total := presenters.mapping_counts(rig.mapping)
-	if !disclosure("retarget-core-group", fmt.tprintf("Body roles  %d / %d", core, total), &review.roles) {
+	if !disclosure("retarget-core-group", fmt.tprintf("Body parts  %d / %d", core, total), &review.roles) {
 		s.picker_role = -1
 		return
 	}
 	if s.selected_role >= 0 {
 		if row() {
-			muted(fmt_tprint("Pick in view: ", presenters.role_label(domain.Role(s.selected_role))), SIZE_SMALL)
+			muted(fmt_tprint("Click its bone in the view: ", presenters.role_label(domain.Role(s.selected_role))), SIZE_SMALL)
 			if link("retarget-role-cancel", "Cancel", size = SIZE_SMALL) {
 				s.selected_role = -1
 			}
@@ -131,9 +130,9 @@ mapping_tab :: proc() {
 	}
 	if column(0) {
 		if row(SPACE_1) {
-			column_head("Role", 88)
+			column_head("Part", 88)
 			column_head("Bone", 0)
-			column_head("Match", 40)
+			column_head("Sure", 40)
 		}
 		for role in domain.Role {
 			if domain.role_is_core(role) {
@@ -141,7 +140,7 @@ mapping_tab :: proc() {
 			}
 		}
 		closed := !s.show_fingers
-		if disclosure("retarget-fingers", fmt.tprintf("Finger roles  %d / %d", fingers, fingers_total), &closed) {
+		if disclosure("retarget-fingers", fmt.tprintf("Fingers  %d / %d", fingers, fingers_total), &closed) {
 			for role in domain.Role {
 				if !domain.role_is_core(role) {
 					role_row(rig, source, role)
@@ -159,7 +158,7 @@ mapping_presets :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 	s := &app.retarget
 	if row() {
 		preset_id := clay.ID("retarget-preset")
-		preset_text := rig.preset != "" ? preset_label(rig, rig.preset) : "Auto-detected"
+		preset_text := rig.preset != "" ? preset_label(rig, rig.preset) : "Found by itself"
 		if rig.preset == "" && rig.profile.creature != .None {
 			preset_text = fmt_tprint("Auto: ", domain.CREATURE_NAMES[rig.profile.creature])
 		}
@@ -182,7 +181,7 @@ mapping_presets :: proc(rig: ^Retarget_Rig, source: ^usecases.Retarget_Source) {
 	}
 	if s.save_open {
 		if row() {
-			_ = field("retarget-save-name", &s.save_name, "Preset name")
+			_ = field("retarget-save-name", &s.save_name, "Name for it")
 			name := strings.trim_space(field_text(&s.save_name))
 			if button("retarget-save", "Save", .Primary, enabled = name != "" && s.saving == nil) || key_pressed(sdl.K_RETURN) && name != "" && s.saving == nil {
 				job := job_new(.Retarget_Save_Preset)
@@ -349,7 +348,7 @@ bone_picker :: proc(rig: ^Retarget_Rig, skeleton: domain.Skeleton, role: domain.
 		section_label(fmt_tprint("Bone for ", presenters.role_label(role)))
 		if i := retarget_tree_selected(); i >= 0 && rig.mapping.bones[role] != i {
 			if row() {
-				if button("retarget-picker-use", "Use selection") {
+				if button("retarget-picker-use", "Use the chosen one") {
 					rig_assign(rig, role, i)
 					s.picker_role = -1
 					return
@@ -361,7 +360,7 @@ bone_picker :: proc(rig: ^Retarget_Rig, skeleton: domain.Skeleton, role: domain.
 				muted(fmt_tprint("Replaces ", presenters.role_label(domain.Role(other))), SIZE_SMALL)
 			}
 		}
-		changed := field("retarget-picker-filter", &s.picker_filter, "Filter bones")
+		changed := field("retarget-picker-filter", &s.picker_filter, "Search bones")
 		filter := strings.to_lower(strings.trim_space(field_text(&s.picker_filter)), context.temp_allocator)
 		shown := make([dynamic]int, 0, len(skeleton.bones) + 1, context.temp_allocator)
 		if filter == "" {
@@ -415,7 +414,7 @@ bone_picker :: proc(rig: ^Retarget_Rig, skeleton: domain.Skeleton, role: domain.
 				decl.layout.padding = pad(SPACE_2, 0)
 				if clay.UI(row_id)(decl) {
 					if bone < 0 {
-						label("Not mapped", t.text_muted, SIZE_SMALL, wrap = .None)
+						label("No bone", t.text_muted, SIZE_SMALL, wrap = .None)
 						continue
 					}
 					// Shortened, not clipped: Clay clips 100 elements at most.
@@ -454,16 +453,16 @@ preset_menu :: proc(rig: ^Retarget_Rig) {
 			rig_apply_preset(rig, nil)
 		}
 		if clay.UI(auto_id)(list_row(auto_id, rig.preset == "" && !rig.edited)) {
-			label("Auto-detect", t.text, SIZE_SMALL, wrap = .None)
+			label("Find it", t.text, SIZE_SMALL, wrap = .None)
 			if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
-			label("names and structure", t.text_muted, SIZE_SMALL, wrap = .None)
+			label("by names and shape", t.text_muted, SIZE_SMALL, wrap = .None)
 		}
 		presets: []domain.Preset
 		if s.presets != nil && job_done(s.presets) {
 			presets = s.presets.presets
 		}
 		if len(presets) == 0 {
-			muted("Loading presets…", SIZE_SMALL)
+			muted("Reading the list…", SIZE_SMALL)
 		}
 		if clay.UI()({layout = {sizing = {grow(), clay.SizingFit({max = px(360)})}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
 			for preset, i in presets {
@@ -490,25 +489,24 @@ body_tab :: proc() {
 	rig := &s.rigs[s.side]
 	source := rig_source(rig)
 	if source == nil {
-		muted("Open a rig to see its body profile.")
+		muted("Open a file with bones to see what was found in it.")
 		return
 	}
 	profile := rig.profile
 	key_values({
 		{"Kind", profile.creature != .None ? domain.CREATURE_NAMES[profile.creature] : presenters.rig_kind_word(profile.kind)},
-		{"Height", fmt.tprintf("%.1f units", profile.height)},
-		{"Up axis", fmt.tprint(source.skeleton.up_axis)},
+		{"Height", fmt.tprintf("%.0f cm", profile.height * source.skeleton.unit_meters * 100)},
+		{"Up", fmt.tprint(source.skeleton.up_axis)},
 		{"Limbs", fmt.tprintf("%d", len(profile.limbs))},
 	}, mono_values = false, label_width = 80)
 
-	muted(fmt.tprintf("Read %.0f ms · Map %.1f ms · Profile %.1f ms", rig.shown.read_ms, rig.shown.map_ms, rig.profile_ms), SIZE_SMALL)
 	if disclosure("retarget-trunk-group", "Trunk", &review.trunk) {
 		if len(profile.trunk) == 0 {
 			muted("No trunk found.", SIZE_SMALL)
 		}
 		for chain, i in profile.trunk {
 			if row(SPACE_2) {
-				label(fmt.tprintf("Segment %d", i + 1), t.text_muted, SIZE_SMALL, wrap = .None)
+				label(fmt.tprintf("Part %d", i + 1), t.text_muted, SIZE_SMALL, wrap = .None)
 				label(presenters.chain_span(source.skeleton, chain), t.text, SIZE_SMALL, .Regular)
 			}
 		}
@@ -531,7 +529,7 @@ body_tab :: proc() {
 				if clay.UI()({layout = {sizing = {grow(), fit()}, layoutDirection = .TopToBottom}}) {
 					label(presenters.chain_span(source.skeleton, limb.chain), t.text, SIZE_SMALL, .Regular)
 					if limb.contact_bone >= 0 {
-						label(fmt.tprintf("Ground contact: %s, under %.0f%% of height and %.0f%%/s", source.skeleton.bones[limb.contact_bone].name, limb.contact.height * 100, limb.contact.speed * 100), t.text_muted, SIZE_SMALL)
+						label(fmt.tprintf("Stands on %s, lower than %.0f%% of the height and slower than %.0f%% of it a second", source.skeleton.bones[limb.contact_bone].name, limb.contact.height * 100, limb.contact.speed * 100), t.text_muted, SIZE_SMALL)
 					}
 				}
 			}
@@ -540,10 +538,9 @@ body_tab :: proc() {
 }
 
 options_tab :: proc() {
-	t := ui.theme
 	s := &app.retarget
 	adjustment_panel()
-	if disclosure("retarget-pipeline", "Passes", &review.pipeline) {
+	if disclosure("retarget-pipeline", "What is done", &review.pipeline) {
 		for pass in domain.Retarget_Pass {
 			if pass == .Baseline {
 				continue
@@ -562,70 +559,48 @@ options_tab :: proc() {
 			}
 		}
 	}
-	for step in 1 ..< len(presenters.RETARGET_STEP_NAMES) {
-		if step == 2 && disclosure("retarget-reach-group", "Limb reach", &review.reach) {
-			reach_options()
-		}
-		if disclosure(fmt.tprintf("retarget-step-%d", step), presenters.RETARGET_STEP_NAMES[step], &review.steps[step]) {
-			if step == 1 {
-				baseline_options()
-			}
-			if step == 2 {
-				foot_contact_options()
-			}
-			if step == 6 {
-				patch_options()
-			}
-			for option in presenters.RETARGET_OPTIONS {
-				if option.step != step {
-					continue
-				}
-				if row() {
-					option_label(option.label, false)
-					if clay.UI()({
-						layout = {sizing = {grow(), fixed(24)}, padding = pad(SPACE_2, 0), childAlignment = {y = .Center}},
-						backgroundColor = t.surface,
-						cornerRadius = clay.CornerRadiusAll(px(CORNER)),
-						border = {color = t.border, width = clay.BorderOutside(1)},
-					}) {
-						label(option.value, t.disabled, SIZE_SMALL)
-					}
-				}
-				tip(option.help)
-			}
-		}
+	if disclosure("retarget-pose-group", "Pose and travel", &review.pose_options) {
+		baseline_options()
+	}
+	if disclosure("retarget-reach-group", "Reach of arms and legs", &review.reach) {
+		reach_options()
+	}
+	if disclosure("retarget-feet-group", "Standing feet", &review.feet) {
+		foot_contact_options()
+	}
+	if disclosure("retarget-patch-group", "Build it from its own clips", &review.patch) {
+		patch_options()
 	}
 }
 
-// Step 1's options, live: each change remakes the Target preview.
+// How the pose is copied, live: each change remakes the character's preview.
 @(private = "file")
 baseline_options :: proc() {
-	t := ui.theme
 	s := &app.retarget
 	b := &s.options.baseline
 
 	if row() {
-		option_label("Reference pose", true)
+		option_label("Start pose", true)
 		pose := int(b.reference)
 		if segmented("retarget-reference", {"Auto", "T", "A", "Rest"}, &pose) {
 			b.reference = domain.Reference_Pose(pose)
 			options_changed()
 		}
 	}
-	tip("Both rests are turned to this pose through the mapping before rotations are copied; Auto takes the target's own T or A.")
+	tip("Both bodies are put into this pose first, so that they start alike. Auto takes the character's own. Rest leaves both as their files have them.")
 	if row() {
-		option_label("A pose angle", true)
+		option_label("Arms down (°)", true)
 		number_field(.A_Pose_Angle, &b.a_pose_angle, 0, 90)
 	}
-	tip("Degrees the arms hang below the horizontal in the A reference.")
+	tip("For A: how far the arms hang below level.")
 
-	if check("retarget-proportion-trick", "Proportion trick", &b.proportion_trick) {
+	if check("retarget-proportion-trick", "Keep its own posture", &b.proportion_trick) {
 		options_changed()
 	}
-	tip("Keeps the target's own posture for the parts ticked below (its shoulder slope, neck, head and foot angles): they move as much as the source's do instead of pointing where the source's point.")
+	tip("The parts ticked below move as much as in the animation, and stay in the character's own posture.")
 	for part in domain.Natural_Part {
 		on := part in b.natural
-		if check("retarget-natural", fmt_tprint("Natural ", presenters.NATURAL_NAMES[part]), &on, enabled = b.proportion_trick, index = u32(part)) {
+		if check("retarget-natural", fmt_tprint("Its own ", presenters.NATURAL_NAMES[part]), &on, enabled = b.proportion_trick, index = u32(part)) {
 			if on {
 				b.natural += {part}
 			} else {
@@ -636,18 +611,12 @@ baseline_options :: proc() {
 	}
 	if row() {
 		can_reference := b.proportion_trick && len(s.adjust.changes) == 0
-		option_label("Reference clips", can_reference)
+		option_label("Link the clips", can_reference)
 		if check("retarget-source-proportions", "", &s.source_proportions, enabled = can_reference) {
 			options_changed()
 		}
 	}
-	tip("Reference the source model's animations instead of copying them.")
-
-	if row() {
-		option_label("Spine spread", true)
-		label("By chain length", t.text_muted, SIZE_SMALL, wrap = .None)
-	}
-	tip("The source spine's bend is spread over the target's spine bones by where each ends along the chain.")
+	tip("Plays the clips of the other model from where they are, without a copy.")
 
 	if row() {
 		option_label("Twist bones", true)
@@ -657,153 +626,153 @@ baseline_options :: proc() {
 			options_changed()
 		}
 	}
-	tip("Regenerated from the limb's twist, spread by where each sits along it: where the source has no bone of that name, always, or never (they follow their parent).")
+	tip("Bones that turn with the arm or leg, so that the skin does not pinch. Auto turns those the animation does not have. Always turns all of them. Follow turns none.")
 	if row() {
-		option_label("Twist amount", true)
+		option_label("Twist ×", true)
 		number_field(.Twist_Amount, &b.twist_amount, 0, 2)
 	}
-	tip("Share of the limb's twist its twist bones take.")
+	tip("How much of the arm's or leg's turn they take. 1 is all of it.")
 
 	if row() {
-		option_label("Root motion scale", true)
+		option_label("Travel ×", true)
 		number_field(.Root_Scale, &b.root_scale, 0, 1000)
 	}
-	tip("0 scales the root's motion by the ratio of hip heights.")
+	tip("How far it goes, against the animation. 0 finds it from how high the hips are.")
 	if check("retarget-in-place", "In place", &b.in_place) {
 		options_changed()
 	}
-	if check("retarget-by-name", "Same-named bones", &b.carry_by_name) {
+	if check("retarget-by-name", "Move other bones of the same name", &b.carry_by_name) {
 		options_changed()
 	}
-	if check("retarget-offsets", "Bone offsets", &b.carry_offsets) {
+	if check("retarget-offsets", "Let bones move away from their joint", &b.carry_offsets) {
 		options_changed()
 	}
 	if row() {
-		option_label("Shortest bone", true)
+		option_label("Smallest bone", true)
 		number_field(.Min_Bone, &b.min_bone, 0, 0.5)
 	}
-	tip("A bone shorter than this share of the body's height is not aligned.")
+	tip("Bones smaller than this share of the height are not turned to match: 0.005 is half a percent.")
 }
 
-// Step 2's options, live: each change remakes the Target preview.
+// How standing feet are held, live: each change remakes the character's preview.
 @(private = "file")
 foot_contact_options :: proc() {
 	c := &app.retarget.options.contacts
 
 	if row() {
-		option_label("Toe height", true)
+		option_label("Toe height ×", true)
 		number_field(.Toe_Height, &c.toe_height_scale, 0, 10)
 	}
-	tip("Multiplies each leg's contact height (5% of the body's height by default): a toe lower than this above the ground can be planted.")
+	tip("How high a toe may be and still stand. 1 is the usual, 2 is twice as high.")
 	if row() {
-		option_label("Toe speed", true)
+		option_label("Toe speed ×", true)
 		number_field(.Toe_Speed, &c.toe_speed_scale, 0, 10)
 	}
-	tip("Multiplies each leg's contact speed (15% of the body's height per second by default): a toe slower than this can be planted.")
+	tip("How fast a toe may move and still stand. 1 is the usual, 2 is twice as fast.")
 	if row() {
 		option_label("Heel speed", true)
 		number_field(.Heel_Speed, &c.heel_speed, 0, 10)
 	}
-	tip("Share of the body's height per second under which a heel is planted, whatever its height.")
+	tip("A heel slower than this stands, in body heights a second.")
 	if row() {
-		option_label("Toe joint", true)
+		option_label("Paw or hoof", true)
 		number_field(.Toe_Joint, &c.toe_joint, 0, 1)
 	}
-	tip("A contact bone whose joint is this share of the height above the ground at rest is a toe; a higher one (a paw, a hoof) is planted at its tip.")
+	tip("A foot bone that starts higher than this share of the height is a paw or a hoof and stands on its tip.")
 	if row() {
-		option_label("Own ground", true)
+		option_label("Uneven feet", true)
 		number_field(.Own_Ground, &c.own_ground, 0, 1)
 	}
-	tip("A foot's ground is its own lowest point when that is within this share of the height of the lowest foot's.")
+	tip("Feet of one body may stand this much higher than others, as a share of the height.")
 	if row() {
-		option_label("Clip ground", true)
+		option_label("Floor from clip", true)
 		number_field(.Clip_Ground, &c.clip_ground, 0, 1)
 	}
-	tip("The target's ground is its rest's lowest foot, unless its planted feet stand further than this share of the height from it in the clip (a rest off the floor, as a BVH's): then it is where they stand.")
+	tip("When the feet stand further from the floor than this share of the height, the floor is taken to be where they stand.")
 	if row() {
-		option_label("Gap window", true)
+		option_label("Join gaps (s)", true)
 		number_field(.Fill_Gap, &c.fill_gap, 0, 2)
 	}
-	tip("Seconds: gaps this short between contacts are filled.")
+	tip("A foot that leaves the ground for less time than this still stands.")
 	if row() {
-		option_label("Shortest contact", true)
+		option_label("Shortest stand (s)", true)
 		number_field(.Min_Contact, &c.min_contact, 0, 2)
 	}
-	tip("Seconds: contacts shorter than this are dropped.")
+	tip("A foot that stands for less time than this does not count as standing.")
 	if row() {
-		option_label("Blend", true)
+		option_label("Ease in, out (s)", true)
 		number_field(.Contact_Blend, &c.blend, 0, 2)
 	}
-	tip("Seconds over which a pin eases in before and out after each contact.")
+	tip("How long a foot takes to come to its place, and to leave it.")
 
-	if check("retarget-plant", "Plant", &c.plant) {
+	if check("retarget-plant", "Hold standing feet still", &c.plant) {
 		options_changed()
 	}
-	if check("retarget-keep-above", "Above ground", &c.keep_above) {
+	if check("retarget-keep-above", "Keep feet above the floor", &c.keep_above) {
 		options_changed()
 	}
-	if check("retarget-lower-hips", "Move hips", &c.lower_hips) {
+	if check("retarget-lower-hips", "Move the hips so that the legs reach", &c.lower_hips) {
 		options_changed()
 	}
 	if row() {
-		option_label("Leg reach", true)
+		option_label("Straightest leg", true)
 		number_field(.Max_Reach, &c.max_reach, 0.5, 1)
 	}
-	tip("How far a leg may stretch, as a share of its length.")
+	tip("How far a leg may stretch. 1 is all of its length.")
 
 	if row() {
-		option_label("Treadmill speed", true)
+		option_label("Walk in place: speed", true)
 		number_field(.Treadmill, &c.treadmill, 0, 10)
 	}
-	tip("An in-place walk is found when the feet share a ground speed faster than this share of the height per second.")
+	tip("A walk in place is found when the feet slide back together faster than this, in body heights a second.")
 	if row() {
-		option_label("Treadmill votes", true)
+		option_label("Walk in place: feet", true)
 		number_field(.Treadmill_Votes, &c.treadmill_votes, 1, 10)
 	}
-	tip("...and that speed holds this many times more of the low toes than still ground does.")
+	tip("How many times more feet have to slide back than stand still.")
 	if row() {
-		option_label("Treadmill slack", true)
+		option_label("Walk in place ×", true)
 		number_field(.Treadmill_Speed, &c.treadmill_speed, 1, 10)
 	}
-	tip("The speed limits are multiplied by this on moving ground, where hand-keyed feet slide.")
+	tip("The speeds for toes and heels count this many times more in a walk in place.")
 
 	if row() {
-		option_label("Leg solver", true)
+		option_label("Legs move", true)
 		solver := int(c.solver)
-		if segmented("retarget-leg-solver", {"PBIK", "FABRIK"}, &solver) {
+		if segmented("retarget-leg-solver", {"With the body", "Alone"}, &solver) {
 			c.solver = domain.Leg_Solver(solver)
 			options_changed()
 		}
 	}
-	tip("PBIK is Unreal's full-body IK on the legs; FABRIK moves each leg alone. Both keep bone lengths.")
+	tip("With the body lets the rest of the body give way. Alone moves each leg by itself. No bone gets longer.")
 	if row() {
-		option_label("IK iterations", true)
+		option_label("Tries, with body", true)
 		iterations := f32(c.pbik_iterations)
 		number_field(.Pbik_Iterations, &iterations, 1, 200)
 		c.pbik_iterations = int(iterations)
 	}
 	if row() {
-		option_label("FABRIK iterations", true)
+		option_label("Tries, each leg", true)
 		iterations := f32(c.iterations)
 		number_field(.Fabrik_Iterations, &iterations, 0, 500)
 		c.iterations = int(iterations)
 	}
-	tip("Also the passes that land the full-body IK exactly on its pins.")
+	tip("More tries put the feet more exactly in their place, and take longer.")
 	if row() {
-		option_label("FABRIK tolerance", true)
+		option_label("Close enough", true)
 		number_field(.Fabrik_Tolerance, &c.tolerance, 0, 0.01)
 	}
-	tip("Close enough to a pin, as a share of the height.")
+	tip("How near to its place a foot has to come, as a share of the height.")
 
 	if check("retarget-footsteps", "Footstep events", &c.footsteps) {
 		options_changed()
 	}
-	tip("An AE_FOOTSTEP event where each foot lands, as stock walks have, found on the clip as written: the model's AnimFile and its AnimGraph2 clip both get them.")
+	tip("Marks where each foot comes down, as s&box's own walks do, so that steps are heard.")
 	if row() {
 		option_label("Footstep volume", true)
 		number_field(.Footstep_Volume, &c.footstep_volume, 0, 1)
 	}
-	tip("The events' volume; stock walks use 0.75.")
+	tip("How loud the steps are, from 0 to 1. s&box's own walks have 0.75.")
 }
 
 option_label :: proc(text: string, enabled: bool) {
@@ -822,6 +791,8 @@ number_field :: proc(which: Number_Option, value: ^f32, low, high: f32) {
 		step = 0.001
 	case .Fabrik_Tolerance:
 		step = 0.00001
+	case .Reach_Hip_Offset, .Reach_Source_Floor_Offset, .Reach_Target_Floor_Offset, .Reach_Heel_Up, .Reach_Heel_Forward, .Reach_Ball_Up, .Reach_Ball_Forward:
+		step = 0.5
 	}
 	if scrub("retarget-option", "", value, step, low, high, u32(which)) {
 		options_changed()
@@ -830,7 +801,7 @@ number_field :: proc(which: Number_Option, value: ^f32, low, high: f32) {
 
 export_tab :: proc() {
 	s := &app.retarget
-	if model_export_ready() && disclosure("retarget-source-model", "The whole model, on its own bones", &s.model_export.closed) {
+	if model_export_ready() && disclosure("retarget-source-model", "The opened file as a model", &s.model_export.closed) {
 		model_export_panel(&s.model_export, &s.rigs[.Source])
 	}
 	if disclosure("retarget-variants", "More of each clip", &review.variants) {

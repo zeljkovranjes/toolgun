@@ -960,7 +960,6 @@ publish_frame :: proc() {
 					layout = {sizing = {clay.SizingGrow({max = px(PUBLISH_COLUMN)}), fit()}, childGap = pxu(SPACE_4), layoutDirection = .TopToBottom},
 				}) {
 					publish_done_screen(s.sent)
-					publish_picasso("publish-picasso")
 				}
 			}
 			return
@@ -1003,7 +1002,7 @@ publish_frame :: proc() {
 publish_picasso :: proc(id: string) {
 	t := ui.theme
 	if clay.UI()({layout = {sizing = {fit(), fit()}, childAlignment = {y = .Center}}}) {
-		label("If you would like to use this in game, use ", t.text_muted, SIZE_SMALL, wrap = .None)
+		label("To spawn published models in your game, get ", t.text_muted, SIZE_SMALL, wrap = .None)
 		if link(id, "PICASSO", size = SIZE_SMALL) {
 			open_url(presenters.PUBLISH_PICASSO_PAGE)
 		}
@@ -1051,6 +1050,9 @@ publish_model_section :: proc() {
 	s := &app.publish
 	if s.error != "" {
 		publish_problem(s.error)
+		if s.opened != nil {
+			line_passes(&s.error)
+		}
 	}
 	if check := publish_check(); check != nil {
 		for p in check.problems {

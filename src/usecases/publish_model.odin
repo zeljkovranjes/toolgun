@@ -101,7 +101,7 @@ publish_check_model :: proc(s: Services, model_path, engine_path: string, alloca
 	switch {
 	case check.has_ragdoll:
 	case check.can_add_ragdoll:
-		append(&notes, "The model has no ragdoll; toolgun's Ragdoll tool can fit one.")
+		append(&notes, "The model has no ragdoll; Physics in Toolgun can fit one.")
 	case check.has_collision:
 	case check.can_add_collision:
 		append(&notes, "The model has no collision; toolgun can fit some to its mesh.")

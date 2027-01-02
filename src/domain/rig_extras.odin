@@ -791,9 +791,9 @@ rig_extras_finish :: proc(x: ^Rig_Extras, rig: ^Rig_Generated, drop := false) ->
 	if authored {
 		out.report = {authored = true}
 		if x.bare > 0 || x.unmapped > 0 {
-			add_issue(&out.report, "source-skin-recovery", fmt.aprintf("Kept the file's skin weights. Review the attachments fitted by proximity before export (unweighted vertices: %d, bones without a mapped ancestor: %d).", x.bare, x.unmapped), false)
+			add_issue(&out.report, "source-skin-recovery", fmt.aprintf("Kept the file's skin weights. Look at the parts that now follow what is nearest (points without a weight: %d, bones without a place: %d).", x.bare, x.unmapped), false)
 		} else {
-			add_issue(&out.report, "source-skin", "Used the file's own skin weights, carried onto the reference skeleton joint for joint.", false)
+			add_issue(&out.report, "source-skin", "Used the file's own skin weights, moved to the new skeleton joint for joint.", false)
 		}
 	}
 	if len(x.bones) == 0 {
@@ -818,7 +818,7 @@ rig_extras_finish :: proc(x: ^Rig_Extras, rig: ^Rig_Generated, drop := false) ->
 	if drop {
 		add_issue(&out.report, "extra-bones", fmt.aprintf("Left out the file's %d extra bones (%s). What they moved follows the bone they hung from.", len(x.bones), list), false)
 	} else {
-		add_issue(&out.report, "extra-bones", fmt.aprintf("Kept %d bones the reference skeleton has no equivalent for, with their own skin: %s.", len(x.bones), list), false)
+		add_issue(&out.report, "extra-bones", fmt.aprintf("Kept %d bones the body has no place for, with their own skin: %s.", len(x.bones), list), false)
 	}
 	return out
 }

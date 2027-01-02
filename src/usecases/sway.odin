@@ -122,7 +122,7 @@ sway_nodes :: proc(s: Services, source: Retarget_Source, mapping: domain.Bone_Ma
 	return domain.sway_modeldoc(chains, source.skeleton, height, node_scale, sway_own_bodies(doc.physics, existing, context.temp_allocator), allocator, parts, unit_meters), ""
 }
 
-SWAY_OLD_NOTE :: "An older Toolgun wrote this model's sway. Click Write sway once to repair it."
+SWAY_OLD_NOTE :: "An older Toolgun wrote this model's sway. Click Save sway once to put it right."
 
 // The same for the command line, which says it when it has not written.
 SWAY_OLD_NOTE_DRY :: "An older Toolgun wrote this model's sway. Run it without --dry-run to repair it."

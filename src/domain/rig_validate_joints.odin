@@ -301,7 +301,7 @@ rig_joint_coverage_improve :: proc(character: ^Rig_Character, rig_in: ^Rig_Gener
 	}
 	if remaining > 0 {
 		list := join_strings(roles[:], ", ")
-		add_issue(&rig.report, "joint-deformation", fmt.aprintf("%d joint motions still have unsafe deformation: %s.", remaining, list), true, roles[0])
+		add_issue(&rig.report, "joint-deformation", fmt.aprintf("%d joints still stretch or fold the skin when they bend: %s.", remaining, list), true, roles[0])
 	}
 	return rig
 }
@@ -956,6 +956,6 @@ rig_seam_weight_repair_improve :: proc(character: ^Rig_Character, rig: ^Rig_Gene
 		}
 		return candidate
 	}
-	add_issue(&rig.report, "surface-seam", fmt.aprintf("%d split surface seams still have unequal weights and may open during movement.", gaps), true)
+	add_issue(&rig.report, "surface-seam", fmt.aprintf("%d seams of the skin may open when it moves.", gaps), true)
 	return rig
 }

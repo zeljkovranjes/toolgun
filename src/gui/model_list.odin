@@ -74,12 +74,12 @@ MODEL_LISTS := [Model_List_Id]Model_List_Info {
 		kinds = {.Prop, .Weapon, .Clothing, .Character, .Other_Rig}, shows = {.Lods, .Collision}, missing = {.Lods, .Collision}, triangles = true,
 	},
 	.Ragdoll = {
-		window = .Ragdoll, title = "Models with bones", drop = "Or drop a skinned VMDL, FBX, glTF, GLB, VRM or DMX here.", open = "Open model…", dialog = .Ragdoll_Model,
+		window = .Ragdoll, title = "Models with bones", drop = "Or drop a VMDL, FBX, glTF, GLB, VRM or DMX with bones here.", open = "Open model…", dialog = .Ragdoll_Model,
 		kinds = {.Character, .Other_Rig}, first = {.Character}, shows = {.Ragdoll, .Hitboxes}, missing = {.Ragdoll, .Hitboxes}, bones = true,
 		of = ragdoll_list_jobs, changes = ragdoll_list_changes,
 	},
 	.Sway = {
-		window = .Sway, title = "Models with bones", drop = "Or drop a skinned VMDL, FBX, glTF, GLB, VRM or DMX here.", open = "Open model…", dialog = .Sway_Model,
+		window = .Sway, title = "Models with bones", drop = "Or drop a VMDL, FBX, glTF, GLB, VRM or DMX with bones here.", open = "Open model…", dialog = .Sway_Model,
 		kinds = {.Character, .Clothing, .Other_Rig}, shows = {.Sway, .Jiggle}, bones = true,
 		of = sway_list_jobs, changes = sway_list_changes,
 	},
@@ -1015,6 +1015,9 @@ model_list_menu :: proc(id: Model_List_Id, element, face: string, width: f32) ->
 	}
 	if choice_menu(&l.menu, element, &open, names, &at, width, notes, face, MODEL_MENU_WIDTH) && at >= 0 {
 		picked = model_list_pick(&rows[l.shown[at]])
+	}
+	if face == "" && !open && hovered(clay.ID(element)) {
+		tooltip("In this project", .Regular)
 	}
 	if open != (l.menu_of == element) {
 		l.menu_of = open ? strings.clone(element) : ""

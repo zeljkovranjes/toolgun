@@ -35,12 +35,15 @@ ragdoll_side_name :: proc(side: domain.Side) -> string {
 }
 
 // A body's size: a capsule's radius and length end to end, a box's sides.
-ragdoll_size_text :: proc(b: domain.Ragdoll_Body, allocator := context.temp_allocator) -> string {
+ragdoll_size_text :: proc(b: domain.Ragdoll_Body, unit_meters: f32, allocator := context.temp_allocator) -> string {
+	cm := unit_meters * 100
 	switch b.shape {
 	case .Box:
-		return fmt.aprintf("%.3g x %.3g x %.3g", b.half.x * 2, b.half.y * 2, b.half.z * 2, allocator = allocator)
-	case .Capsule, .Sphere:
-		return fmt.aprintf("r %.3g, %.3g long", b.radius, linalg.length(b.b - b.a) + 2 * b.radius, allocator = allocator)
+		return fmt.aprintf("%.1f x %.1f x %.1f cm", b.half.x * 2 * cm, b.half.y * 2 * cm, b.half.z * 2 * cm, allocator = allocator)
+	case .Capsule:
+		return fmt.aprintf("radius %.1f cm, %.1f cm long", b.radius * cm, (linalg.length(b.b - b.a) + 2 * b.radius) * cm, allocator = allocator)
+	case .Sphere:
+		return fmt.aprintf("radius %.1f cm", b.radius * cm, allocator = allocator)
 	}
 	return ""
 }
@@ -76,7 +79,7 @@ ragdoll_body_rows :: proc(r: domain.Ragdoll, allocator := context.temp_allocator
 		if side := ragdoll_side_name(b.side); side != "" {
 			part = fmt.aprintf("%s %s", side, part)
 		}
-		append(&rows, row(b.name, part, ragdoll_shape_name(b.shape), ragdoll_size_text(b, allocator), fmt.aprintf("%.1f kg", b.mass), b.surface, fmt.aprintf("%.0f%%", b.covered * 100)))
+		append(&rows, row(b.name, part, ragdoll_shape_name(b.shape), ragdoll_size_text(b, r.unit_meters, allocator), fmt.aprintf("%.1f kg", b.mass), b.surface, fmt.aprintf("%.0f%%", b.covered * 100)))
 	}
 	return rows[:]
 }
@@ -96,14 +99,14 @@ ragdoll_hitbox_rows :: proc(r: domain.Ragdoll, skeleton: domain.Skeleton, alloca
 	rows := make([dynamic][]string)
 	append(&rows, row("hitbox", "bone", "tags", "size", "surface"))
 	for h in r.hitboxes {
-		append(&rows, row(h.key, skeleton.bones[h.bone].name, h.tags, ragdoll_hitbox_size(h, allocator), h.surface))
+		append(&rows, row(h.key, skeleton.bones[h.bone].name, h.tags, ragdoll_hitbox_size(h, r.unit_meters, allocator), h.surface))
 	}
 	return rows[:]
 }
 
 // A hitbox's size in the words of a body's.
-ragdoll_hitbox_size :: proc(h: domain.Ragdoll_Hitbox, allocator := context.temp_allocator) -> string {
-	return ragdoll_size_text({shape = h.shape, a = h.a, b = h.b, radius = h.radius, half = (h.b - h.a) / 2}, allocator)
+ragdoll_hitbox_size :: proc(h: domain.Ragdoll_Hitbox, unit_meters: f32, allocator := context.temp_allocator) -> string {
+	return ragdoll_size_text({shape = h.shape, a = h.a, b = h.b, radius = h.radius, half = (h.b - h.a) / 2}, unit_meters, allocator)
 }
 
 ragdoll_compare_rows :: proc(c: []domain.Ragdoll_Compare, allocator := context.temp_allocator) -> [][]string {

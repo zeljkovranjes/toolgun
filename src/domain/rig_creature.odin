@@ -13,7 +13,7 @@ CREATURE_IDS := [Creature_Kind]string{
 	.Snake = "snake", .Generic = "generic", .Existing = "existing",
 }
 CREATURE_NAMES := [Creature_Kind]string{
-	.None = "Humanoid", .Auto = "Auto detect", .Quadruped = "Quadruped", .Winged_Humanoid = "Winged humanoid",
+	.None = "Humanoid", .Auto = "Auto", .Quadruped = "Quadruped", .Winged_Humanoid = "Winged humanoid",
 	.Bird = "Bird or bat", .Dragon = "Dragon", .Spider = "Spider", .Insect = "Insect",
 	.Snake = "Snake or worm", .Generic = "Generic branches", .Existing = "Edit existing rig",
 }
@@ -39,7 +39,7 @@ creature_add :: proc(bones: ^[dynamic]Rig_Bone, name: string, parent: int, posit
 creature_import_bones :: proc(c: ^Rig_Character) -> ([]Rig_Bone, string) {
 	src := c.existing_bones
 	if len(src) == 0 {
-		return nil, "No skeleton in the file. Choose Auto detect to create one."
+		return nil, "No skeleton in the file. Choose Auto to make one."
 	}
 	if len(src) > CREATURE_BONE_LIMIT {
 		return nil, "Too many bones for interactive creature binding (maximum 512)."
@@ -113,7 +113,7 @@ rig_creature_replace :: proc(w: ^Rig_Wizard, kind: Creature_Kind, bones: []Rig_B
 	}
 	append(&a.warnings, ..w.character.import_warnings)
 	if kind == .Generic {
-		append(&a.warnings, "Geometry branches only. Check the joint paths and add or remove bones before binding.")
+		append(&a.warnings, "Found by the shape alone. Check the joints, and add or remove bones, before you go on.")
 	}
 	w.profile, w.creature, w.creature_bones = p, kind, bones
 	w.anatomy, w.rig, w.step = a, nil, .Body
@@ -178,7 +178,7 @@ rig_creature_detect :: proc(w: ^Rig_Wizard, c: ^Rig_Character, requested: Creatu
 		return error
 	}
 	if requested == .Auto {
-		append(&next.anatomy.warnings, fmt.aprintf("Detected %s. Check the front direction and joints before binding.", CREATURE_NAMES[kind]))
+		append(&next.anatomy.warnings, fmt.aprintf("It looks like: %s. Check its front and its joints before you go on.", CREATURE_NAMES[kind]))
 	}
 	w^ = next
 	return ""

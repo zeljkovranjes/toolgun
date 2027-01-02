@@ -209,7 +209,7 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 	}
 	if w.creature != .None {
 		if w.step != .Body {
-			return "Review the armature before binding."
+			return "Look at the bones before you go on."
 		}
 		return creature_generate(w, allocator)
 	}
@@ -329,14 +329,14 @@ rig_wizard_continue :: proc(w: ^Rig_Wizard, allocator := context.allocator) -> s
 			refine_limb_weights(whole, rig)
 			if w.joint_volume && !rig_cancelled() {
 				if changed := fit_joint_volume(whole, rig); changed > 0 {
-					add_issue(&rig.report, "joint-volume", fmt.aprintf("Facepunch joint helpers adjusted %d vertices. Use VMDL for the stock bend constraints.", changed), false)
+					add_issue(&rig.report, "joint-volume", fmt.aprintf("s&box's helper bones keep elbows and knees round at %d points. They work in a VMDL only.", changed), false)
 				} else {
-					add_issue(&rig.report, "joint-volume", "Kept the standard skin. No extra elbow or knee weights passed the bend checks.", false)
+					add_issue(&rig.report, "joint-volume", "Elbows and knees have the usual skin. Rounder ones did not bend well here.", false)
 				}
 			}
 		} else if w.joint_volume && error == "" && !rig_cancelled() {
 			context.allocator = allocator
-			add_issue(&rig.report, "joint-volume", "Joint volume needs a valid starting skin. Fix the rig errors and generate again.", false)
+			add_issue(&rig.report, "joint-volume", "Round elbows and knees need a skin without errors. Move the points and make it again.", false)
 		}
 		if kept != nil && error == "" && !rig_cancelled() {
 			context.allocator = allocator

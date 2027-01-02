@@ -151,7 +151,7 @@ public static class $CLASS$Bench
 {
 	public const string Folder = @"$FOLDER$";
 
-	[Editor.Menu( "Editor", "toolgun/Measure $SHADER$ tiers", "speed" )]
+	[Editor.Menu( "Editor", "toolgun/Measure $SHADER$ levels", "speed" )]
 	public static void Menu() => _ = Measure();
 
 	/// <summary>

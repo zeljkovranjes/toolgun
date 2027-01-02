@@ -16,7 +16,7 @@ toyxyz_mapping_row :: proc() {
 	t := ui.theme
 	both := rig_source(&s.rigs[.Source]) != nil && rig_source(&s.rigs[.Target]) != nil
 	if row() {
-		label("Toyxyz", t.text_muted, SIZE_SMALL, wrap = .None)
+		label("Blender (Toyxyz)", t.text_muted, SIZE_SMALL, wrap = .None)
 		if clay.UI()({layout = {sizing = {grow(), fit()}}}) {}
 		if button("retarget-toyxyz-import", "Import…", enabled = rig_source(&s.rigs[.Source]) != nil || rig_source(&s.rigs[.Target]) != nil) {
 			dialog_open_file(.Retarget_Toyxyz_Import)
@@ -49,13 +49,13 @@ toyxyz_dialog_answer :: proc(purpose: Dialog, path: string) {
 			rig.mapping = mapping
 			rig.edited = true
 			rig_derive(rig)
-			side := k == 0 ? "source" : "target"
-			append(&notes, fmt.tprintf("%s: %d core roles", side, domain.core_mapped(mapping)))
+			side := k == 0 ? "animation" : "character"
+			append(&notes, fmt.tprintf("%s: %d body parts", side, domain.core_mapped(mapping)))
 			if len(missing) > 0 {
-				append(&notes, fmt.tprintf("%s lacks %s", side, strings.join(missing, ", ", context.temp_allocator)))
+				append(&notes, fmt.tprintf("%s has no %s", side, strings.join(missing, ", ", context.temp_allocator)))
 			}
 		}
-		toyxyz_message(fmt.tprintf("Imported the Blender mapping (%s).", strings.join(notes[:], "; ", context.temp_allocator)), false)
+		toyxyz_message(fmt.tprintf("The bones are as in the Blender file (%s).", strings.join(notes[:], "; ", context.temp_allocator)), false)
 	case .Retarget_Toyxyz_Export:
 		from, onto := rig_source(rigs[0]), rig_source(rigs[1])
 		if from == nil || onto == nil {
@@ -69,7 +69,7 @@ toyxyz_dialog_answer :: proc(purpose: Dialog, path: string) {
 			toyxyz_message(error, true)
 			return
 		}
-		toyxyz_message(fmt.tprintf("Wrote the Blender mapping to %s.", to), false)
+		toyxyz_message(fmt.tprintf("Saved the bones for Blender in %s.", to), false)
 	}
 	ui.again = true
 }

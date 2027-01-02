@@ -77,57 +77,57 @@ actionmesh_result :: proc(r: Actionmesh_Request, allocator := context.temp_alloc
 actionmesh_problem :: proc(r: Actionmesh_Request) -> string {
 	if r.install {
 		if r.models == "" || r.python == "" {
-			return "Choose a models folder and Python 3 to download and verify the weights."
+			return "Choose a folder for the models, and Python 3 to get them."
 		}
 		return ""
 	}
 	if r.standard && r.anatomy == .Existing {
-		return "Choose an anatomical profile to replace the deformation joints."
+		return "Say what it is, so that it gets usual bones."
 	}
 	if r.input == "" || r.output == "" {
-		return "Choose a video, a frame folder or an animated GLB, and an output folder."
+		return "Choose a video, a folder of pictures or a .glb, and a folder to save in."
 	}
 	if existing_animation(r) {
 		if r.asset != "" || r.hosted || r.save_frames || r.morph || r.start != 0 || r.stride != 1 || r.limit != 0 || r.fps != 0 || r.low_vram {
-			return "For an existing GLB, use export options only. Select a video to generate new motion."
+			return "A .glb has its motion already, so only the files to save can be chosen. Choose a video for a new motion."
 		}
 		if !r.standard && !r.motion && !r.mesh && !r.static_mesh && !r.blend && !r.render {
-			return "Choose at least one output for this animated GLB."
+			return "Tick at least one file to save."
 		}
 	} else {
 		if r.asset != "" && !strings.equal_fold(filepath.ext(r.asset), ".glb") && !strings.equal_fold(filepath.ext(r.asset), ".obj") {
-			return "Choose a Y-up GLB or OBJ matching the first video frame."
+			return "Your own mesh has to be a .glb or .obj, in the pose of the first picture, with Y up."
 		}
 		if r.start < 0 || r.stride < 1 || r.limit != 0 && r.limit < 16 || r.seed < 0 || r.seed > 0xffffffff {
-			return "Use a nonnegative start, stride of at least 1, at least 16 frames (0 for all), and a 32-bit unsigned seed."
+			return "The first frame and the seed cannot be below 0, and it needs 16 frames or more. 0 takes all."
 		}
 		if !(r.fps >= 0 && r.fps <= 32767) {
-			return "Choose a playback rate in 0–32767 FPS (0 uses the video rate)."
+			return "Frames a second go from 0 to 32767. 0 takes the video's."
 		}
 		if r.morph && !r.standard && (r.motion || r.mesh) {
-			return "Morph targets have no skeleton. Choose skinned GLB for animation or rigged mesh FBX."
+			return "Without bones there is no motion to save in an FBX. Choose With bones, or give it usual bones."
 		}
 		if r.hosted && (r.start != 0 || r.fps != 0 || r.save_frames || r.low_vram || r.limit > 301 || r.stride > 4) {
-			return "The Space supports up to 301 frames and stride 1–4. Start, FPS, low VRAM and per-frame meshes require local generation."
+			return "Meta's computer takes up to 301 frames and every 1st to 4th of them. All else needs your own computer."
 		}
 		when ODIN_OS == .Darwin {
-			if !r.hosted {return "Choose the hosted Space on macOS. Local inference needs CUDA or ROCm."}
+			if !r.hosted {return "On a Mac, only Meta's computer can do it."}
 		}
 		if !r.hosted && r.models == "" {
-			return "Choose a folder for the local model weights."
+			return "Choose the folder of the models."
 		}
 		if r.python == "" {
-			return "Choose Python with gradio_client for the Space or the ActionMeshV2 environment for local generation."
+			return "Choose the Python it runs with."
 		}
 	}
 	if (r.render || !existing_animation(r) && !r.hosted) && r.repo == "" {
-		return "Select your official ActionMeshV2 checkout or set ACTIONMESHV2_DIR."
+		return "Choose the folder ActionMesh was downloaded to, or set ACTIONMESHV2_DIR."
 	}
 	if r.render && (r.size < 2 || r.size%2 != 0 || r.samples < 1 || math.is_nan(r.azimuth) || math.is_nan(r.elevation) || math.is_inf(r.azimuth) || math.is_inf(r.elevation)) {
-		return "Use an even render size, positive sample count and finite camera angles."
+		return "The size of the video has to be an even number, and its quality 1 or more."
 	}
 	if (r.blend || r.render) && r.blender == "" {
-		return "Choose Blender for the .blend scene or MP4 render. FBX exports don't need it."
+		return "Choose Blender for the .blend or the video. The FBX files do without."
 	}
 	return ""
 }

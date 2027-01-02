@@ -104,7 +104,7 @@ publish_model_command :: proc(s: usecases.Services, args: []string) -> int {
 		case check.has_ragdoll:
 			append(&fixes, "The model has a ragdoll already: --add-ragdoll left it as it is.")
 		case !check.can_add_ragdoll:
-			append(&fixes, "toolgun's Ragdoll tool does not know this model's skeleton: --add-ragdoll did nothing.")
+			append(&fixes, "toolgun ragdoll does not know this model's skeleton: --add-ragdoll did nothing.")
 		case:
 			note, fix_error := usecases.publish_add_ragdoll(s, check.model, engine_path)
 			if fix_error != "" {

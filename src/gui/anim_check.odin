@@ -952,6 +952,9 @@ anim_status :: proc() {
 	switch {
 	case s.error != "":
 		work_status(s.error, .Error)
+		if anim_session() != nil {
+			line_passes(&s.error)
+		}
 	case s.bodying != nil:
 		work_status("Reading the body again…")
 	case s.checking != nil:

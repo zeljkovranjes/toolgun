@@ -79,7 +79,7 @@ model_export_preset :: proc(m: ^Model_Export, rig: ^Retarget_Rig, preset: string
 
 model_export_panel :: proc(m: ^Model_Export, rig: ^Retarget_Rig) {
 	source := rig_source(rig)
-	muted("Source only. No target or mapping needed.", SIZE_SMALL)
+	muted("On its own bones, without a character.", SIZE_SMALL)
 	if len(source.clips) > 0 {
 		if panel_heading("Animation graph") {
 			if link("model-graph-json", "Browse JSON…", size = SIZE_SMALL) {
@@ -107,7 +107,7 @@ model_export_panel :: proc(m: ^Model_Export, rig: ^Retarget_Rig) {
 				count += picked ? 1 : 0
 			}
 			if row() {
-				muted(fmt.tprintf("Auto-match %d / %d clips", count, len(rig.picked)), SIZE_SMALL)
+				muted(fmt.tprintf("%d of %d clips", count, len(rig.picked)), SIZE_SMALL)
 				if count < len(rig.picked) && link("model-clips-all", "Use all", size = SIZE_SMALL) {
 					for &picked in rig.picked {
 						picked = true
@@ -117,16 +117,16 @@ model_export_panel :: proc(m: ^Model_Export, rig: ^Retarget_Rig) {
 					app.retarget.tab, app.retarget.files_closed[0] = .Files, false
 				}
 			}
-			if panel_heading("Overrides · slot=clip") {
+			if panel_heading("By hand · slot=clip") {
 				model_pick_button(m, .Slot, "Slot…")
 				model_pick_button(m, .Clip, "Clip…")
 			}
 			_ = field("model-slots", &m.slots, "idle=Stand; walk=Walk Forward", path = true)
 		}
 	} else {
-		muted("Animation graphs need a source with clips.", SIZE_SMALL)
+		muted("An animation graph needs a file with clips.", SIZE_SMALL)
 	}
-	tip("Separate entries with a semicolon (;).")
+	tip("Several have a semicolon (;) between them.")
 	if panel_heading("Sockets · name:bone") {
 		model_pick_button(m, .Bone, "Bone…")
 	}
@@ -151,7 +151,7 @@ model_export_panel :: proc(m: ^Model_Export, rig: ^Retarget_Rig) {
 		_ = check("model-sway", "Sway", &m.sway)
 		_ = check("model-collision", "Fit collision", &m.fit_collision)
 	}
-	tip("Sway needs a bone-merged renderer. Fit collision adds one hull for traces and selection.")
+	tip("Sway moves only while another model wears this one. Fit collision makes one shape around it, so it can be hit and clicked.")
 }
 
 @(private = "file")

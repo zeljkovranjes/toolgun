@@ -123,7 +123,7 @@ new_project_screen :: proc() {
 		title("New project")
 		if !has_engine {
 			body("Choose an s&box install to load project templates.")
-			if button("new-install", "Open Install", .Primary) {
+			if button("new-install", "Open s&box install", .Primary) {
 				go(.Install)
 			}
 			return

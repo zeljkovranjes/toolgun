@@ -23,16 +23,16 @@ lod_switch_meters :: proc(threshold: f32) -> f32 {
 	return inches * domain.INCH_METERS
 }
 
-// A length in model units in metres or centimetres.
+// A length in model units in metres, as all lengths of this tool are.
 lod_length_text :: proc(units, unit_meters: f32, allocator := context.temp_allocator) -> string {
 	m := units * unit_meters
 	switch {
 	case m >= 1:
 		return fmt.aprintf("%.2f m", m, allocator = allocator)
 	case m >= 0.01:
-		return fmt.aprintf("%.1f cm", m * 100, allocator = allocator)
+		return fmt.aprintf("%.3f m", m, allocator = allocator)
 	}
-	return fmt.aprintf("%.2f mm", m * 1000, allocator = allocator)
+	return fmt.aprintf("%.5f m", m, allocator = allocator)
 }
 
 lod_count_text :: proc(n: int, allocator := context.temp_allocator) -> string {
